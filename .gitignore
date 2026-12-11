@@ -4,3 +4,7 @@ packages/lwrcl_dart/lib/src/generated/
 .DS_Store
 *.log
 install*/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
