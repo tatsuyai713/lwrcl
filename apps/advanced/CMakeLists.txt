@@ -83,7 +83,8 @@ if(DDS_BACKEND STREQUAL "fastdds")
   add_custom_command(
     OUTPUT advanced_update_headers_done
     COMMAND ${CMAKE_COMMAND} -E echo "Running update_headers.sh for advanced_msgs"
-    COMMAND ${CMAKE_COMMAND} -E env bash "${FASTDDS_UPDATE_HEADERS_SCRIPT}"
+    COMMAND ${CMAKE_COMMAND} -E env "LWRCL_FASTDDS_INCLUDE_DIRS=${ROS_DATA_TYPES_INCLUDE_PATH}"
+            bash "${FASTDDS_UPDATE_HEADERS_SCRIPT}"
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     COMMENT "Updating header files for advanced_msgs"
     VERBATIM
@@ -127,8 +128,8 @@ elseif(DDS_BACKEND STREQUAL "cyclonedds")
   set(ADVANCED_IDL_SOURCES ${advanced_msgs_FINAL_SRCS})
   set(ADVANCED_IDL_TARGET_DEPS advanced_msgs_final_sources advanced_msgs_idl_gen)
 
-elseif(DDS_BACKEND STREQUAL "vsomeip")
-  # ── vsomeip: reuse idlc for CDR code generation ───────────────────────
+elseif(DDS_BACKEND STREQUAL "vsomeip" OR DDS_BACKEND STREQUAL "zenoh")
+  # ── vsomeip / zenoh: reuse idlc for CDR code generation ───────────────
   set(UPDATE_HEADERS_SCRIPT "${CMAKE_SOURCE_DIR}/scripts/update_headers.sh")
   # DDS_PREFIX points to CycloneDDS install (for idlc tool)
   set(IDLC_EXECUTABLE "${ADVANCED_IDLC_EXECUTABLE}")
@@ -216,7 +217,7 @@ add_executable(state_machine_controller
 if(DDS_BACKEND STREQUAL "fastdds")
   add_dependencies(video_stream_pipeline ${ADVANCED_IDL_TARGET})
   add_dependencies(diagnostic_aggregator ${ADVANCED_IDL_TARGET})
-elseif(DDS_BACKEND STREQUAL "cyclonedds" OR DDS_BACKEND STREQUAL "vsomeip" OR DDS_BACKEND STREQUAL "adaptive-autosar")
+elseif(DDS_BACKEND STREQUAL "cyclonedds" OR DDS_BACKEND STREQUAL "vsomeip" OR DDS_BACKEND STREQUAL "zenoh" OR DDS_BACKEND STREQUAL "adaptive-autosar")
   add_dependencies(video_stream_pipeline ${ADVANCED_IDL_TARGET_DEPS})
   add_dependencies(diagnostic_aggregator ${ADVANCED_IDL_TARGET_DEPS})
 endif()

@@ -1007,6 +1007,62 @@ executor.spin();
 
 ---
 
+## Android (C++ / NDK)
+
+lwrcl can be cross-compiled with the Android NDK for the **zenoh** and **Fast DDS** backends and used from C++.
+Everything is installed under `/opt/android/<backend>/<ABI>` (override with `ANDROID_ROOT` or `ANDROID_PREFIX`).
+
+```bash
+# NDK: auto-detected (ANDROID_HOME, ~/Android/Sdk, ~/*/android-sdk, ...), or set ANDROID_NDK_HOME
+# ABI: arm64-v8a (default) or x86_64 (emulator) - as an argument or --abi <abi>
+# API: --api <level> (default 31)
+
+./build_all_android.sh zenoh            # zenoh-c (Rust) + zenoh-cpp + lwrcl_cdr -> yaml-cpp -> data types -> lwrcl -> examples
+./build_all_android.sh fastdds          # Fast DDS -> yaml-cpp -> data types -> lwrcl -> examples
+./build_all_android.sh zenoh x86_64     # same for the x86_64 emulator -> /opt/android/zenoh/x86_64
+```
+
+The first build asks for sudo once to hand `/opt/android` to your user; later builds need no sudo.
+
+| Backend | Install prefix | Host requirements |
+|---------|----------------|-------------------|
+| zenoh   | `/opt/android/zenoh/<ABI>`   | NDK, Rust (`rustup` + `cargo`), CycloneDDS `idlc` on the host (`/opt/cyclonedds`, or set `IDLC_PREFIX`) |
+| fastdds | `/opt/android/fastdds/<ABI>` | NDK, git, CMake, Fast-DDS-Gen `fastddsgen` on the host (`/opt/fast-dds-gen`, or set `FASTDDS_GEN_PREFIX`) |
+
+The host code generators are installed with `./scripts/install_fast_dds_gen.sh` (fastddsgen) and `./scripts/install_cyclonedds.sh` (idlc). They do not need to be on `PATH`.
+
+Android counterparts of the QNX scripts (all take `<fastdds|zenoh>` and optionally `arm64-v8a|x86_64`):
+
+| QNX | Android |
+|-----|---------|
+| `scripts/install_fast_dds_qnx.sh` | `scripts/install_fast_dds_android.sh` / `scripts/install_zenoh_android.sh` |
+| `build_libraries_qnx.sh` | `build_libraries_android.sh <backend> install` |
+| `build_data_types_qnx.sh` | `build_data_types_android.sh <backend> install` |
+| `build_lwrcl_qnx.sh` | `build_lwrcl_android.sh <backend> install` |
+| `build_apps_qnx.sh` | `build_apps_android.sh <backend> install` |
+| `apps/advanced/build_and_run_advanced_qnx.sh` | `apps/advanced/build_and_run_advanced_android.sh <backend> [build\|run\|list\|clean] [target]` |
+| `deploy_qnx.sh <executable>` | `deploy_android.sh <backend> deploy <executable>` (adb) |
+| — | `build_all_android.sh <backend>` (all of the above in order) |
+
+Two ways to develop in C++:
+
+- **Native executables over adb** — the examples in `apps/lwrcl_example` are built as Android executables:
+  ```bash
+  ./deploy_android.sh zenoh run example_class_pubsub_executor      # push exe + needed .so, run via adb
+  ZENOH_ROUTER=tcp/192.168.1.10:7447 ./deploy_android.sh zenoh run example_class_sub
+  ./deploy_android.sh fastdds deploy /opt/android/fastdds/arm64-v8a/bin/example_class_pub
+  ./apps/advanced/build_and_run_advanced_android.sh zenoh build
+  ./apps/advanced/build_and_run_advanced_android.sh zenoh run state_machine_controller
+  ```
+  Executables carry a `$ORIGIN`-relative RUNPATH, so they find their libraries without `LD_LIBRARY_PATH`.
+- **Android app in pure C++** — `apps/android/LwrclNativeSample` is an Android Studio project (NativeActivity, no Java/Kotlin)
+  that links lwrcl from `/opt/android/<backend>/<ABI>`; switch the backend with `lwrcl.backend` in `gradle.properties`.
+  See [apps/android/LwrclNativeSample/README.md](apps/android/LwrclNativeSample/README.md).
+
+On Android, `RCLCPP_*` log output is also written to logcat (tag = node name).
+
+---
+
 ## Dart / Flutter Integration (Experimental)
 
 Dart FFI bindings are available in `packages/lwrcl_dart/`. The FFI build is disabled by default.

@@ -1,56 +1,31 @@
 #!/bin/bash
+# Build lwrcl (liblwrcl.so, tf2, tf2_ros) for Android with the NDK.
+#
+# Usage: ./build_lwrcl_android.sh [fastdds|zenoh] [install|clean]
+#   (legacy form "./build_lwrcl_android.sh [install|clean]" builds fastdds)
 set -euo pipefail
 
-OPT="${1:-}"
+LWRCL_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/android_common.sh
+source "${LWRCL_ROOT}/scripts/android_common.sh"
+lwrcl_android_parse_args "$@"
+lwrcl_android_setup
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="${SCRIPT_DIR}"
+BUILD_DIR="${LWRCL_ROOT}/lwrcl/build_android/${LWRCL_ANDROID_BACKEND}/${ANDROID_ABI}"
 
-NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK:-${NDK:-}}}"
-if [ -z "${NDK}" ]; then
-  echo "ANDROID_NDK_HOME is not set."
-  exit 1
-fi
-
-TOOLCHAIN_FILE="${NDK}/build/cmake/android.toolchain.cmake"
-if [ ! -f "${TOOLCHAIN_FILE}" ]; then
-  echo "Android toolchain file not found: ${TOOLCHAIN_FILE}"
-  exit 1
-fi
-
-ANDROID_ABI="${ANDROID_ABI:-arm64-v8a}"
-ANDROID_API="${ANDROID_API:-31}"
-BUILD_TYPE="${BUILD_TYPE:-Release}"
-ANDROID_PREFIX="${ANDROID_PREFIX:-${ROOT_DIR}/android/${ANDROID_ABI}}"
-FAST_DDS_PREFIX="${FAST_DDS_PREFIX:-${ANDROID_PREFIX}}"
-JOBS="${JOBS:-4}"
-
-if [ "${OPT}" = "clean" ]; then
-  rm -rf "${ROOT_DIR}/lwrcl/build_android/${ANDROID_ABI}"
+if [ "${LWRCL_ANDROID_ACTION}" = "clean" ]; then
+  rm -rf "${BUILD_DIR}"
+  echo "Cleaned ${BUILD_DIR}"
   exit 0
 fi
 
-BUILD_DIR="${ROOT_DIR}/lwrcl/build_android/${ANDROID_ABI}"
-
-cmake -S "${ROOT_DIR}/lwrcl" -B "${BUILD_DIR}" \
-  -DCMAKE_TOOLCHAIN_FILE="${TOOLCHAIN_FILE}" \
-  -DANDROID_ABI="${ANDROID_ABI}" \
-  -DANDROID_PLATFORM="android-${ANDROID_API}" \
-  -DANDROID_STL=c++_shared \
-  -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
-  -DCMAKE_INSTALL_PREFIX="${ANDROID_PREFIX}" \
-  -DDDS_BACKEND=fastdds \
-  -DCMAKE_SYSTEM_PREFIX_PATH="${FAST_DDS_PREFIX}" \
-  -DCMAKE_PREFIX_PATH="${FAST_DDS_PREFIX}" \
-  -Dfastcdr_DIR="${FAST_DDS_PREFIX}/lib/cmake/fastcdr" \
-  -Dfastdds_DIR="${FAST_DDS_PREFIX}/share/fastdds/cmake" \
-  -Dfoonathan_memory_DIR="${FAST_DDS_PREFIX}/lib/foonathan_memory/cmake" \
-  -Dtinyxml2_DIR="${FAST_DDS_PREFIX}/lib/cmake/tinyxml2" \
-  -DLWRCL_INSTALL_PREFIX="${FAST_DDS_PREFIX}" \
+cmake -S "${LWRCL_ROOT}/lwrcl" -B "${BUILD_DIR}" \
+  "${LWRCL_ANDROID_CMAKE_ARGS[@]}" \
+  "${LWRCL_ANDROID_BACKEND_CMAKE_ARGS[@]}" \
   -DBUILD_FFI="${BUILD_FFI:-OFF}"
 
 cmake --build "${BUILD_DIR}" -j "${JOBS}"
 
-if [ "${OPT}" = "install" ]; then
+if [ "${LWRCL_ANDROID_ACTION}" = "install" ]; then
   cmake --install "${BUILD_DIR}" --prefix "${ANDROID_PREFIX}"
 fi

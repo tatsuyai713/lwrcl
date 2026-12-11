@@ -26,6 +26,10 @@
 #include <thread>
 #include <vector>
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
+
 namespace lwrcl
 {
   // Provided by each backend's lwrcl.cpp
@@ -318,6 +322,19 @@ namespace lwrcl
       std::lock_guard<std::mutex> lock(logger_mutex());
       std::fwrite(line.data(), 1, line.size(), stdout);
       std::fflush(stdout);
+#if defined(__ANDROID__)
+      // stdout is discarded for Android apps: mirror every log line to logcat.
+      int priority = ANDROID_LOG_INFO;
+      switch (level)
+      {
+      case DEBUG: priority = ANDROID_LOG_DEBUG; break;
+      case WARN: priority = ANDROID_LOG_WARN; break;
+      case ERROR: priority = ANDROID_LOG_ERROR; break;
+      default: break;
+      }
+      const std::string tag = node_name != nullptr ? *node_name : std::string("lwrcl");
+      __android_log_write(priority, tag.c_str(), formatted.c_str());
+#endif
     }
 
     bool sleep_interruptible(int64_t sleep_ns)

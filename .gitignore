@@ -8,3 +8,12 @@ install*/
 # Python bytecode
 __pycache__/
 *.py[cod]
+
+# Android build outputs
+zenoh_build_android/
+dds_build_android/
+/android/
+apps/android/*/.gradle/
+apps/android/*/app/.cxx/
+apps/android/*/local.properties
+apps/android/*/build/

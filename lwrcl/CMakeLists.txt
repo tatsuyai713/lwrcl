@@ -18,6 +18,11 @@ endif()
 find_package(Threads REQUIRED)
 link_libraries(Threads::Threads)
 
+if(ANDROID)
+    # Logger output is mirrored to logcat (liblog) on Android.
+    link_libraries(log)
+endif()
+
 include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/common/include)
 
 if(DDS_BACKEND STREQUAL "fastdds")

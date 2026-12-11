@@ -40,7 +40,7 @@ ensure `liblwrcl_ffi.so` is discoverable by the app (for example, by copying it 
 - CMake and a C++ toolchain on the host machine.
 - Initialize submodules: `git submodule update --init --recursive`.
 - Decide target ABI and API level (example: `ANDROID_ABI=arm64-v8a`, `ANDROID_API=31`).
-- Use one shared install prefix for all Android builds (example: `ANDROID_PREFIX=$PWD/android/arm64-v8a`).
+- Use one shared install prefix for all Android builds (example: `ANDROID_PREFIX=/opt/android/fastdds/arm64-v8a`).
 
 **Steps**
 1. Build Fast DDS and its dependencies for Android into the shared prefix.
@@ -49,8 +49,8 @@ ensure `liblwrcl_ffi.so` is discoverable by the app (for example, by copying it 
 ANDROID_NDK_HOME=/path/to/android-ndk \
 ANDROID_ABI=arm64-v8a \
 ANDROID_API=31 \
-ANDROID_PREFIX=$PWD/lwrcl/android/arm64-v8a \
-FAST_DDS_PREFIX=$PWD/lwrcl/android/arm64-v8a \
+ANDROID_PREFIX=/opt/android/fastdds/arm64-v8a \
+FAST_DDS_PREFIX=/opt/android/fastdds/arm64-v8a \
 ./scripts/install_fast_dds_android.sh
 ```
 
@@ -61,8 +61,8 @@ cd lwrcl
 ANDROID_NDK_HOME=/path/to/android-ndk \
 ANDROID_ABI=arm64-v8a \
 ANDROID_API=31 \
-ANDROID_PREFIX=$PWD/android/arm64-v8a \
-FAST_DDS_PREFIX=$PWD/android/arm64-v8a \
+ANDROID_PREFIX=/opt/android/fastdds/arm64-v8a \
+FAST_DDS_PREFIX=/opt/android/fastdds/arm64-v8a \
 ./build_libraries_android.sh install
 ```
 
@@ -72,15 +72,15 @@ FAST_DDS_PREFIX=$PWD/android/arm64-v8a \
 ANDROID_NDK_HOME=/path/to/android-ndk \
 ANDROID_ABI=arm64-v8a \
 ANDROID_API=31 \
-ANDROID_PREFIX=$PWD/android/arm64-v8a \
-FAST_DDS_PREFIX=$PWD/android/arm64-v8a \
+ANDROID_PREFIX=/opt/android/fastdds/arm64-v8a \
+FAST_DDS_PREFIX=/opt/android/fastdds/arm64-v8a \
 ./build_data_types_android.sh install
 
 ANDROID_NDK_HOME=/path/to/android-ndk \
 ANDROID_ABI=arm64-v8a \
 ANDROID_API=31 \
-ANDROID_PREFIX=$PWD/android/arm64-v8a \
-FAST_DDS_PREFIX=$PWD/android/arm64-v8a \
+ANDROID_PREFIX=/opt/android/fastdds/arm64-v8a \
+FAST_DDS_PREFIX=/opt/android/fastdds/arm64-v8a \
 ./build_lwrcl_android.sh install
 ```
 

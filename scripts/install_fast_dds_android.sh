@@ -3,15 +3,17 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# shellcheck source=android_common.sh
+source "${SCRIPT_DIR}/android_common.sh"
 
 FAST_DDS_TAG="3.6.3"
 FAST_CDR_TAG="2.4.0"
 FOONATHAN_MEMORY_TAG="1.4.1"
-ANDROID_ABI="arm64-v8a"
-ANDROID_API="31"
+ANDROID_ABI="${ANDROID_ABI:-arm64-v8a}"
+ANDROID_API="${ANDROID_API:-31}"
 BUILD_TYPE="Release"
 BUILD_DIR="${ROOT_DIR}/dds_build_android"
-INSTALL_PREFIX=""
+INSTALL_PREFIX="${ANDROID_PREFIX:-}"
 JOBS="4"
 
 usage() {
@@ -19,9 +21,9 @@ usage() {
 Usage: $(basename "$0") [OPTIONS] [clean]
 
 Options:
-  --prefix <path>       Install prefix (default: \${ROOT}/android/\${ABI})
+  --prefix <path>       Install prefix (default: /opt/android/fastdds/\${ABI})
   --tag <version>       Fast-DDS version (default: ${FAST_DDS_TAG})
-  --abi <abi>           Android ABI (default: ${ANDROID_ABI})
+  --abi <target>        arm64-v8a (default) | x86_64
   --api <level>         Android API level (default: ${ANDROID_API})
   --ndk <path>          Android NDK path (default: \$ANDROID_NDK_HOME)
   --build-dir <path>    Build directory (default: \${ROOT}/dds_build_android)
@@ -45,8 +47,12 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --abi)
-      ANDROID_ABI="$2"
+      ANDROID_ABI="$(lwrcl_android_normalize_abi "$2")" || { echo "[ERROR] Unknown ABI: $2 (use arm64-v8a or x86_64)" >&2; exit 1; }
       shift 2
+      ;;
+    arm64-v8a|x86_64)
+      ANDROID_ABI="$(lwrcl_android_normalize_abi "$1")"
+      shift
       ;;
     --api)
       ANDROID_API="$2"
@@ -106,8 +112,9 @@ if [[ ! -d "${NDK_PREBUILT}" ]]; then
 fi
 
 if [[ -z "${INSTALL_PREFIX}" ]]; then
-  INSTALL_PREFIX="${ROOT_DIR}/android/${ANDROID_ABI}"
+  INSTALL_PREFIX="${ANDROID_ROOT:-/opt/android}/fastdds/${ANDROID_ABI}"
 fi
+lwrcl_android_ensure_writable_dir "${INSTALL_PREFIX}"
 
 echo "=== Building Fast-DDS v${FAST_DDS_TAG} for Android (ABI=${ANDROID_ABI}, API=${ANDROID_API}) ==="
 
@@ -149,9 +156,10 @@ ANDROID_CMAKE_ARGS=(
 )
 
 echo "Building foonathan_memory_vendor..."
-cmake -S "${BUILD_DIR}/foonathan_memory_vendor" -B "${BUILD_DIR}/foonathan_memory_vendor/build" "${ANDROID_CMAKE_ARGS[@]}"
-cmake --build "${BUILD_DIR}/foonathan_memory_vendor/build" -j "${JOBS}"
-cmake --install "${BUILD_DIR}/foonathan_memory_vendor/build" --prefix "${INSTALL_PREFIX}"
+cmake -S "${BUILD_DIR}/foonathan_memory_vendor" -B "${BUILD_DIR}/foonathan_memory_vendor/build_android_${ANDROID_ABI}" "${ANDROID_CMAKE_ARGS[@]}" \
+  -DFOONATHAN_MEMORY_FORCE_VENDORED_BUILD=ON -DBUILD_MEMORY_TOOLS=OFF
+cmake --build "${BUILD_DIR}/foonathan_memory_vendor/build_android_${ANDROID_ABI}" -j "${JOBS}"
+cmake --install "${BUILD_DIR}/foonathan_memory_vendor/build_android_${ANDROID_ABI}" --prefix "${INSTALL_PREFIX}"
 
 echo "Building Fast-CDR..."
 cmake -S "${FASTCDR_SRC}" -B "${FASTCDR_SRC}/build_android_${ANDROID_ABI}" "${ANDROID_CMAKE_ARGS[@]}"
@@ -169,6 +177,7 @@ echo "Building Fast DDS..."
 cmake -S "${WORKSPACE}" -B "${WORKSPACE}/build_android_${ANDROID_ABI}" \
   "${ANDROID_CMAKE_ARGS[@]}" \
   -DTHIRDPARTY_Asio=FORCE \
+  -DTHIRDPARTY_TinyXML2=FORCE \
   -Dfastcdr_DIR="${INSTALL_PREFIX}/lib/cmake/fastcdr" \
   -Dfoonathan_memory_DIR="${INSTALL_PREFIX}/lib/foonathan_memory/cmake" \
   -Dtinyxml2_DIR="${INSTALL_PREFIX}/lib/cmake/tinyxml2" \

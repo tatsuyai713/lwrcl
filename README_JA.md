@@ -998,6 +998,62 @@ executor.spin();
 
 ---
 
+## Android（C++ / NDK）
+
+lwrcl は Android NDK で **zenoh** と **Fast DDS** バックエンド向けにクロスビルドでき、C++ から利用できます。
+インストール先はすべて `/opt/android/<backend>/<ABI>` です（`ANDROID_ROOT` または `ANDROID_PREFIX` で変更可）。
+
+```bash
+# NDK: 自動検出（ANDROID_HOME、~/Android/Sdk、~/*/android-sdk など）、または ANDROID_NDK_HOME を指定
+# ABI: arm64-v8a（既定）または x86_64（エミュレータ）。引数または --abi <abi> で指定
+# API: --api <level>（既定 31）
+
+./build_all_android.sh zenoh            # zenoh-c (Rust) + zenoh-cpp + lwrcl_cdr -> yaml-cpp -> データ型 -> lwrcl -> サンプル
+./build_all_android.sh fastdds          # Fast DDS -> yaml-cpp -> データ型 -> lwrcl -> サンプル
+./build_all_android.sh zenoh x86_64     # x86_64 エミュレータ向け -> /opt/android/zenoh/x86_64
+```
+
+初回のみ `/opt/android` を自分の所有にするため sudo のパスワードを聞かれます。以降は sudo 不要です。
+
+| バックエンド | インストール先 | ホスト側の必要環境 |
+|-------------|----------------|-------------------|
+| zenoh   | `/opt/android/zenoh/<ABI>`   | NDK、Rust（`rustup` + `cargo`）、ホストの CycloneDDS `idlc`（`/opt/cyclonedds`、または `IDLC_PREFIX` で指定） |
+| fastdds | `/opt/android/fastdds/<ABI>` | NDK、git、CMake、ホストの Fast-DDS-Gen `fastddsgen`（`/opt/fast-dds-gen`、または `FASTDDS_GEN_PREFIX` で指定） |
+
+ホスト側のコード生成ツールは `./scripts/install_fast_dds_gen.sh`（fastddsgen）と `./scripts/install_cyclonedds.sh`（idlc）でインストールできます。`PATH` に入っていなくても自動で見つけます。
+
+QNX 用スクリプトとの対応（いずれも `<fastdds|zenoh>` と、必要なら `arm64-v8a|x86_64` を指定）:
+
+| QNX | Android |
+|-----|---------|
+| `scripts/install_fast_dds_qnx.sh` | `scripts/install_fast_dds_android.sh` / `scripts/install_zenoh_android.sh` |
+| `build_libraries_qnx.sh` | `build_libraries_android.sh <backend> install` |
+| `build_data_types_qnx.sh` | `build_data_types_android.sh <backend> install` |
+| `build_lwrcl_qnx.sh` | `build_lwrcl_android.sh <backend> install` |
+| `build_apps_qnx.sh` | `build_apps_android.sh <backend> install` |
+| `apps/advanced/build_and_run_advanced_qnx.sh` | `apps/advanced/build_and_run_advanced_android.sh <backend> [build\|run\|list\|clean] [target]` |
+| `deploy_qnx.sh <executable>` | `deploy_android.sh <backend> deploy <executable>`（adb） |
+| — | `build_all_android.sh <backend>`（上記を順に全部実行） |
+
+C++ での開発方法は 2 通りです。
+
+- **adb で動かすネイティブ実行ファイル** — `apps/lwrcl_example` のサンプルを Android 実行ファイルとしてビルドします:
+  ```bash
+  ./deploy_android.sh zenoh run example_class_pubsub_executor      # 実行ファイル + 必要な .so を転送して adb で実行
+  ZENOH_ROUTER=tcp/192.168.1.10:7447 ./deploy_android.sh zenoh run example_class_sub
+  ./deploy_android.sh fastdds deploy /opt/android/fastdds/arm64-v8a/bin/example_class_pub
+  ./apps/advanced/build_and_run_advanced_android.sh zenoh build
+  ./apps/advanced/build_and_run_advanced_android.sh zenoh run state_machine_controller
+  ```
+  実行ファイルには `$ORIGIN` 相対の RUNPATH が入っているため、`LD_LIBRARY_PATH` なしでライブラリを見つけます。
+- **C++ だけで書く Android アプリ** — `apps/android/LwrclNativeSample` は Android Studio プロジェクト（NativeActivity、Java/Kotlin 不要）で、
+  `/opt/android/<backend>/<ABI>` の lwrcl をリンクします。バックエンドは `gradle.properties` の `lwrcl.backend` で切り替えます。
+  詳細は [apps/android/LwrclNativeSample/README.md](apps/android/LwrclNativeSample/README.md) を参照してください。
+
+Android では `RCLCPP_*` のログが logcat にも出力されます（タグ = ノード名）。
+
+---
+
 ## Dart / Flutter 連携（実験的）
 
 `packages/lwrcl_dart/` に Dart FFI バインディングがあります。FFI ビルドはデフォルトで無効です。

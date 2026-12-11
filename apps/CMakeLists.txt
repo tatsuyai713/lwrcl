@@ -16,6 +16,18 @@ endif()
 find_package(Threads REQUIRED)
 link_libraries(Threads::Threads)
 
+# Android builds only lwrcl_example by default; the advanced examples are
+# added with -DLWRCL_BUILD_ADVANCED=ON (apps/advanced/build_and_run_advanced_android.sh).
+option(LWRCL_BUILD_ADVANCED "Build apps/advanced on Android and for the zenoh backend" OFF)
+
+if(ANDROID)
+    # Find the lwrcl libraries next to the executable without LD_LIBRARY_PATH:
+    #   deploy_android.sh layout  <dir>/<exe> + <dir>/lib/
+    #   install prefix layout     bin/<exe>, bin/advanced/<exe> + lib/
+    # (CMake ignores CMAKE_*_RPATH on Android, so pass it to the linker.)
+    add_link_options("LINKER:--enable-new-dtags,-rpath,\$ORIGIN/lib:\$ORIGIN/../lib:\$ORIGIN/../../lib")
+endif()
+
 if(DDS_BACKEND STREQUAL "fastdds")
     if(NOT fastcdr_FOUND)
         find_package(fastcdr REQUIRED)
@@ -60,6 +72,8 @@ if(DDS_BACKEND STREQUAL "fastdds")
     # Common apps
     add_subdirectory(lwrcl_example)
 
+    # Android builds only the core examples (no OpenCV / host tool deps).
+    if(NOT ANDROID)
     if(NOT ${CMAKE_SYSTEM_NAME} STREQUAL "QNX")
         add_subdirectory(ROSTypeImagePubSubEdge)
         add_subdirectory(ROSTypeImagePubSubMono)
@@ -80,6 +94,10 @@ if(DDS_BACKEND STREQUAL "fastdds")
 
     # Advanced examples
     add_subdirectory(advanced)
+    endif()
+    if(ANDROID AND LWRCL_BUILD_ADVANCED)
+        add_subdirectory(advanced)
+    endif()
 
 elseif(DDS_BACKEND STREQUAL "cyclonedds")
     if(${CMAKE_SYSTEM_NAME} STREQUAL "QNX")
@@ -275,6 +293,8 @@ elseif(DDS_BACKEND STREQUAL "zenoh")
 
     add_subdirectory(lwrcl_example)
 
+    # Android builds only the core examples (no OpenCV / host tool deps).
+    if(NOT ANDROID)
     if(NOT ${CMAKE_SYSTEM_NAME} STREQUAL "QNX")
         add_subdirectory(ROSTypeImagePubSubEdge)
         add_subdirectory(ROSTypeImagePubSubMono)
@@ -284,6 +304,11 @@ elseif(DDS_BACKEND STREQUAL "zenoh")
     add_subdirectory(ROSCustomTypeImagePubSub)
     add_subdirectory(ros_msg_example)
     add_subdirectory(ros_msg_mixed_example)
+    endif()
+
+    if(LWRCL_BUILD_ADVANCED)
+        add_subdirectory(advanced)
+    endif()
 
 elseif(DDS_BACKEND STREQUAL "adaptive-autosar")
     if(${CMAKE_SYSTEM_NAME} STREQUAL "QNX")

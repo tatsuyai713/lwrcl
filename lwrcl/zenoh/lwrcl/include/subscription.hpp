@@ -598,6 +598,8 @@ namespace lwrcl
       return pub_counter_ ? pub_counter_->count() : 0;
     }
 
+    std::string get_topic_name() const { return topic_name_; }
+
     bool take(std::shared_ptr<T> &out_msg, MessageInfo &info)
     {
       return waitset_ ? waitset_->take(out_msg, info) : false;
