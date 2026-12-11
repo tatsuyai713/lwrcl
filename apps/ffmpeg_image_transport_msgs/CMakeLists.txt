@@ -4,7 +4,7 @@ project(ffmpeg_image_transport_msgs LANGUAGES CXX VERSION 1)
 
 message(STATUS "Configuring ffmpeg_image_transport_msgs...")
 
-set(CMAKE_CXX_STANDARD 14)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 add_compile_options(-Wall -Wextra -Wnon-virtual-dtor -Wno-deprecated-declarations -Wno-unused-result)

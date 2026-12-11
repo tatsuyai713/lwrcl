@@ -22,7 +22,7 @@ install(TARGETS ${PROJECT_NAME}
 install(FILES
   include/lwrcl.hpp
   include/zenoh_header.hpp
-  include/zenoh_type_hashes.hpp
+  include/zenoh_type_hash.hpp
   include/publisher.hpp
   include/subscription.hpp
   DESTINATION include)

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <forward_list>
 #include <functional>
 #include <future>
@@ -552,104 +553,37 @@ namespace lwrcl
           std::enable_shared_from_this<Service<T>>(),
           participant_(std::move(participant)),
           service_name_(service_name),
-          callback_function_(std::move(callback_function)),
-          node_mutex_(std::move(node_mutex)),
           entity_id_(participant_ ? participant_->next_entity_id() : 0),
-          state_(std::make_shared<CallbackState>())
+          state_(std::make_shared<State>())
     {
       if (!participant_)
       {
         throw std::invalid_argument("ZenohParticipant pointer must not be null");
       }
+      state_->callback = std::move(callback_function);
+      state_->node_mutex = std::move(node_mutex);
 
       const std::string dds_srv_type = zenoh_compat::get_dds_service_type_name<typename T::Request>();
-      const std::string &type_hash = zenoh_compat::lookup_type_hash(dds_srv_type);
+      const std::string type_hash =
+          zenoh_compat::get_service_type_hash<typename T::Request, typename T::Response>();
       const size_t domain_id = participant_->domain_id();
-      gid_ = zenoh_compat::make_entity_gid(participant_->zid(), entity_id_);
-
-      const std::string srv_key = zenoh_compat::make_topic_keyexpr(
-          domain_id, service_name_, dds_srv_type, type_hash);
       const std::string q_key = zenoh_compat::make_topic_sub_keyexpr(
           domain_id, service_name_, dds_srv_type);
 
-      auto st = state_;
-      auto cb = callback_function_;
-      auto nm = node_mutex_;
-      auto gid = gid_;
-
       try
       {
+        // Requests are handed to a worker thread: user callbacks must not run
+        // on (and block) the Zenoh network thread shared by the whole process.
+        state_->worker = std::thread([st = state_]() { worker_loop(st); });
+
+        auto st = state_;
         queryable_.emplace(participant_->session().declare_queryable(
             zenoh::KeyExpr(q_key),
-            [st, cb, nm, srv_key, gid](const zenoh::Query &query) {
-              std::lock_guard<std::mutex> guard(st->cb_mutex);
-              if (!st->alive.load(std::memory_order_acquire) || !cb) return;
-
-              auto payload_opt = query.get_payload();
-              if (!payload_opt) return;
-              std::vector<uint8_t> payload_bytes = payload_opt->get().as_vector();
-              if (payload_bytes.size() < 4) return;
-
-              SerializedMessage serialized_req(payload_bytes.size());
-              auto &raw_req = serialized_req.get_rcl_serialized_message();
-              std::memcpy(raw_req.buffer, payload_bytes.data(), payload_bytes.size());
-              raw_req.length = payload_bytes.size();
-
-              auto request = std::make_shared<typename T::Request>();
-              try
-              {
-                Serialization<typename T::Request>::deserialize_message(&serialized_req, request.get());
-              }
-              catch (...)
-              {
-                return;
-              }
-
-              auto response = std::make_shared<typename T::Response>();
-              {
-                std::unique_lock<std::mutex> lock;
-                if (nm) lock = std::unique_lock<std::mutex>(*nm);
-                cb(request, response);
-              }
-
-              if (!st->alive.load(std::memory_order_acquire)) return;
-
-              SerializedMessage serialized_resp;
-              Serialization<typename T::Response>::serialize_message(response.get(), &serialized_resp);
-              const auto &raw_resp = serialized_resp.get_rcl_serialized_message();
-              std::vector<uint8_t> resp_buf(raw_resp.length);
-              if (raw_resp.length > 0 && raw_resp.buffer != nullptr)
-              {
-                std::memcpy(resp_buf.data(), raw_resp.buffer, raw_resp.length);
-              }
-
-              zenoh::Query::ReplyOptions reply_opts;
-              // Echo attachment (sequence_number + client_gid) for rmw_zenoh_cpp compatibility
-              if (auto att_opt = query.get_attachment())
-              {
-                try
-                {
-                  zenoh_compat::AttachmentData req_att(att_opt->get());
-                  zenoh_compat::AttachmentData resp_att(
-                      req_att.sequence_number(), zenoh_compat::now_ns(), req_att.source_gid());
-                  reply_opts.attachment = resp_att.serialize_to_zbytes();
-                }
-                catch (...)
-                {
-                }
-              }
-
-              try
-              {
-                query.reply(
-                    zenoh::KeyExpr(srv_key),
-                    zenoh::Bytes(std::move(resp_buf)),
-                    std::move(reply_opts));
-              }
-              catch (const std::exception &e)
-              {
-                std::cerr << "Zenoh service reply error: " << e.what() << std::endl;
-              }
+            [st](const zenoh::Query &query) {
+              std::lock_guard<std::mutex> lock(st->mtx);
+              if (!st->alive) return;
+              st->pending.push_back(query.clone());
+              st->cv.notify_one();
             },
             zenoh::closures::none));
 
@@ -684,26 +618,106 @@ namespace lwrcl
 
     void stop() override
     {
-      std::lock_guard<std::mutex> guard(state_->cb_mutex);
-      state_->alive.store(false, std::memory_order_release);
       lv_token_.reset();
       queryable_.reset();
+      {
+        std::lock_guard<std::mutex> lock(state_->mtx);
+        state_->alive = false;
+        state_->cv.notify_all();
+      }
+      if (state_->worker.joinable())
+      {
+        if (state_->worker.get_id() == std::this_thread::get_id())
+        {
+          state_->worker.detach();
+        }
+        else
+        {
+          state_->worker.join();
+        }
+      }
+      std::lock_guard<std::mutex> lock(state_->mtx);
+      state_->pending.clear();
     }
 
   private:
-    struct CallbackState
+    struct State
     {
-      std::mutex cb_mutex;
-      std::atomic<bool> alive{true};
+      std::mutex mtx;
+      std::condition_variable cv;
+      std::deque<zenoh::Query> pending;
+      bool alive = true;
+      std::thread worker;
+      std::function<void(SharedRequest, SharedResponse)> callback;
+      std::shared_ptr<std::mutex> node_mutex;
     };
+
+    static void worker_loop(const std::shared_ptr<State> &st)
+    {
+      while (true)
+      {
+        std::optional<zenoh::Query> query;
+        {
+          std::unique_lock<std::mutex> lock(st->mtx);
+          st->cv.wait(lock, [&st]() { return !st->alive || !st->pending.empty(); });
+          if (!st->alive) return;
+          query.emplace(std::move(st->pending.front()));
+          st->pending.pop_front();
+        }
+        handle_query(*st, *query);
+      }
+    }
+
+    static void handle_query(State &st, const zenoh::Query &query)
+    {
+      try
+      {
+        auto payload_opt = query.get_payload();
+        if (!payload_opt) return;
+        const std::vector<uint8_t> payload = payload_opt->get().as_vector();
+        if (payload.size() < 4) return;
+
+        auto request = std::make_shared<typename T::Request>();
+        Serialization<typename T::Request>::deserialize_from_buffer(payload.data(), payload.size(), request.get());
+
+        auto response = std::make_shared<typename T::Response>();
+        {
+          std::unique_lock<std::mutex> lock;
+          if (st.node_mutex) lock = std::unique_lock<std::mutex>(*st.node_mutex);
+          if (!st.callback) return;
+          st.callback(request, response);
+        }
+
+        std::vector<uint8_t> resp_buf = Serialization<typename T::Response>::serialize_to_vector(*response);
+
+        zenoh::Query::ReplyOptions reply_opts;
+        // Echo sequence_number + client GID: rmw_zenoh_cpp matches replies with them.
+        if (auto att_opt = query.get_attachment())
+        {
+          zenoh_compat::AttachmentData req_att(att_opt->get());
+          zenoh_compat::AttachmentData resp_att(
+              req_att.sequence_number(), zenoh_compat::now_ns(), req_att.source_gid());
+          reply_opts.attachment = resp_att.serialize_to_zbytes();
+        }
+
+        // Reply on the key the client asked for (it carries the client's type
+        // hash; a reply key that does not intersect the query is rejected).
+        query.reply(query.get_keyexpr(), zenoh::Bytes(std::move(resp_buf)), std::move(reply_opts));
+      }
+      catch (const std::exception &e)
+      {
+        std::cerr << "Zenoh service request failed: " << e.what() << std::endl;
+      }
+      catch (...)
+      {
+        std::cerr << "Zenoh service request failed: unknown exception" << std::endl;
+      }
+    }
 
     std::shared_ptr<ZenohParticipant> participant_;
     std::string service_name_;
-    std::function<void(SharedRequest, SharedResponse)> callback_function_;
-    std::shared_ptr<std::mutex> node_mutex_;
     uint32_t entity_id_;
-    std::array<uint8_t, zenoh_compat::RMW_GID_SIZE> gid_{};
-    std::shared_ptr<CallbackState> state_;
+    std::shared_ptr<State> state_;
     std::optional<zenoh::Queryable<void>> queryable_;
     std::optional<zenoh::LivelinessToken> lv_token_;
   };
@@ -797,7 +811,8 @@ namespace lwrcl
       }
 
       const std::string dds_srv_type = zenoh_compat::get_dds_service_type_name<typename T::Request>();
-      const std::string &type_hash = zenoh_compat::lookup_type_hash(dds_srv_type);
+      const std::string type_hash =
+          zenoh_compat::get_service_type_hash<typename T::Request, typename T::Response>();
       const size_t domain_id = participant_->domain_id();
       gid_ = zenoh_compat::make_entity_gid(participant_->zid(), entity_id_);
       srv_key_ = zenoh_compat::make_topic_keyexpr(domain_id, service_name_, dds_srv_type, type_hash);
@@ -862,13 +877,15 @@ namespace lwrcl
         return future;
       }
 
-      SerializedMessage serialized;
-      Serialization<typename T::Request>::serialize_message(request.get(), &serialized);
-      const auto &raw = serialized.get_rcl_serialized_message();
-      std::vector<uint8_t> req_buf(raw.length);
-      if (raw.length > 0 && raw.buffer != nullptr)
+      std::vector<uint8_t> req_buf;
+      try
       {
-        std::memcpy(req_buf.data(), raw.buffer, raw.length);
+        req_buf = Serialization<typename T::Request>::serialize_to_vector(*request);
+      }
+      catch (const std::exception &e)
+      {
+        set_promise_exception(promise, std::string("Failed to serialize request: ") + e.what());
+        return future;
       }
 
       const int64_t seq = seq_.fetch_add(1, std::memory_order_relaxed);
@@ -894,19 +911,15 @@ namespace lwrcl
 
               try
               {
-                std::vector<uint8_t> resp_bytes = reply.get_ok().get_payload().as_vector();
+                const std::vector<uint8_t> resp_bytes = reply.get_ok().get_payload().as_vector();
                 if (resp_bytes.size() < 4)
                 {
                   set_promise_exception(promise, "Zenoh service response payload too short");
                   return;
                 }
-                SerializedMessage sm(resp_bytes.size());
-                auto &raw_resp = sm.get_rcl_serialized_message();
-                std::memcpy(raw_resp.buffer, resp_bytes.data(), resp_bytes.size());
-                raw_resp.length = resp_bytes.size();
-
                 auto resp = std::make_shared<typename T::Response>();
-                Serialization<typename T::Response>::deserialize_message(&sm, resp.get());
+                Serialization<typename T::Response>::deserialize_from_buffer(
+                    resp_bytes.data(), resp_bytes.size(), resp.get());
                 promise->set_value(std::move(resp));
               }
               catch (const std::exception &e)
@@ -1117,28 +1130,60 @@ namespace lwrcl
       {
         throw std::invalid_argument("serialized_message and message must not be null");
       }
+      const auto &raw = serialized_message->get_rcl_serialized_message();
+      deserialize_from_buffer(reinterpret_cast<const uint8_t *>(raw.buffer), raw.length, message);
+    }
 
+    // Serializes into a fresh buffer (4-byte encapsulation header + CDR payload).
+    static std::vector<uint8_t> serialize_to_vector(const T &message)
+    {
       using namespace org::eclipse::cyclonedds::core::cdr;
       const auto not_key = cdr_compat::not_key_arg<cdr_stream>();
 
-      const auto &raw = serialized_message->get_rcl_serialized_message();
-      if (raw.buffer == nullptr || raw.length < 4)
+      basic_cdr_stream sizer(native_endian());
+      if (!move(sizer, message, not_key))
       {
-        throw std::runtime_error("SerializedMessage buffer is empty or truncated");
+        throw std::runtime_error("Failed to compute CDR serialized size");
       }
-      if (raw.length == 4)
+      const size_t payload_size = sizer.position();
+
+      std::vector<uint8_t> buf(payload_size + 4);
+      char *raw = reinterpret_cast<char *>(buf.data());
+      write_cdr_header(raw);
+
+      basic_cdr_stream writer(native_endian());
+      writer.set_buffer(raw + 4, payload_size);
+      if (!write(writer, message, not_key))
+      {
+        throw std::runtime_error("Failed to serialize message to CDR");
+      }
+      return buf;
+    }
+
+    // Deserializes an encapsulated CDR buffer (header + payload).
+    static void deserialize_from_buffer(const uint8_t *data, size_t length, T *message)
+    {
+      if (message == nullptr)
+      {
+        throw std::invalid_argument("message must not be null");
+      }
+      if (data == nullptr || length < 4)
+      {
+        throw std::runtime_error("CDR buffer is empty or truncated");
+      }
+      if (length == 4)
       {
         *message = T{};
         return;
       }
 
+      using namespace org::eclipse::cyclonedds::core::cdr;
+      const auto not_key = cdr_compat::not_key_arg<cdr_stream>();
       const endianness stream_endian =
-          (static_cast<unsigned char>(raw.buffer[1]) & 0x01u)
-              ? endianness::little_endian
-              : endianness::big_endian;
+          (data[1] & 0x01u) ? endianness::little_endian : endianness::big_endian;
 
       basic_cdr_stream reader(stream_endian);
-      reader.set_buffer(raw.buffer + 4, raw.length - 4);
+      reader.set_buffer(const_cast<char *>(reinterpret_cast<const char *>(data)) + 4, length - 4);
       if (!read(reader, *message, not_key))
       {
         throw std::runtime_error("Failed to deserialize CDR message");

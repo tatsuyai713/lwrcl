@@ -63,7 +63,7 @@ include_directories(
     ${ROS_DATA_TYPES_INCLUDE_PATH})
 add_executable(ROSTypeImagePubSubExecutor ${ROS_TYPE_DATA_PUBLISHER_SOURCES_CXX} ${ROS_TYPE_DATA_PUBLISHER_SOURCES_CPP} ${in1_files})
 
-target_link_libraries(ROSTypeImagePubSubExecutor ${DDS_LIBRARIES} lwrcl geometry_msgs sensor_msgs yaml-cpp ${OpenCV_LIBRARIES})
+target_link_libraries(ROSTypeImagePubSubExecutor ${DDS_LIBRARIES} lwrcl geometry_msgs sensor_msgs std_msgs builtin_interfaces yaml-cpp ${OpenCV_LIBRARIES})
 install(TARGETS ROSTypeImagePubSubExecutor
     RUNTIME DESTINATION bin/ROSTypeImagePubSubExecutor/${BIN_INSTALL_DIR})
 install(FILES config/config.yaml DESTINATION bin/ROSTypeImagePubSubExecutor/${BIN_INSTALL_DIR}/config PERMISSIONS OWNER_READ GROUP_READ WORLD_READ)

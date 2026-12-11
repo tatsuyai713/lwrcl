@@ -77,6 +77,7 @@ if(DDS_BACKEND STREQUAL "fastdds")
 
 elseif(DDS_BACKEND STREQUAL "cyclonedds"
        OR DDS_BACKEND STREQUAL "vsomeip"
+       OR DDS_BACKEND STREQUAL "zenoh"
        OR DDS_BACKEND STREQUAL "adaptive-autosar")
   set(UPDATE_HEADERS_SCRIPT "${CMAKE_SOURCE_DIR}/scripts/update_headers.sh")
   set(IDLC_EXECUTABLE "${_RME_IDLC}")

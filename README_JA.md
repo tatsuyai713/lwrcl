@@ -473,6 +473,11 @@ export RTI_LICENSE_FILE=/path/to/production/rti_license.dat
 ```
 
 > ビルド時に Rust（`cargo`/`rustc`）と CycloneDDS の `idlc` が必要です。Zenoh バックエンドは `zenoh-cpp` / `zenoh-c` とスタンドアロン `lwrcl_cdr` を使用し（DDS ランタイム非依存）、ROS 2 Jazzy の `rmw_zenoh_cpp` と互換のキー式（`<domain_id>/<topic>/<type>/<RIHS01_hash>`）、`@ros2_lv` liveliness トークン、`AttachmentData` を実装しています。ルーター接続が必要な場合は `ZENOH_ROUTER=tcp/127.0.0.1:7447` や `ZENOH_SESSION_CONFIG_URI` を指定してください。
+>
+> - **型ハッシュは実行時に計算します。** `RIHS01` は `idlc` が生成コードに埋め込む XTypes 型情報から計算するため、ユーザー定義のメッセージやサービスでも ROS 2 と同じハッシュになります。独自 IDL の型も、`apps/ros_msg_example` のように `.msg` から変換した型も対象です。ハッシュ表のメンテナンスは不要です。型情報を持たない型には警告を出したうえでゼロハッシュを使います。この場合も lwrcl 同士の通信は可能です。手動で指定したい場合は `lwrcl::zenoh_compat::register_type_hash()` を使ってください。更新後は `scripts/install_zenoh.sh`（Android の場合は `install_zenoh_android.sh`）を一度再実行してください。インストール済みの `TopicTraits` が型情報を公開するようになります。
+> - **Zenoh セッションはプロセスごとに 1 つ**で、全ノードが共有します（`rmw_zenoh_cpp` と同じ方式）。
+> - **QoS:** `TRANSIENT_LOCAL` は Zenoh の advanced publisher のキャッシュと advanced subscriber の履歴取得で実現しており、後から参加した購読者も直近 `depth` 件を受信できます。これには `timestamping` の有効化が必要です。`ZENOH_SESSION_CONFIG_URI` で独自の設定を指定した場合を除き、既定で有効にしています。輻輳時にブロックするのは `RELIABLE` かつ `KEEP_ALL` の publisher だけで、それ以外は破棄します（`rmw_zenoh_cpp` と同じ動作です）。
+> - サービスのコールバックは、サービスごとのワーカースレッドで実行されます（ノードの他のコールバックとは排他）。Zenoh のネットワークスレッドでは実行しません。
 
 **Adaptive AUTOSAR (ara::com):**
 

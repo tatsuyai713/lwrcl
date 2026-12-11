@@ -482,6 +482,11 @@ The `rtidds` build installs lwrcl, generated ROS type libraries, and
 ```
 
 > Requires Rust (`cargo`/`rustc`) and CycloneDDS `idlc` at build time. The Zenoh backend uses `zenoh-cpp` / `zenoh-c` + standalone `lwrcl_cdr` without depending on a DDS runtime, and implements ROS 2 Jazzy `rmw_zenoh_cpp` compatible key expressions (`<domain_id>/<topic>/<type>/<RIHS01_hash>`), `@ros2_lv` liveliness tokens, and `AttachmentData`. Configure router connection via `ZENOH_ROUTER=tcp/127.0.0.1:7447` or `ZENOH_SESSION_CONFIG_URI` if needed.
+>
+> - **Type hashes are computed at runtime.** `RIHS01` hashes come from the XTypes type information that `idlc` embeds in every generated type, so user-defined messages and services (custom IDL, or `.msg` converted as in `apps/ros_msg_example`) get the same hash ROS 2 computes. No hash table needs to be maintained. If a type has no type information, a zero hash is used with a warning (lwrcl peers still interoperate); `lwrcl::zenoh_compat::register_type_hash()` can supply one manually. After updating, re-run `scripts/install_zenoh.sh` (or `install_zenoh_android.sh`) once so the installed `TopicTraits` exposes the type information.
+> - **One Zenoh session per process**, shared by all nodes (as in `rmw_zenoh_cpp`).
+> - **QoS:** `TRANSIENT_LOCAL` uses Zenoh's advanced publisher cache / advanced subscriber history (late joiners receive the last `depth` samples). This requires `timestamping` to be enabled; it is enabled by default unless `ZENOH_SESSION_CONFIG_URI` points to your own config. Only `RELIABLE` + `KEEP_ALL` publishers block under congestion; other publishers drop, as in `rmw_zenoh_cpp`.
+> - Service callbacks run on a per-service worker thread (serialized with the node's other callbacks), not on the Zenoh network thread.
 
 **Adaptive AUTOSAR (ara::com):**
 

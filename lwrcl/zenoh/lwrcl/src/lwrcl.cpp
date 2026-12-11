@@ -6,6 +6,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -76,9 +77,21 @@ namespace lwrcl
     zenoh::Config make_zenoh_config()
     {
       const char *cfg_uri = std::getenv("ZENOH_SESSION_CONFIG_URI");
-      zenoh::Config cfg = (cfg_uri && cfg_uri[0] != '\0')
-                              ? zenoh::Config::from_file(cfg_uri)
-                              : zenoh::Config::create_default();
+      const bool from_file = cfg_uri && cfg_uri[0] != '\0';
+      zenoh::Config cfg = from_file ? zenoh::Config::from_file(cfg_uri) : zenoh::Config::create_default();
+      if (!from_file)
+      {
+        // Same default as rmw_zenoh_cpp: samples carry HLC timestamps, which the
+        // AdvancedPublisher cache used for TRANSIENT_LOCAL requires.
+        try
+        {
+          cfg.insert_json5("timestamping/enabled", "true");
+        }
+        catch (const std::exception &e)
+        {
+          std::cerr << "Warning: failed to enable zenoh timestamping: " << e.what() << std::endl;
+        }
+      }
 
       const char *router = std::getenv("ZENOH_ROUTER");
       if (router && router[0] != '\0')
@@ -108,8 +121,14 @@ namespace lwrcl
           {
             std::string k = item.substr(0, eq);
             std::string v = item.substr(eq + 1);
-            try { cfg.insert_json5(k, v); }
-            catch (...) {}
+            try
+            {
+              cfg.insert_json5(k, v);
+            }
+            catch (const std::exception &e)
+            {
+              std::cerr << "Warning: ignoring ZENOH_CONFIG_OVERRIDE entry '" << item << "': " << e.what() << std::endl;
+            }
           }
           if (sep == std::string::npos) break;
           start = sep + 1;
@@ -119,6 +138,28 @@ namespace lwrcl
       return cfg;
     }
   } // namespace
+
+  std::shared_ptr<ZenohParticipant> ZenohParticipant::get_default(size_t domain_id)
+  {
+    static std::mutex mtx;
+    static std::weak_ptr<ZenohSession> shared_session;
+    static std::map<size_t, std::weak_ptr<ZenohParticipant>> participants;
+
+    std::lock_guard<std::mutex> lock(mtx);
+    if (auto existing = participants[domain_id].lock())
+    {
+      return existing;
+    }
+    auto session = shared_session.lock();
+    if (!session)
+    {
+      session = std::make_shared<ZenohSession>(zenoh::Session::open(make_zenoh_config()));
+      shared_session = session;
+    }
+    auto participant = std::make_shared<ZenohParticipant>(domain_id, std::move(session));
+    participants[domain_id] = participant;
+    return participant;
+  }
 
   void lwrcl_signal_handler(int signal)
   {
@@ -512,9 +553,7 @@ namespace lwrcl
 
   void Node::init_zenoh_session(size_t domain_id)
   {
-    auto cfg = make_zenoh_config();
-    auto session = zenoh::Session::open(std::move(cfg));
-    participant_ = std::make_shared<ZenohParticipant>(domain_id, std::move(session));
+    participant_ = ZenohParticipant::get_default(domain_id);
     node_id_ = participant_->next_entity_id();
     try
     {
@@ -641,8 +680,7 @@ namespace lwrcl
     }
     for (auto &s : subs)
     {
-      s->invoke_pending();
-      did_work = true;
+      if (s->invoke_pending()) did_work = true;
     }
     std::vector<std::shared_ptr<ITimerBase>> timers;
     {

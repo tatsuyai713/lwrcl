@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -65,27 +66,16 @@ namespace lwrcl
       }
 
       const std::string dds_type = zenoh_compat::get_dds_type_name<T>();
-      const std::string &type_hash = zenoh_compat::lookup_type_hash(dds_type);
+      const std::string type_hash = zenoh_compat::get_type_hash<T>();
       const size_t domain_id = participant_->domain_id();
       gid_ = zenoh_compat::make_entity_gid(participant_->zid(), entity_id_);
 
       const std::string key_str = zenoh_compat::make_topic_keyexpr(
           domain_id, topic_name_, dds_type, type_hash);
 
-      zenoh::Session::PublisherOptions pub_opts;
-      if (qos.get_reliability() == QoS::ReliabilityPolicy::BEST_EFFORT)
-      {
-        pub_opts.congestion_control = Z_CONGESTION_CONTROL_DROP;
-      }
-      else
-      {
-        pub_opts.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
-      }
-
       try
       {
-        pub_.emplace(participant_->session().declare_publisher(
-            zenoh::KeyExpr(key_str), std::move(pub_opts)));
+        declare_publisher(key_str, qos);
 
         const std::string lv_key = zenoh_compat::make_liveliness_keyexpr(
             domain_id,
@@ -128,25 +118,25 @@ namespace lwrcl
 
     void publish(const std::shared_ptr<T> &message) const
     {
-      if (!alive_->load(std::memory_order_acquire) || !pub_ || !message) return;
+      if (!alive_->load(std::memory_order_acquire) || !has_publisher() || !message) return;
       publish_impl(*message);
     }
 
     void publish(std::unique_ptr<T> message) const
     {
-      if (!alive_->load(std::memory_order_acquire) || !pub_ || !message) return;
+      if (!alive_->load(std::memory_order_acquire) || !has_publisher() || !message) return;
       publish_impl(*message);
     }
 
     void publish(T &message) const
     {
-      if (!alive_->load(std::memory_order_acquire) || !pub_) return;
+      if (!alive_->load(std::memory_order_acquire) || !has_publisher()) return;
       publish_impl(message);
     }
 
     void publish(const T &message) const
     {
-      if (!alive_->load(std::memory_order_acquire) || !pub_) return;
+      if (!alive_->load(std::memory_order_acquire) || !has_publisher()) return;
       publish_impl(message);
     }
 
@@ -169,23 +159,75 @@ namespace lwrcl
     LoanedMessage<T> borrow_loaned_message();
 
   private:
+    // Mirrors rmw_zenoh_cpp: only RELIABLE + KEEP_ALL may block the writer,
+    // everything else drops under congestion. TRANSIENT_LOCAL publishers keep
+    // the last `depth` samples in an AdvancedPublisher cache that late-joining
+    // (advanced) subscribers query, which is how rmw_zenoh_cpp implements it.
+    void declare_publisher(const std::string &key_str, const QoS &qos)
+    {
+      zenoh::Session::PublisherOptions pub_opts;
+      const bool reliable = qos.get_reliability() != QoS::ReliabilityPolicy::BEST_EFFORT;
+      const bool keep_all = qos.get_history() == QoS::HistoryPolicy::KEEP_ALL;
+      pub_opts.congestion_control =
+          (reliable && keep_all) ? Z_CONGESTION_CONTROL_BLOCK : Z_CONGESTION_CONTROL_DROP;
+#if defined(Z_FEATURE_UNSTABLE_API)
+      pub_opts.reliability = reliable ? Z_RELIABILITY_RELIABLE : Z_RELIABILITY_BEST_EFFORT;
+      if (qos.get_durability() == QoS::DurabilityPolicy::TRANSIENT_LOCAL)
+      {
+        zenoh::ext::SessionExt::AdvancedPublisherOptions adv_opts;
+        adv_opts.publisher_options = std::move(pub_opts);
+        zenoh::ext::SessionExt::AdvancedPublisherOptions::CacheOptions cache;
+        cache.max_samples = qos.get_depth() > 0 ? qos.get_depth() : 1;
+        adv_opts.cache = cache;
+        adv_opts.publisher_detection = true;
+        zenoh::ZResult err = Z_OK;
+        auto adv = participant_->session().ext().declare_advanced_publisher(
+            zenoh::KeyExpr(key_str), std::move(adv_opts), &err);
+        if (err == Z_OK)
+        {
+          adv_pub_.emplace(std::move(adv));
+          return;
+        }
+        // Typically "timestamping" is disabled in a user-supplied session config.
+        std::cerr << "[lwrcl/zenoh] TRANSIENT_LOCAL publisher on " << topic_name_
+                  << " fell back to VOLATILE (enable \"timestamping\" in the Zenoh config)" << std::endl;
+        pub_opts = zenoh::Session::PublisherOptions();
+        pub_opts.congestion_control =
+            (reliable && keep_all) ? Z_CONGESTION_CONTROL_BLOCK : Z_CONGESTION_CONTROL_DROP;
+        pub_opts.reliability = reliable ? Z_RELIABILITY_RELIABLE : Z_RELIABILITY_BEST_EFFORT;
+      }
+#endif
+      pub_.emplace(participant_->session().declare_publisher(
+          zenoh::KeyExpr(key_str), std::move(pub_opts)));
+    }
+
     void publish_impl(const T &message) const
     {
-      SerializedMessage serialized;
-      Serialization<T>::serialize_message(&message, &serialized);
-      const auto &raw = serialized.get_rcl_serialized_message();
-      std::vector<uint8_t> buf(raw.length);
-      if (raw.length > 0 && raw.buffer != nullptr)
-      {
-        std::memcpy(buf.data(), raw.buffer, raw.length);
-      }
+      std::vector<uint8_t> buf = Serialization<T>::serialize_to_vector(message);
 
       const int64_t seq = seq_.fetch_add(1, std::memory_order_relaxed);
       zenoh_compat::AttachmentData att(seq, zenoh_compat::now_ns(), gid_);
 
       zenoh::Publisher::PutOptions opts;
       opts.attachment = att.serialize_to_zbytes();
+#if defined(Z_FEATURE_UNSTABLE_API)
+      if (adv_pub_)
+      {
+        zenoh::ext::AdvancedPublisher::PutOptions adv_opts;
+        adv_opts.put_options = std::move(opts);
+        adv_pub_->put(zenoh::Bytes(std::move(buf)), std::move(adv_opts));
+        return;
+      }
+#endif
       pub_->put(zenoh::Bytes(std::move(buf)), std::move(opts));
+    }
+
+    bool has_publisher() const
+    {
+#if defined(Z_FEATURE_UNSTABLE_API)
+      if (adv_pub_) return true;
+#endif
+      return pub_.has_value();
     }
 
     void cleanup()
@@ -197,6 +239,9 @@ namespace lwrcl
       sub_counter_.reset();
       lv_token_.reset();
       pub_.reset();
+#if defined(Z_FEATURE_UNSTABLE_API)
+      adv_pub_.reset();
+#endif
     }
 
     std::shared_ptr<ZenohParticipant> participant_;
@@ -206,6 +251,9 @@ namespace lwrcl
     mutable std::atomic<int64_t> seq_{0};
     std::shared_ptr<std::atomic<bool>> alive_;
     std::optional<zenoh::Publisher> pub_;
+#if defined(Z_FEATURE_UNSTABLE_API)
+    mutable std::optional<zenoh::ext::AdvancedPublisher> adv_pub_;
+#endif
     std::optional<zenoh::LivelinessToken> lv_token_;
     std::unique_ptr<zenoh_compat::LivelinessCounter> sub_counter_;
   };
@@ -320,7 +368,7 @@ namespace lwrcl
       throw std::runtime_error("Cannot publish loaned message borrowed from a different publisher");
     }
     std::unique_ptr<T> msg(loaned_message.release_ownership());
-    if (alive_->load(std::memory_order_acquire) && pub_ && msg)
+    if (alive_->load(std::memory_order_acquire) && has_publisher() && msg)
     {
       publish_impl(*msg);
     }

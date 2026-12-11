@@ -170,6 +170,7 @@ cat > "${INSTALL_PREFIX}/include/dds/topic/TopicTraits.hpp" << 'TOPIC_TRAITS_HPP
 
 #include "org/eclipse/cyclonedds/core/cdr/basic_cdr_ser.hpp"
 #include "org/eclipse/cyclonedds/core/cdr/cdr_enums.hpp"
+#include "dds/features.hpp"
 
 namespace org { namespace eclipse { namespace cyclonedds { namespace topic {
 
@@ -187,6 +188,14 @@ public:
     static constexpr bool isConstantSerializedSize() { return false; }
     static constexpr allowable_encodings_t allowableEncodings() { return 0xFFFFFFFFu; }
     static constexpr extensibility getExtensibility() { return extensibility::ext_final; }
+#ifdef DDSCXX_HAS_TYPELIB
+    // Placeholders specialized by idlc-generated code. The blobs hold the
+    // XTypes type information that lwrcl uses to compute ROS 2 type hashes.
+    static constexpr unsigned int type_map_blob_sz() { return static_cast<unsigned int>(-1); }
+    static constexpr unsigned int type_info_blob_sz() { return static_cast<unsigned int>(-1); }
+    static inline const uint8_t * type_map_blob() { return nullptr; }
+    static inline const uint8_t * type_info_blob() { return nullptr; }
+#endif
 };
 
 } } } }

@@ -225,11 +225,8 @@ namespace lwrcl
 
     void push_message(std::shared_ptr<T> msg, const MessageInfo &info)
     {
-      if (stop_flag_.load(std::memory_order_acquire) && !node_wakeup_cv_)
-      {
-        // Note: when attached to node wakeup, stop_flag_ is true to stop the per-sub thread,
-        // so we still accept incoming messages for the node spin thread.
-      }
+      // When attached to a node, stop_flag_ is set (the per-subscription thread
+      // is not used) but messages are still queued for the node's spin loop.
       if (!msg) return;
 
       std::shared_ptr<std::condition_variable> ext_cv;
@@ -250,8 +247,9 @@ namespace lwrcl
         }
         if (callback_function_)
         {
+          // KEEP_LAST(depth): keep only the newest `depth` undelivered samples.
           dispatch_queue_.push_back(std::move(msg));
-          if (dispatch_queue_.size() > MAX_POLLABLE_BUFFER_SIZE)
+          if (dispatch_queue_.size() > buffer_bound_)
           {
             dispatch_queue_.pop_front();
           }
@@ -284,8 +282,10 @@ namespace lwrcl
       queue_cv_.notify_one();
     }
 
-    void invoke_pending()
+    // Runs the callbacks of all queued messages; returns whether any ran.
+    bool invoke_pending()
     {
+      bool did_work = false;
       while (true)
       {
         std::shared_ptr<T> msg;
@@ -297,6 +297,7 @@ namespace lwrcl
         }
         if (msg && callback_function_)
         {
+          did_work = true;
           std::unique_lock<std::mutex> nlock;
           if (node_mutex_)
           {
@@ -316,6 +317,7 @@ namespace lwrcl
           }
         }
       }
+      return did_work;
     }
 
     void set_external_notifier(
@@ -442,7 +444,8 @@ namespace lwrcl
         std::shared_ptr<std::mutex> mtx,
         std::shared_ptr<std::atomic<bool>> pending_flag) = 0;
     virtual void detach_from_node() = 0;
-    virtual void invoke_pending() = 0;
+    // Runs pending callbacks; returns whether any callback ran.
+    virtual bool invoke_pending() = 0;
   };
 
   template <typename T>
@@ -475,58 +478,71 @@ namespace lwrcl
       }
 
       const std::string dds_type = zenoh_compat::get_dds_type_name<T>();
-      const std::string &type_hash = zenoh_compat::lookup_type_hash(dds_type);
+      const std::string type_hash = zenoh_compat::get_type_hash<T>();
       const size_t domain_id = participant_->domain_id();
 
-      // Subscribe using wildcard type_hash so both exact RIHS01 and custom hash peers interoperate
+      // Subscribe with a wildcard hash: peers whose hash differs (e.g. a type
+      // without generated type information) are still received.
       const std::string sub_key = zenoh_compat::make_topic_sub_keyexpr(
           domain_id, topic_name_, dds_type);
 
       auto ws = waitset_;
       auto alive = alive_;
+      auto on_sample = [ws, alive](const zenoh::Sample &sample) {
+        if (!alive->load(std::memory_order_acquire)) return;
+        try
+        {
+          const std::vector<uint8_t> payload = sample.get_payload().as_vector();
+          if (payload.size() < 4) return;
+
+          auto msg = std::make_shared<T>();
+          Serialization<T>::deserialize_from_buffer(payload.data(), payload.size(), msg.get());
+
+          MessageInfo info;
+          info.source_timestamp = std::chrono::system_clock::now();
+          info.from_intra_process = false;
+          if (auto att_opt = sample.get_attachment())
+          {
+            try
+            {
+              zenoh_compat::AttachmentData att(att_opt->get());
+              info.source_timestamp = std::chrono::system_clock::time_point(
+                  std::chrono::duration_cast<std::chrono::system_clock::duration>(
+                      std::chrono::nanoseconds(att.source_timestamp())));
+            }
+            catch (...)
+            {
+            }
+          }
+          ws->push_message(std::move(msg), info);
+        }
+        catch (...)
+        {
+          // Malformed sample: drop it. Exceptions must not reach zenoh-c.
+        }
+      };
+
       try
       {
-        sub_.emplace(participant_->session().declare_subscriber(
-            zenoh::KeyExpr(sub_key),
-            [ws, alive](const zenoh::Sample &sample) {
-              if (!alive->load(std::memory_order_acquire)) return;
-              std::vector<uint8_t> payload_bytes = sample.get_payload().as_vector();
-              if (payload_bytes.size() < 4) return;
-
-              SerializedMessage sm(payload_bytes.size());
-              auto &raw = sm.get_rcl_serialized_message();
-              std::memcpy(raw.buffer, payload_bytes.data(), payload_bytes.size());
-              raw.length = payload_bytes.size();
-
-              auto msg = std::make_shared<T>();
-              try
-              {
-                Serialization<T>::deserialize_message(&sm, msg.get());
-              }
-              catch (...)
-              {
-                return;
-              }
-
-              MessageInfo info;
-              info.source_timestamp = std::chrono::system_clock::now();
-              info.from_intra_process = false;
-              if (auto att_opt = sample.get_attachment())
-              {
-                try
-                {
-                  zenoh_compat::AttachmentData att(att_opt->get());
-                  info.source_timestamp = std::chrono::system_clock::time_point(
-                      std::chrono::duration_cast<std::chrono::system_clock::duration>(
-                          std::chrono::nanoseconds(att.source_timestamp())));
-                }
-                catch (...)
-                {
-                }
-              }
-              ws->push_message(std::move(msg), info);
-            },
-            zenoh::closures::none));
+#if defined(Z_FEATURE_UNSTABLE_API)
+        if (qos.get_durability() == QoS::DurabilityPolicy::TRANSIENT_LOCAL)
+        {
+          // Late-joiner delivery: fetch the history cached by TRANSIENT_LOCAL
+          // (advanced) publishers, including ones that appear later.
+          zenoh::ext::SessionExt::AdvancedSubscriberOptions adv_opts;
+          zenoh::ext::SessionExt::AdvancedSubscriberOptions::HistoryOptions history;
+          history.detect_late_publishers = true;
+          history.max_samples = qos.get_depth();
+          adv_opts.history = history;
+          adv_sub_.emplace(participant_->session().ext().declare_advanced_subscriber(
+              zenoh::KeyExpr(sub_key), std::move(on_sample), zenoh::closures::none, std::move(adv_opts)));
+        }
+        else
+#endif
+        {
+          sub_.emplace(participant_->session().declare_subscriber(
+              zenoh::KeyExpr(sub_key), std::move(on_sample), zenoh::closures::none));
+        }
 
         const std::string lv_key = zenoh_compat::make_liveliness_keyexpr(
             domain_id,
@@ -588,9 +604,9 @@ namespace lwrcl
       if (waitset_) waitset_->enable_poll_buffer();
     }
 
-    void invoke_pending() override
+    bool invoke_pending() override
     {
-      if (waitset_) waitset_->invoke_pending();
+      return waitset_ ? waitset_->invoke_pending() : false;
     }
 
     int32_t get_publisher_count() const
@@ -660,6 +676,9 @@ namespace lwrcl
       pub_counter_.reset();
       lv_token_.reset();
       sub_.reset();
+#if defined(Z_FEATURE_UNSTABLE_API)
+      adv_sub_.reset();
+#endif
       if (waitset_) waitset_->stop();
     }
 
@@ -669,6 +688,9 @@ namespace lwrcl
     std::shared_ptr<SubscriberWaitSet<T>> waitset_;
     std::shared_ptr<std::atomic<bool>> alive_;
     std::optional<zenoh::Subscriber<void>> sub_;
+#if defined(Z_FEATURE_UNSTABLE_API)
+    std::optional<zenoh::ext::AdvancedSubscriber<void>> adv_sub_;
+#endif
     std::optional<zenoh::LivelinessToken> lv_token_;
     std::unique_ptr<zenoh_compat::LivelinessCounter> pub_counter_;
   };

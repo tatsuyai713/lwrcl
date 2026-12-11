@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -21,7 +22,7 @@
 #include <zenoh.hxx>
 #include "dds/topic/TopicTraits.hpp"
 #include "qos.hpp"
-#include "zenoh_type_hashes.hpp"
+#include "zenoh_type_hash.hpp"
 
 namespace lwrcl
 {
@@ -236,12 +237,55 @@ namespace lwrcl
           .count();
     }
 
+    // rmw_zenoh_cpp names types the way rmw_dds_common does:
+    // "pkg::msg::dds_::Name_". idlc emits that form only when the IDL was
+    // written for it; plain IDL ("module pkg { module msg { struct Name") gives
+    // "pkg::msg::Name", which is converted here so that user-defined types are
+    // keyed exactly like ROS 2 keys them.
+    inline std::string to_rmw_type_name(const std::string &raw)
+    {
+      std::vector<std::string> parts;
+      size_t start = 0;
+      while (true)
+      {
+        size_t sep = raw.find("::", start);
+        parts.push_back(raw.substr(start, sep == std::string::npos ? std::string::npos : sep - start));
+        if (sep == std::string::npos) break;
+        start = sep + 2;
+      }
+      if (parts.size() < 3) return raw;
+      for (const auto &p : parts)
+      {
+        if (p.empty() || p == "dds_") return raw;
+      }
+      const std::string &kind = parts[parts.size() - 2];
+      if (kind != "msg" && kind != "srv" && kind != "action") return raw;
+
+      std::string out;
+      for (size_t i = 0; i + 1 < parts.size(); ++i)
+      {
+        out += parts[i];
+        out += "::";
+      }
+      out += "dds_::";
+      out += parts.back();
+      out += '_';
+      return out;
+    }
+
     // Helper to get DDS-compatible type name from CycloneDDS TopicTraits<T>
     template <typename T>
     inline std::string get_dds_type_name()
     {
       const char *raw = org::eclipse::cyclonedds::topic::TopicTraits<T>::getTypeName();
-      return raw ? std::string(raw) : std::string();
+      return raw ? to_rmw_type_name(raw) : std::string();
+    }
+
+    // RIHS01 hash of message type T (computed from the generated type information).
+    template <typename T>
+    inline std::string get_type_hash()
+    {
+      return type_hash<T>(get_dds_type_name<T>());
     }
 
     // Convert service type name e.g. "example_interfaces::srv::AddTwoInts"
@@ -258,6 +302,12 @@ namespace lwrcl
         return req_name.substr(0, req_name.size() - suffix.size()) + "_";
       }
       return req_name;
+    }
+
+    template <typename RequestT, typename ResponseT>
+    inline std::string get_service_type_hash()
+    {
+      return service_type_hash<RequestT, ResponseT>(get_dds_service_type_name<RequestT>());
     }
 
     // Track remote entity liveliness tokens for a specific @ros2_lv pattern
@@ -329,35 +379,68 @@ namespace lwrcl
     };
   } // namespace zenoh_compat
 
-  // Shared Zenoh session context (analogous to DDS DomainParticipant)
-  class ZenohParticipant
+  // One Zenoh session plus the entity id counter that goes with it. Entity ids
+  // (and the GIDs derived from them) must be unique per session, so the
+  // counter lives here rather than in each participant.
+  class ZenohSession
   {
   public:
-    ZenohParticipant(size_t domain_id, zenoh::Session &&session)
-        : domain_id_(domain_id),
-          session_(std::move(session)),
+    explicit ZenohSession(zenoh::Session &&session)
+        : session_(std::move(session)),
           zid_(session_.get_zid()),
           zid_str_(zid_.to_string())
     {
     }
 
+    ZenohSession(const ZenohSession &) = delete;
+    ZenohSession &operator=(const ZenohSession &) = delete;
+
     zenoh::Session &session() { return session_; }
-    const zenoh::Session &session() const { return session_; }
-    size_t domain_id() const { return domain_id_; }
     const zenoh::Id &zid() const { return zid_; }
     const std::string &zid_str() const { return zid_str_; }
-
-    uint32_t next_entity_id()
-    {
-      return next_id_.fetch_add(1, std::memory_order_relaxed);
-    }
+    uint32_t next_entity_id() { return next_id_.fetch_add(1, std::memory_order_relaxed); }
 
   private:
-    size_t domain_id_;
     zenoh::Session session_;
     zenoh::Id zid_;
     std::string zid_str_;
     std::atomic<uint32_t> next_id_{1};
+  };
+
+  // Zenoh session context for one ROS domain (analogous to a DDS DomainParticipant).
+  // Like rmw_zenoh_cpp (one session per context), all nodes of a process share
+  // a single session; use get_default() to obtain it.
+  class ZenohParticipant
+  {
+  public:
+    ZenohParticipant(size_t domain_id, zenoh::Session &&session)
+        : domain_id_(domain_id),
+          session_(std::make_shared<ZenohSession>(std::move(session)))
+    {
+    }
+
+    ZenohParticipant(size_t domain_id, std::shared_ptr<ZenohSession> session)
+        : domain_id_(domain_id),
+          session_(std::move(session))
+    {
+      if (!session_) throw std::invalid_argument("ZenohSession pointer must not be null");
+    }
+
+    // Process-wide participant for domain_id, sharing one Zenoh session that is
+    // opened from the environment (ZENOH_SESSION_CONFIG_URI, ZENOH_ROUTER,
+    // ZENOH_CONFIG_OVERRIDE) on first use and closed when the last user is gone.
+    static std::shared_ptr<ZenohParticipant> get_default(size_t domain_id);
+
+    zenoh::Session &session() { return session_->session(); }
+    const zenoh::Session &session() const { return session_->session(); }
+    size_t domain_id() const { return domain_id_; }
+    const zenoh::Id &zid() const { return session_->zid(); }
+    const std::string &zid_str() const { return session_->zid_str(); }
+    uint32_t next_entity_id() { return session_->next_entity_id(); }
+
+  private:
+    size_t domain_id_;
+    std::shared_ptr<ZenohSession> session_;
   };
 
   using DomainParticipant = ZenohParticipant;
@@ -393,7 +476,7 @@ namespace lwrcl
     template <typename T>
     explicit MessageType(T *)
         : type_name_(zenoh_compat::get_dds_type_name<T>()),
-          type_hash_(zenoh_compat::lookup_type_hash(type_name_))
+          type_hash_(zenoh_compat::get_type_hash<T>())
     {
     }
 
