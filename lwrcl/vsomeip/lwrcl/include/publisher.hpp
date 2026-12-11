@@ -97,7 +97,11 @@ namespace lwrcl
             vsomeip::event_type_e::ET_EVENT,
             std::chrono::milliseconds::zero(),
             false,  // change_resets_cycle
-            false,  // update_on_change: false so repeated identical ROS messages are always delivered
+            // update_on_change must be true: vsomeip 3.8 sends nothing on
+            // notify() when it is false (only cyclic updates would go out).
+            // Identical payloads are still delivered every time, because the
+            // unchanged-value filter only applies to fields, not ET_EVENT.
+            true,
             nullptr);
 
         app_->offer_service(service_id_, instance_id_);
