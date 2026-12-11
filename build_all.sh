@@ -20,20 +20,22 @@ set -euo pipefail
 BACKEND="${1:-}"
 ACTION="${2:-}"
 
-if [ "$BACKEND" != "fastdds" ] && [ "$BACKEND" != "cyclonedds" ] && [ "$BACKEND" != "rtidds" ] && [ "$BACKEND" != "vsomeip" ] && [ "$BACKEND" != "adaptive-autosar" ]; then
-    echo "Usage: $0 <fastdds|cyclonedds|rtidds|vsomeip|adaptive-autosar> [install|clean]"
+if [ "$BACKEND" != "fastdds" ] && [ "$BACKEND" != "cyclonedds" ] && [ "$BACKEND" != "rtidds" ] && [ "$BACKEND" != "vsomeip" ] && [ "$BACKEND" != "zenoh" ] && [ "$BACKEND" != "adaptive-autosar" ]; then
+    echo "Usage: $0 <fastdds|cyclonedds|rtidds|vsomeip|zenoh|adaptive-autosar> [install|clean]"
     exit 1
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Build order: libraries → data_types → lwrcl → apps
-# Each step must be installed before the next step can find its outputs,
-# so always use "install" unless the user requested "clean".
+# Each step (libraries/data_types/lwrcl) installs into LWRCL_PREFIX so the
+# subsequent step can link against it; when ACTION is empty, apps builds only.
 if [ "$ACTION" = "clean" ]; then
     STEP_ACTION="clean"
-else
+elif [ "$ACTION" = "install" ]; then
     STEP_ACTION="install"
+else
+    STEP_ACTION="build-only"
 fi
 
 STEPS=("build_libraries.sh" "build_data_types.sh" "build_lwrcl.sh" "build_apps.sh")
@@ -43,12 +45,20 @@ FAILED=0
 for i in "${!STEPS[@]}"; do
     LABEL="${LABELS[$i]}"
     SCRIPT="${SCRIPT_DIR}/${STEPS[$i]}"
+    CUR_ACTION="$STEP_ACTION"
+    if [ "$STEP_ACTION" = "build-only" ]; then
+        if [ "$LABEL" = "apps" ]; then
+            CUR_ACTION=""
+        else
+            CUR_ACTION="install"
+        fi
+    fi
 
     echo "========================================"
-    echo "  [$(( i + 1 ))/${#STEPS[@]}] ${LABEL}  (${BACKEND}${ACTION:+ $ACTION})"
+    echo "  [$(( i + 1 ))/${#STEPS[@]}] ${LABEL}  (${BACKEND}${CUR_ACTION:+ $CUR_ACTION})"
     echo "========================================"
 
-    if ! bash "$SCRIPT" "$BACKEND" "$STEP_ACTION"; then
+    if ! bash "$SCRIPT" "$BACKEND" "$CUR_ACTION"; then
         echo "ERROR: ${LABEL} failed."
         FAILED=1
         break

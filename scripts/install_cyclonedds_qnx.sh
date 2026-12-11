@@ -23,8 +23,8 @@ if [[ $# -gt 0 ]] && [[ "$1" != --* ]]; then
   shift
 fi
 
-CYCLONEDDS_TAG="0.10.5"
-CYCLONEDDS_CXX_TAG="0.10.5"
+CYCLONEDDS_TAG="11.1.0"
+CYCLONEDDS_CXX_TAG="11.1.0"
 ARCH="aarch64le"
 OUT_ROOT="/opt/qnx"
 QNX_PATH="qnx800"
@@ -264,8 +264,11 @@ if [[ "${ENABLE_SHM}" == "ON" ]] && [[ ! -f "${ICEORYX_PREFIX}/lib/cmake/iceoryx
     --toolchain-file "${TOOLCHAIN_FILE}"
 fi
 
-mkdir -p "${INSTALL_PREFIX}"
-chmod 777 "${INSTALL_PREFIX}"
+if ! mkdir -p "${INSTALL_PREFIX}" 2>/dev/null; then
+  sudo mkdir -p "${INSTALL_PREFIX}"
+  sudo chown -R "$(id -u):$(id -g)" "${INSTALL_PREFIX}"
+fi
+chmod 755 "${INSTALL_PREFIX}"
 rm -rf "${BUILD_DIR}"
 mkdir -p "${BUILD_DIR}"
 
@@ -324,6 +327,7 @@ cmake -S "${SOURCE_DIR}" -B "${BUILD_QNX_DIR}" \
   -DBUILD_IDLC=OFF \
   -DENABLE_LTO=OFF \
   -DENABLE_SOURCE_SPECIFIC_MULTICAST=OFF \
+  -DENABLE_ICEORYX="${ENABLE_SHM}" \
   -DENABLE_SHM="${ENABLE_SHM}" \
   -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR}" \
   -DOPENSSL_INCLUDE_DIR="${QNX_TARGET}/usr/include" \
@@ -352,10 +356,10 @@ cmake -S "${SOURCE_CXX_DIR}" -B "${BUILD_CXX_DIR}" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
   -DCMAKE_PREFIX_PATH="${CXX_PREFIX_PATH}" \
+  -DCMAKE_CXX_STANDARD=17 \
   -DBUILD_SHARED_LIBS=ON \
   -DBUILD_IDLCPP_GENERATOR=ON \
   -DCYCLONEDDS_CXX_BLD_IDLCPP=ON \
-  -DDDSCXX_NO_STD_OPTIONAL=ON \
   -DENABLE_TOPIC_DISCOVERY=OFF
 
 log_info "Building CycloneDDS C++ (jobs=${JOBS})..."
@@ -411,10 +415,11 @@ if [[ "${ENABLE_SHM}" == "ON" ]]; then
 <?xml version="1.0" encoding="UTF-8" ?>
 <CycloneDDS xmlns="https://cdds.io/config">
   <Domain Id="any">
-    <SharedMemory>
-      <Enable>true</Enable>
-      <LogLevel>warn</LogLevel>
-    </SharedMemory>
+    <General>
+      <Interfaces>
+        <PubSubMessageExchange name="iox" library="psmx_iox" config="LOG_LEVEL=WARN;"/>
+      </Interfaces>
+    </General>
   </Domain>
 </CycloneDDS>
 CYCLONEDDS_XML

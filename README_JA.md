@@ -32,6 +32,7 @@ lwrcl は、ROS 2 の rclcpp と互換性のある API を提供する軽量ラ�
 | **FastDDS** | eProsima 製。QoS オプションが豊富。 |
 | **RTI Connext DDS** | RTI Modern C++ API と生成 TypePlugin を使用する商用 DDS 実装。 |
 | **vsomeip** | COVESA の SOME/IP 実装。DDS ランタイム不要の車載グレード通信。 |
+| **Zenoh** | Eclipse Zenoh（`zenoh-cpp` / `zenoh-c`）実装。ROS 2 `rmw_zenoh_cpp` とワイヤー互換（キー式・REP-2016 `RIHS01` 型ハッシュ・`@ros2_lv` liveliness・CDR・Attachment）。 |
 | **Adaptive AUTOSAR** | `ara::com` ベースのバックエンド（Adaptive-AUTOSAR 連携）。 |
 
 ---
@@ -143,7 +144,7 @@ ROS message型を暗黙にFlatDataへ置き換えません。
 | CycloneDDS | `CYCLONEDDS_URI`とCycloneDDS XML | `/opt/cyclonedds-libs` | CycloneDDS/CycloneDDS-CXX。SHMにはiceoryxとRouDiが必要 |
 | RTI Connext DDS | RTI QoS profile、`NDDSHOME`、`CONNEXTDDS_ARCH`、必要に応じて`RTI_LICENSE_FILE` | `/opt/rtidds-libs` | 対象architectureの`rtisetenv`をsourceし、導入bundle／機能に合うlicenseを使用 |
 | vsomeip | vsomeip JSON、routing manager、application/service設定 | `/opt/vsomeip-libs` | runtimeにBoostとvsomeip。CycloneDDS `idlc`／CDR部分はbuild-time serialization依存でありDDS transport依存ではない |
-| Adaptive AUTOSAR | ARXMLと生成mapping／manifest。`ARA_COM_EVENT_BINDING`で`vsomeip`、`dds`、`iceoryx`を選択 | `/opt/autosar-ap-libs` | Adaptive AUTOSAR AP runtime、生成proxy/skeleton metadata、選択bindingの依存関係 |
+| Adaptive AUTOSAR | ARXMLと生成mapping／manifest。`ARA_COM_EVENT_BINDING`で`vsomeip`、`dds`、`iceoryx`を選択 | `/opt/autosar-ap-libs` | Adaptive AUTOSAR runtime、生成proxy/skeleton metadata、選択bindingの依存関係 |
 
 現在のproject scriptは、FastDDS／CycloneDDSではLinux・macOS・QNX、vsomeipでは
 依存関係を導入できるLinux・macOS・QNX、Adaptive AUTOSARではLinux・QNXを対象に
@@ -207,101 +208,108 @@ clientの生成箇所をscanし、applicationが使うmapping、manifest、proxy
 
 ## パフォーマンスベンチマーク
 
-以下の数値はすべて **x86\_64 Linux ホスト**（Intel Core i9-14900K、Ubuntu 24.04、kernel 6.8）上で計測しました。
+以下の数値はすべて **x86\_64 Linux ホスト**（Intel Core i7-14700K、28 スレッド、Ubuntu 24.04.5 LTS、kernel 7.0.0-44-generic）上で計測しました。
 レイテンシテストは C++ プロセス内ピンポンノード（`std_msgs::msg::String`、1 ms タイマー、10 000 サンプル、2 000 ウォームアップ）を使用しています。
-数値は**往復遅延 ÷ 2**（片道）で、各値は 5 回の独立した計測の中央値です。
+数値は**往復遅延 ÷ 2**（片道）で、各値は **10 回の独立した計測から上下の外れ値を除いた中央 5 回の平均値**です。
 
 ### 1. ライブラリ・バイナリサイズ
 
-| コンポーネント | ファイル | サイズ（デバッグ情報付き） | サイズ（ストリップ後） |
-|-------------|--------|-------------------:|----------------:|
-| lwrcl ラッパー | `liblwrcl.so` (CycloneDDS) | 3.1 MB | **793 KB** |
-| lwrcl ラッパー | `liblwrcl.so` (FastDDS) | 3.5 MB | **928 KB** |
-| lwrcl ラッパー | `liblwrcl.so` (vsomeip) | 2.5 MB | **683 KB** |
-| CycloneDDS ランタイム | `libddsc.so` | — | 1.6 MB |
-| CycloneDDS C++ バインディング | `libddscxx.so` | — | 1.4 MB |
-| FastDDS ランタイム | `libfastrtps.so` | — | 12 MB |
-| アプリケーションバイナリ | `example_class_pub` (CycloneDDS) | 208 KB | **143 KB** |
-| アプリケーションバイナリ | `example_class_pub` (vsomeip) | 943 KB | 143 KB |
+| コンポーネント | ファイル | サイズ（Release） | サイズ（ストリップ後） |
+|-------------|--------|----------------:|----------------:|
+| lwrcl ラッパー | `liblwrcl.so` (CycloneDDS) | 330 KB | **256 KB** |
+| lwrcl ラッパー | `liblwrcl.so` (FastDDS) | 344 KB | **268 KB** |
+| lwrcl ラッパー | `liblwrcl.so` (Zenoh) | 312 KB | **248 KB** |
+| lwrcl ラッパー | `liblwrcl.so` (Adaptive AUTOSAR) | 298 KB | **236 KB** |
+| CycloneDDS ランタイム | `libddsc.so` | 1.88 MB | 1.67 MB |
+| CycloneDDS C++ バインディング | `libddscxx.so` | 1.56 MB | 1.17 MB |
+| FastDDS ランタイム | `libfastdds.so` | 15.61 MB | 12.78 MB |
+| FastCDR ランタイム | `libfastcdr.so` | 131 KB | 99 KB |
+| Zenoh ランタイム | `libzenohc.so` | 17.24 MB | 14.41 MB |
+| アプリケーションバイナリ | `lat_lwrcl_cyclone` (CycloneDDS) | 351 KB | **234 KB** |
+| アプリケーションバイナリ | `lat_lwrcl_fastdds` (FastDDS) | 227 KB | **162 KB** |
+| アプリケーションバイナリ | `lat_lwrcl_zenoh` (Zenoh) | 235 KB | **182 KB** |
 
-> lwrcl ラッパー本体（`liblwrcl.so`）はストリップ後わずか **約 700〜930 KB** — DDS ランタイムの薄いラッパー層です。
-> パブリッシャー/サブスクライバーアプリケーションのバイナリは **ストリップ後 150 KB 未満** です。
+> lwrcl ラッパー本体（`liblwrcl.so`）はストリップ後わずか **約 236〜268 KB**（ROS 2 Jazzy の `librclcpp.so` 2.53 MB の**約 1/10**）で、DDS ランタイム上の極めて薄いラッパー層です。
+> 単体の pub/sub アプリケーションバイナリは **ストリップ後 約 160〜235 KB** です。
 
 ### 2. 実行時メモリフットプリント
 
-起動直後の単一サブスクライバーノード（`example_class_sub`、CycloneDDS バックエンド）で計測：
+単一ノード（`lat_lwrcl_fastdds`、FastDDS バックエンド）の動作中に計測：
 
 | 指標 | 値 |
 |------|---:|
-| VmRSS（常駐セットサイズ） | **~15 MB** |
-| VmSize（仮想メモリ） | ~635 MB\* |
+| VmRSS（常駐セットサイズ） | **~21.5 MB** |
+| VmSize（仮想メモリ） | ~320 MB\* |
 
 \* 仮想メモリが大きいのは DDS 共有メモリ領域の予約によるもので、実際の物理メモリ使用量は RSS の値が示します。
 
-### 3. エンドツーエンドレイテンシ（コールバック API、6 パターン比較）
+### 3. エンドツーエンドレイテンシ（コールバック API 比較）
 
-C++ プロセス内ピンポンノード（`std_msgs::msg::String`、1 ms タイマー、10 000 サンプル、2 000 ウォームアップ）で計測。
-数値は**往復遅延 ÷ 2**（片道レイテンシ）で、各値は同一ホスト上での 5 回計測の中央値です。
+C++ プロセス内ピンポンノード（`std_msgs::msg::String`、1 ms タイマー、10 000 サンプル、2 000 ウォームアップ、P-core/E-core 間の移動ジッタを排除するため `taskset -c 0-15` で P-core に固定）で計測。
+数値は**往復遅延 ÷ 2**（片道レイテンシ）で、各値は同一ホスト上での **10 回計測のうち中央 5 回の平均値**です。
 
-| 指標   | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + vsomeip | lwrcl + Adaptive AUTOSAR (vsomeip) | lwrcl + Adaptive AUTOSAR (DDS) | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS |
-|-------|-------------------:|----------------:|----------------:|----------------------------------:|-------------------------------:|-----------------------------------:|------------------------:|---------------------:|
-| p50   | **~26 µs**         | ~33 µs          | ~65 µs          | ~206 µs                           | ~81 µs                         | ~43 µs                             | ~17 µs                  | ~15 µs               |
-| p90   | **~30 µs**         | ~47 µs          | ~111 µs         | ~273 µs                           | ~133 µs                        | ~79 µs                             | ~38 µs                  | ~61 µs               |
-| p99   | ~45 µs             | ~92 µs          | ~198 µs         | ~433 µs                           | ~222 µs                        | ~170 µs                            | **~43 µs**              | ~62 µs               |
-| 最小   | ~2 µs              | ~2 µs           | ~10 µs          | ~27 µs                            | ~11 µs                         | ~7 µs                              | ~2 µs                   | ~3 µs                |
+| 指標   | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
+|-------|-------------------:|----------------:|--------------:|-----------------------------------:|------------------------:|---------------------:|--------------------:|
+| p50   | **~8.0 µs**        | ~11.6 µs        | ~9.6 µs       | ~9.5 µs                            | ~9.4 µs                 | ~30.3 µs             | ~12.3 µs            |
+| p90   | ~17.5 µs           | ~24.8 µs        | **~12.6 µs**  | ~25.6 µs                           | ~22.0 µs                | ~33.6 µs             | ~29.0 µs            |
+| p99   | ~44.1 µs           | ~72.1 µs        | **~28.4 µs**  | ~59.7 µs                           | ~41.9 µs                | ~82.1 µs             | ~52.1 µs            |
+| 最小   | ~1.9 µs            | ~2.4 µs         | **~0.8 µs**   | ~3.3 µs                            | ~2.4 µs                 | ~3.0 µs              | ~3.0 µs             |
 
 > ノード内の全サブスクリプションは単一の**統合ノードレベル WaitSet** を共有します。
 > 全 `ReadCondition` を一つの WaitSet に集約することで、スピンスレッドはメッセージ到着ごとに
 > 1 回だけ起床します。コールバックはスピンスレッドから直接呼び出します（エグゼキューター経由なし）。
 > ノードレベルのミューテックスで並行コールバックをシリアライズします。
 >
-> lwrcl + CycloneDDS は p50 で **~26 µs の片道レイテンシ** を達成し、ROS 2 Jazzy と同等の性能です。
->
-> Adaptive AUTOSAR のトランスポートバインディングは `ARA_COM_EVENT_BINDING`（vsomeip | dds | iceoryx）で選択可能です。
-> iceoryx バインディングは p50 で **~43 µs** を達成し、3 つの Adaptive AUTOSAR トランスポートの中で最速です。
+> P-core 上の同一デフォルトトランスポート条件での比較：
+> - **lwrcl + Zenoh** は p50 **~9.6 µs**、p90 **~12.6 µs**、p99 **~28.4 µs**、最小 **~0.8 µs** を達成し、p90・p99・最小値で全構成中最速です（ROS 2 Jazzy + Zenoh `rmw_zenoh_cpp`: p50 ~12.3 µs, p90 ~29.0 µs, p99 ~52.1 µs）。
+> - **lwrcl + CycloneDDS**（p50 **~8.0 µs**, p90 ~17.5 µs, p99 ~44.1 µs）は ROS 2 Jazzy + CycloneDDS（p50 ~9.4 µs, p90 ~22.0 µs, p99 ~41.9 µs）と同等以上の性能です。
+> - **lwrcl + FastDDS**（p50 ~11.6 µs, p90 ~24.8 µs, p99 ~72.1 µs）は全パーセンタイルで ROS 2 Jazzy + FastDDS（p50 ~30.3 µs, p90 ~33.6 µs, p99 ~82.1 µs）を上回っています。
+> - **lwrcl + Adaptive AUTOSAR (iceoryx)** は p50 ~9.5 µs, p99 ~59.7 µs を達成しています（`ARA_COM_EVENT_BINDING=dds` 時は P-core で p50 ~31.9 µs / 全コアで ~67.1 µs）。
 
-**生 CycloneDDS トランスポート層**（`ddsperf -L ping pong`、lwrcl コールバック層をバイパス）：
+**生 CycloneDDS トランスポート層**（`ddsperf -L -D 5 ping pong`、CycloneDDS v11.1.0 + iceoryx、lwrcl コールバック層をバイパス）：
 
 | メッセージサイズ | p50 | p90 | p99 | 最小 |
 |--------------|----:|----:|----:|----:|
-| 12 バイト | 13.0 µs | 17.1 µs | 21 µs | 5 µs |
-| 32 バイト | 12.8 µs | 16.7 µs | 19 µs | 4 µs |
-| 256 バイト | 13.2 µs | 17.3 µs | 19 µs | 1 µs |
+| 12 バイト (KS) | 5.2 µs | 8.4 µs | 15.2 µs | 3.3 µs |
+| 32 バイト (K32) | 2.3 µs | 4.2 µs | 5.8 µs | 1.9 µs |
+| 256 バイト (K256) | 2.5 µs | 7.8 µs | 17.3 µs | 2.1 µs |
 
 ### 4. スループット
 
-`ddsperf -L pub sub`（プロセス内パブリッシャー＋サブスクライバー、CycloneDDS 0.10.5、Release ビルド）で計測。
+`ddsperf -L -D 5 pub sub`（プロセス内パブリッシャー＋サブスクライバー、CycloneDDS v11.1.0、Release ビルド）で計測。
 
 | メッセージサイズ | メッセージ数/秒 | 帯域幅 |
 |--------------|-------------:|------:|
-| 12 バイト (KS) | ~210 万/秒 | ~201 Mb/s |
-| 32 バイト (K32) | ~240 万/秒 | ~613 Mb/s |
-| 256 バイト (K256) | ~210 万/秒 | **~4.3 Gb/s** |
+| 12 バイト (KS) | ~220 万/秒 | ~211 Mb/s |
+| 32 バイト (K32) | ~258 万/秒 | ~661 Mb/s |
+| 256 バイト (K256) | ~238 万/秒 | **~4.88 Gb/s** |
 
 全ての実行でパケットロスなし。
 
 ### 5. ビルド時間
 
-ソースからの lwrcl ライブラリフルビルド（Release、`$(nproc)` 並列ジョブ、コールドキャッシュ）：
+ソースからの lwrcl ライブラリクリーンビルド（Debug、`$(nproc)` 並列ジョブ）：
 
-| バックエンド | 合計（i9-14900K、32 スレッド） |
+| バックエンド | 合計（i7-14700K、28 スレッド） |
 |-----------|------:|
-| CycloneDDS | **~6 秒** |
-| FastDDS | **~6 秒** |
-| vsomeip | **~4 秒** |
+| CycloneDDS | ~7.8 秒 |
+| FastDDS | ~8.4 秒 |
+| Zenoh | **~7.6 秒** |
 
 > lwrcl ライブラリ全体のビルドは、最新のマシンで **10 秒未満**で完了します。
 
 ### 6. ソースコード量
 
-バックエンドごとの C++ ソースコード総行数（`.cpp` ＋ `.hpp`）：
+バックエンドごとの C/C++ ソースコード総行数（`.cpp` ＋ `.hpp` ＋ `.c` ＋ `.h`、共通 `common/` 約 2,830 行を含む）：
 
-| バックエンド | 行数（ヘッダー＋ソース） |
-|-----------|---------------------:|
-| CycloneDDS | ~5,100 |
-| FastDDS | ~5,300 |
-| vsomeip | ~4,400 |
-| Adaptive AUTOSAR | ~4,800 |
+| バックエンド | バックエンド固有 | 合計（`common/` 含む） |
+|-----------|----------------:|----------------------:|
+| CycloneDDS | ~3,500 | ~6,330 |
+| FastDDS | ~5,290 | ~8,120 |
+| vsomeip | ~2,970 | ~5,800 |
+| Zenoh | ~3,930 | ~6,760 |
+| Adaptive AUTOSAR | ~3,400 | ~6,230 |
+| RTI Connext DDS | ~3,420 | ~6,250 |
 
 コードベース全体を午後一日で手動監査できる規模です。
 
@@ -309,49 +317,58 @@ C++ プロセス内ピンポンノード（`std_msgs::msg::String`、1 ms タイ
 
 ### ベンチマークの再現方法
 
-**レイテンシ（ピンポン）:**
+**レイテンシベンチマーク（lwrcl + ROS 2）:**
 ```bash
-LD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib \
-  ddsperf -L -D 10 ping pong
+./benchmarks/latency/build_lwrcl.sh
+./benchmarks/latency/build_ros2.sh
+./benchmarks/latency/run_all.sh 10
 ```
 
-**スループット:**
+**生 DDS レイテンシ（ピンポン）:**
 ```bash
 LD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib \
-  ddsperf -L -D 10 -T K256 pub sub
+  ddsperf -L -D 5 ping pong
+```
+
+**生 DDS スループット:**
+```bash
+LD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib \
+  ddsperf -L -D 5 -T K256 pub sub
 ```
 
 **メモリフットプリント:**
 ```bash
-LD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib:/opt/cyclonedds-libs/lib \
-  example_class_sub &
-grep VmRSS /proc/$!/status
+LD_LIBRARY_PATH=/opt/fast-dds/lib:/opt/fast-dds-libs/lib \
+  ./benchmarks/latency/bin/lat_lwrcl_fastdds &
+grep -E "VmRSS|VmSize" /proc/$!/status
 ```
 
 ---
 
 ## ROS 2 Jazzy との比較
 
-すべての計測は同一マシン（Intel Core i9-14900K、x86\_64、Ubuntu 24.04）上で行いました。
+すべての計測は同一マシン（Intel Core i7-14700K、28 スレッド、x86\_64、Ubuntu 24.04.5 LTS）上で行いました。
 レイテンシは C++ プロセス内ピンポンノード（`std_msgs::msg::String`、10 000 サンプル、2 000 ウォームアップ）で計測し、
 数値は**往復遅延 ÷ 2**（片道）・5 回計測の**中央値**です。
 
 ### ミドルウェア層のサイズ
 
-| コンポーネント | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + vsomeip | lwrcl + Adaptive AUTOSAR | ROS 2 + CycloneDDS | ROS 2 + FastDDS |
-|-------------|-------------------:|----------------:|----------------:|------------------------:|------------------:|---------------:|
-| ラッパー / rclcpp 層 | **793 KB** | **928 KB** | **683 KB** | — | 3.0 MB | 3.0 MB |
-| DDS ランタイム | 3.0 MB | 12 MB | — | — | 3.0 MB | 12 MB |
-| **合計** | **~3.8 MB** | **~13 MB** | **~0.7 MB** | — | **~6.0 MB** | **~15 MB** |
+| コンポーネント | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
+|-------------|-------------------:|----------------:|--------------:|------------------------:|------------------------:|---------------------:|--------------------:|
+| ラッパー / rclcpp 層（ストリップ後） | 256 KB | 268 KB | 248 KB | **236 KB** | 2.53 MB | 2.53 MB | 2.98 MB\* |
+| トランスポート / DDS ランタイム（ストリップ後） | **2.84 MB** | 12.88 MB | 14.41 MB | — | **2.84 MB** | 12.88 MB | 14.41 MB |
+| **合計** | **~3.1 MB** | ~13.1 MB | ~14.7 MB | — | ~5.4 MB | ~15.4 MB | ~17.4 MB |
 
-### エンドツーエンドレイテンシ（同一ホスト・プロセス内、C++ コールバック API）
+\* `librclcpp.so`（2.53 MB）＋ `librmw_zenoh_cpp.so`（449 KB）の合計。
 
-| 指標   | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + vsomeip | lwrcl + Adaptive AUTOSAR (vsomeip) | lwrcl + Adaptive AUTOSAR (DDS) | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS |
-|-------|-------------------:|----------------:|----------------:|----------------------------------:|-------------------------------:|-----------------------------------:|------------------------:|---------------------:|
-| p50   | **~26 µs**         | ~33 µs          | ~65 µs          | ~206 µs                           | ~81 µs                         | ~43 µs                             | ~17 µs                  | ~15 µs               |
-| p90   | **~30 µs**         | ~47 µs          | ~111 µs         | ~273 µs                           | ~133 µs                        | ~79 µs                             | ~38 µs                  | ~61 µs               |
-| p99   | ~45 µs             | ~92 µs          | ~198 µs         | ~433 µs                           | ~222 µs                        | ~170 µs                            | **~43 µs**              | ~62 µs               |
-| 最小   | ~2 µs              | ~2 µs           | ~10 µs          | ~27 µs                            | ~11 µs                         | ~7 µs                              | ~2 µs                   | ~3 µs                |
+### エンドツーエンドレイテンシ（同一ホスト・プロセス内、C++ コールバック API、P-core 固定）
+
+| 指標   | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
+|-------|-------------------:|----------------:|--------------:|-----------------------------------:|------------------------:|---------------------:|--------------------:|
+| p50   | **~8.0 µs**        | ~11.6 µs        | ~9.6 µs       | ~9.5 µs                            | ~9.4 µs                 | ~30.3 µs             | ~12.3 µs            |
+| p90   | ~17.5 µs           | ~24.8 µs        | **~12.6 µs**  | ~25.6 µs                           | ~22.0 µs                | ~33.6 µs             | ~29.0 µs            |
+| p99   | ~44.1 µs           | ~72.1 µs        | **~28.4 µs**  | ~59.7 µs                           | ~41.9 µs                | ~82.1 µs             | ~52.1 µs            |
+| 最小   | ~1.9 µs            | ~2.4 µs         | **~0.8 µs**   | ~3.3 µs                            | ~2.4 µs                 | ~3.0 µs              | ~3.0 µs             |
 
 > lwrcl は統合ノードレベル WaitSet を使用：全サブスクリプションの `ReadCondition` を集約し、
 > `Node::spin()` は単一の WaitSet でブロックして 1 メッセージ到着につき 1 回だけ起床します。
@@ -360,21 +377,21 @@ grep VmRSS /proc/$!/status
 
 ### まとめ
 
-| 指標 | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + vsomeip | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 + CycloneDDS | ROS 2 + FastDDS |
-|-----|:------------------:|:---------------:|:---------------:|:----------------------------------:|:-----------------:|:--------------:|
-| ミドルウェアサイズ | **~3.8 MB** ✅ | ~13 MB | **~0.7 MB** ✅ | — | ~6.0 MB | ~15 MB |
-| レイテンシ p50 | ~26 µs | ~33 µs | ~65 µs | **~43 µs** | ~17 µs | ~15 µs |
-| レイテンシ p90 | **~30 µs** | ~47 µs | ~111 µs | ~79 µs | ~38 µs | ~61 µs |
-| レイテンシ p99 | **~45 µs** | ~92 µs | ~198 µs | ~170 µs | ~43 µs | ~62 µs |
-| 移植性 | **QNX / AUTOSAR** ✅ | **QNX** ✅ | **QNX / AUTOSAR** ✅ | **AUTOSAR AP** ✅ | Linux のみ | Linux のみ |
-| ROS 2 不要 | **Yes** ✅ | **Yes** ✅ | **Yes** ✅ | **Yes** ✅ | No | No |
+| 指標 | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
+|-----|:------------------:|:---------------:|:-------------:|:----------------------------------:|:-----------------:|:--------------:|:--------------:|
+| ミドルウェアサイズ | **~3.1 MB** ✅ | ~13.1 MB | ~14.7 MB | — | ~5.4 MB | ~15.4 MB | ~17.4 MB |
+| レイテンシ p50 | **~8.0 µs** ✅ | ~11.6 µs | ~9.6 µs | ~9.5 µs | ~9.4 µs | ~30.3 µs | ~12.3 µs |
+| レイテンシ p90 | ~17.5 µs | ~24.8 µs | **~12.6 µs** ✅ | ~25.6 µs | ~22.0 µs | ~33.6 µs | ~29.0 µs |
+| レイテンシ p99 | ~44.1 µs | ~72.1 µs | **~28.4 µs** ✅ | ~59.7 µs | ~41.9 µs | ~82.1 µs | ~52.1 µs |
+| 移植性 | **QNX / Adaptive AUTOSAR** ✅ | **QNX** ✅ | **Linux / macOS / QNX** ✅ | **Adaptive AUTOSAR** ✅ | Linux のみ | Linux のみ | Linux のみ |
+| ROS 2 不要 | **Yes** ✅ | **Yes** ✅ | **Yes** ✅ | **Yes** ✅ | No | No | No |
 
 ---
 
 ## 依存関係
 
 - CMake 3.16.3 以上
-- C++14 対応コンパイラ
+- C++17 対応コンパイラ
 - 通信バックエンド（CycloneDDS、FastDDS、RTI Connext DDS、vsomeip、または Adaptive AUTOSAR）
 - yaml-cpp（サブモジュールとして同梱）
 - Boost（vsomeip バックエンド使用時に必要）
@@ -448,9 +465,18 @@ export RTI_LICENSE_FILE=/path/to/production/rti_license.dat
 
 > vsomeip は Boost と CycloneDDS（ビルド時の `idlc` コード生成ツール用のみ）が必要です。先に CycloneDDS をインストールしてから `install_vsomeip.sh` を実行してください。vsomeip バックエンドは DDS ランタイムに**依存しません** — cyclonedds-cxx から抽出した CDR シリアライゼーションをスタンドアロンの静的ライブラリとして使用します。
 
+**Zenoh（`rmw_zenoh_cpp` 互換）:**
+
+```bash
+./scripts/install_zenoh.sh
+./build_all.sh zenoh install
+```
+
+> ビルド時に Rust（`cargo`/`rustc`）と CycloneDDS の `idlc` が必要です。Zenoh バックエンドは `zenoh-cpp` / `zenoh-c` とスタンドアロン `lwrcl_cdr` を使用し（DDS ランタイム非依存）、ROS 2 Jazzy の `rmw_zenoh_cpp` と互換のキー式（`<domain_id>/<topic>/<type>/<RIHS01_hash>`）、`@ros2_lv` liveliness トークン、`AttachmentData` を実装しています。ルーター接続が必要な場合は `ZENOH_ROUTER=tcp/127.0.0.1:7447` や `ZENOH_SESSION_CONFIG_URI` を指定してください。
+
 **Adaptive AUTOSAR (ara::com):**
 
-- Adaptive AUTOSAR AP ランタイムを `/opt/autosar-ap` に導入します（例: [`Adaptive-AUTOSAR`](https://github.com/tatsuyai713/Adaptive-AUTOSAR)）。
+- Adaptive AUTOSAR ランタイムを `/opt/autosar-ap` に導入します（例: [`Adaptive-AUTOSAR`](https://github.com/tatsuyai713/Adaptive-AUTOSAR)）。
 - `ara::com` の内部DDSとして CycloneDDS も必要です。
 - ビルドは `adaptive-autosar` バックエンドで実行します（下記）。
 
@@ -782,13 +808,13 @@ FastDDS/CycloneDDS バックエンド:
 Adaptive AUTOSAR バックエンド（`adaptive-autosar`）:
 
 ```bash
-# 1) QNX向けミドルウェア + AUTOSAR AP ランタイムをビルド（Adaptive-AUTOSAR リポジトリ）
+# 1) QNX向けミドルウェア + Adaptive AUTOSAR ランタイムをビルド（Adaptive-AUTOSAR リポジトリ）
 cd ../Adaptive-AUTOSAR
 ./qnx/scripts/build_libraries_qnx.sh all install
 ./qnx/scripts/build_autosar_ap_qnx.sh install
 
 # 2) lwrcl を adaptive-autosar でビルド
-cd ../lwrcl-unified
+cd ../lwrcl
 ./build_libraries_qnx.sh adaptive-autosar install
 ./build_data_types_qnx.sh adaptive-autosar install
 ./build_lwrcl_qnx.sh adaptive-autosar install
@@ -801,7 +827,7 @@ QNX の既定インストール先:
 |-------------|-------------------------|-------|
 | FastDDS | `/opt/qnx/fast-dds` | `/opt/qnx/fast-dds-libs` |
 | CycloneDDS | `/opt/qnx/cyclonedds`（+ iceoryx: `/opt/qnx/iceoryx`） | `/opt/qnx/cyclonedds-libs` |
-| Adaptive AUTOSAR | AUTOSAR AP: `/opt/qnx/autosar-ap/aarch64le`、CycloneDDS: `/opt/qnx/cyclonedds` | `/opt/qnx/autosar-ap-libs`（`build_libraries_qnx.sh adaptive-autosar` で `yaml-cpp` も導入） |
+| Adaptive AUTOSAR | Adaptive AUTOSAR: `/opt/qnx/autosar-ap/aarch64le`、CycloneDDS: `/opt/qnx/cyclonedds` | `/opt/qnx/autosar-ap-libs`（`build_libraries_qnx.sh adaptive-autosar` で `yaml-cpp` も導入） |
 
 ---
 

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -11,13 +12,11 @@
 
 #include <vsomeip/vsomeip.hpp>
 #include "qos.hpp"
-#include "vsomeip_header.hpp"
 #include "serialized_message.hpp"
+#include "vsomeip_header.hpp"
 
 namespace lwrcl
 {
-
-  // Forward declaration – Serialization<T> is defined in lwrcl.hpp
   template <typename T>
   class Serialization;
 
@@ -33,7 +32,7 @@ namespace lwrcl
     IPublisher &operator=(const IPublisher &) = delete;
     IPublisher(IPublisher &&) = default;
     IPublisher &operator=(IPublisher &&) = default;
-    virtual int32_t get_subscriber_count() = 0;
+    virtual int32_t get_subscriber_count() const = 0;
 
   protected:
     IPublisher() = default;
@@ -43,55 +42,54 @@ namespace lwrcl
   class Publisher : public IPublisher, public std::enable_shared_from_this<Publisher<T>>
   {
   public:
-    Publisher(std::shared_ptr<vsomeip::application> app,
-             const std::string &topic_name,
-             const QoS &qos)
+    Publisher(
+        std::shared_ptr<vsomeip::application> app,
+        const std::string &topic_name,
+        const QoS &qos)
         : IPublisher(),
           std::enable_shared_from_this<Publisher<T>>(),
-          app_(app),
+          app_(std::move(app)),
           topic_name_(topic_name),
           service_id_(someip_id::topic_to_service_id(topic_name)),
           instance_id_(someip_id::default_instance_id()),
           event_id_(someip_id::default_event_id()),
           eventgroup_id_(someip_id::default_eventgroup_id()),
-          stopped_(false),
-          subscriber_count_(0)
+          state_(std::make_shared<CallbackState>())
     {
-      (void)qos; // QoS is not used in vsomeip transport layer
+      (void)qos;
+      if (!app_)
+      {
+        throw std::invalid_argument("vsomeip application pointer must not be null");
+      }
       try
       {
-        // Register subscription handler to track subscriber count
-        // Use vsomeip_sec_client_t-aware API (non-deprecated)
+        auto st = state_;
         app_->register_subscription_handler(
             service_id_, instance_id_, eventgroup_id_,
-            [this](vsomeip::client_t, const vsomeip_sec_client_t*,
-                   const std::string&, bool _subscribed) -> bool
-            {
-              if (stopped_.load())
+            [st](vsomeip::client_t, const vsomeip_sec_client_t *,
+                 const std::string &, bool subscribed) -> bool {
+              std::lock_guard<std::mutex> guard(st->cb_mutex);
+              if (!st->alive.load(std::memory_order_acquire))
               {
                 return false;
               }
-              if (_subscribed)
+              if (subscribed)
               {
-                subscriber_count_.fetch_add(1);
+                st->subscriber_count.fetch_add(1, std::memory_order_relaxed);
               }
               else
               {
-                // Use CAS loop to decrement only when > 0, avoiding a TOCTOU
-                // race between a separate load() + fetch_sub() pair.
-                int32_t prev = subscriber_count_.load();
+                int32_t prev = st->subscriber_count.load(std::memory_order_relaxed);
                 while (prev > 0 &&
-                       !subscriber_count_.compare_exchange_weak(prev, prev - 1))
+                       !st->subscriber_count.compare_exchange_weak(prev, prev - 1, std::memory_order_relaxed))
                 {
                 }
               }
-              return true; // accept subscription
+              return true;
             });
 
-        // Offer the service
         app_->offer_service(service_id_, instance_id_);
 
-        // Offer the event for pub/sub
         std::set<vsomeip::eventgroup_t> eventgroups;
         eventgroups.insert(eventgroup_id_);
         app_->offer_event(
@@ -99,17 +97,17 @@ namespace lwrcl
             vsomeip::event_type_e::ET_EVENT,
             std::chrono::milliseconds::zero(),
             false,  // change_resets_cycle
-            true,   // update_on_change
-            nullptr // epsilon_change_func
-        );
+            false,  // update_on_change: false so repeated identical ROS messages are always delivered
+            nullptr);
       }
       catch (const std::exception &e)
       {
+        cleanup();
         throw std::runtime_error("Failed to create vsomeip publisher: " + std::string(e.what()));
       }
     }
 
-    ~Publisher()
+    ~Publisher() override
     {
       cleanup();
     }
@@ -121,82 +119,83 @@ namespace lwrcl
 
     void publish(const std::shared_ptr<T> &message) const
     {
-      if (stopped_.load() || !app_ || !message)
-        return;
+      if (!state_->alive.load(std::memory_order_acquire) || !app_ || !message) return;
+      publish_impl(*message);
+    }
+
+    void publish(std::unique_ptr<T> message) const
+    {
+      if (!state_->alive.load(std::memory_order_acquire) || !app_ || !message) return;
       publish_impl(*message);
     }
 
     void publish(T &message) const
     {
-      if (stopped_.load())
-        return;
+      if (!state_->alive.load(std::memory_order_acquire) || !app_) return;
       publish_impl(message);
     }
 
     void publish(const T &message) const
     {
-      if (stopped_.load())
-        return;
+      if (!state_->alive.load(std::memory_order_acquire) || !app_) return;
       publish_impl(message);
     }
 
     void publish(LoanedMessage<T> &&loaned_message);
 
-    int32_t get_subscriber_count() override
+    int32_t get_subscriber_count() const override
     {
-      return subscriber_count_.load();
+      return state_->subscriber_count.load(std::memory_order_relaxed);
     }
 
-    int32_t get_subscription_count()
+    int32_t get_subscription_count() const
     {
       return get_subscriber_count();
     }
 
-    std::string get_topic_name() const
-    {
-      return topic_name_;
-    }
+    std::string get_topic_name() const { return topic_name_; }
 
-    bool can_loan_messages() const
-    {
-      return true;
-    }
+    bool can_loan_messages() const { return false; }
 
     LoanedMessage<T> borrow_loaned_message();
 
     using SharedPtr = std::shared_ptr<Publisher<T>>;
 
   private:
+    struct CallbackState
+    {
+      std::mutex cb_mutex;
+      std::atomic<bool> alive{true};
+      std::atomic<int32_t> subscriber_count{0};
+    };
+
     void publish_impl(const T &message) const
     {
-      if (stopped_.load() || !app_)
-        return;
+      if (!state_->alive.load(std::memory_order_acquire) || !app_) return;
 
-      // Serialize the message using CycloneDDS CDR
       SerializedMessage serialized;
       Serialization<T>::serialize_message(&message, &serialized);
 
-      // Create vsomeip payload from serialized bytes
       auto payload = vsomeip::runtime::get()->create_payload();
-      auto &raw = serialized.get_rcl_serialized_message();
+      const auto &raw = serialized.get_rcl_serialized_message();
       payload->set_data(
           reinterpret_cast<const vsomeip::byte_t *>(raw.buffer),
           static_cast<vsomeip::length_t>(raw.length));
 
-      // Notify all subscribers
       app_->notify(service_id_, instance_id_, event_id_, payload);
     }
 
     void cleanup()
     {
-      if (stopped_.exchange(true))
       {
-        return;
+        std::lock_guard<std::mutex> guard(state_->cb_mutex);
+        if (!state_->alive.exchange(false, std::memory_order_acq_rel))
+        {
+          return;
+        }
       }
       if (app_)
       {
-        // Unregister the subscription handler first: it captures `this`, so
-        // leaving it registered would let vsomeip call into a destroyed object.
         app_->unregister_subscription_handler(service_id_, instance_id_, eventgroup_id_);
         app_->stop_offer_event(service_id_, instance_id_, event_id_);
         app_->stop_offer_service(service_id_, instance_id_);
@@ -209,8 +208,7 @@ namespace lwrcl
     vsomeip::instance_t instance_id_;
     vsomeip::event_t event_id_;
     vsomeip::eventgroup_t eventgroup_id_;
-    std::atomic<bool> stopped_;
-    std::atomic<int32_t> subscriber_count_;
+    std::shared_ptr<CallbackState> state_;
   };
 
   template <typename T>
@@ -221,7 +219,7 @@ namespace lwrcl
 
     explicit LoanedMessage(Publisher<T> &publisher)
         : publisher_(&publisher),
-          message_(new T()),
+          message_(std::make_unique<T>()),
           is_valid_(message_ != nullptr)
     {
     }
@@ -251,31 +249,18 @@ namespace lwrcl
     LoanedMessage(const LoanedMessage &) = delete;
     LoanedMessage &operator=(const LoanedMessage &) = delete;
 
-    bool is_valid() const
-    {
-      return is_valid_ && message_ != nullptr;
-    }
-
-    bool is_loaned() const
-    {
-      return false;
-    }
+    bool is_valid() const { return is_valid_ && message_ != nullptr; }
+    bool is_loaned() const { return false; }
 
     T &get()
     {
-      if (!is_valid())
-      {
-        throw std::runtime_error("Attempting to access invalid loaned message");
-      }
+      if (!is_valid()) throw std::runtime_error("Attempting to access invalid loaned message");
       return *message_;
     }
 
     const T &get() const
     {
-      if (!is_valid())
-      {
-        throw std::runtime_error("Attempting to access invalid loaned message");
-      }
+      if (!is_valid()) throw std::runtime_error("Attempting to access invalid loaned message");
       return *message_;
     }
 
@@ -317,7 +302,6 @@ namespace lwrcl
     }
     publish_impl(*sample);
   }
-
 } // namespace lwrcl
 
 #endif // LWRCL_PUBLISHER_HPP_

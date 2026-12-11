@@ -3,8 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-CYCLONEDDS_TAG="0.10.5"
-CYCLONEDDS_CXX_TAG="0.10.5"
+CYCLONEDDS_TAG="11.1.0"
+CYCLONEDDS_CXX_TAG="11.1.0"
 INSTALL_PREFIX="/opt/cyclonedds"
 ICEORYX_PREFIX="/opt/iceoryx"
 BUILD_DIR="${HOME}/build-cyclonedds"
@@ -109,8 +109,7 @@ if [[ "${SKIP_SYSTEM_DEPS}" != "ON" ]]; then
     ${PKG_SUDO} apt-get install -y --no-install-recommends libssl-dev bison flex libacl1-dev
   elif command -v brew >/dev/null 2>&1; then
     brew update
-    brew install git bison flex openssl@3 || true
-    "${SCRIPT_DIR}/install_cmake_macos.sh"
+    brew install git bison flex openssl@3 cmake || true
   fi
 fi
 
@@ -125,17 +124,17 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Resolve SHM mode and install iceoryx if needed
+# Resolve SHM (PSMX iceoryx) mode and install iceoryx if needed
 # ---------------------------------------------------------------------------
 if [[ "${ENABLE_SHM}" == "AUTO" ]]; then
   if [[ -d "${ICEORYX_PREFIX}/lib/cmake/iceoryx_hoofs" ]]; then
-    echo "[INFO] iceoryx found at ${ICEORYX_PREFIX} – enabling SHM."
+    echo "[INFO] iceoryx found at ${ICEORYX_PREFIX} – enabling iceoryx PSMX/SHM."
     ENABLE_SHM="ON"
   elif [[ "${SKIP_ICEORYX}" == "ON" ]]; then
     echo "[INFO] iceoryx not found and --skip-iceoryx set – building without SHM."
     ENABLE_SHM="OFF"
   else
-    echo "[INFO] iceoryx not found – installing iceoryx for SHM support."
+    echo "[INFO] iceoryx not found – installing iceoryx for PSMX/SHM support."
     ICEORYX_INSTALL_ARGS=("--prefix" "${ICEORYX_PREFIX}")
     if [[ "${SKIP_SYSTEM_DEPS}" == "ON" ]]; then
       ICEORYX_INSTALL_ARGS+=("--skip-system-deps")
@@ -168,9 +167,10 @@ git clone --depth 1 --branch "${CYCLONEDDS_TAG}" https://github.com/eclipse-cycl
 
 core_extra_args=()
 if [[ "${ENABLE_SHM}" == "ON" ]]; then
-  core_extra_args+=( -DENABLE_SHM=ON -DCMAKE_PREFIX_PATH="${ICEORYX_PREFIX}" )
+  # CycloneDDS 11.x uses PSMX (ENABLE_ICEORYX / ENABLE_SHM) for iceoryx zero-copy
+  core_extra_args+=( -DENABLE_ICEORYX=ON -DENABLE_SHM=ON -DCMAKE_PREFIX_PATH="${ICEORYX_PREFIX}" )
 else
-  core_extra_args+=( -DENABLE_SHM=OFF )
+  core_extra_args+=( -DENABLE_ICEORYX=OFF -DENABLE_SHM=OFF )
 fi
 
 cmake -S "${BUILD_DIR}/cyclonedds" -B "${BUILD_DIR}/cyclonedds-build" \
@@ -186,7 +186,7 @@ cmake -S "${BUILD_DIR}/cyclonedds" -B "${BUILD_DIR}/cyclonedds-build" \
 cmake --build "${BUILD_DIR}/cyclonedds-build" -j"${JOBS}"
 ${SUDO} cmake --install "${BUILD_DIR}/cyclonedds-build"
 
-# Build CycloneDDS-CXX
+# Build CycloneDDS-CXX (C++17)
 git clone --depth 1 --branch "${CYCLONEDDS_CXX_TAG}" https://github.com/eclipse-cyclonedds/cyclonedds-cxx.git "${BUILD_DIR}/cyclonedds-cxx"
 
 cxx_prefix_path="${INSTALL_PREFIX}"
@@ -198,10 +198,10 @@ cmake -S "${BUILD_DIR}/cyclonedds-cxx" -B "${BUILD_DIR}/cyclonedds-cxx-build" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
   -DCMAKE_PREFIX_PATH="${cxx_prefix_path}" \
+  -DCMAKE_CXX_STANDARD=17 \
   -DBUILD_SHARED_LIBS=ON \
   -DBUILD_IDLCPP_GENERATOR=ON \
-  -DCYCLONEDDS_CXX_BLD_IDLCPP=ON \
-  -DDDSCXX_NO_STD_OPTIONAL=ON
+  -DCYCLONEDDS_CXX_BLD_IDLCPP=ON
 
 cmake --build "${BUILD_DIR}/cyclonedds-cxx-build" -j"${JOBS}"
 ${SUDO} cmake --install "${BUILD_DIR}/cyclonedds-cxx-build"
@@ -212,10 +212,11 @@ if [[ "${ENABLE_SHM}" == "ON" ]]; then
 <?xml version="1.0" encoding="UTF-8" ?>
 <CycloneDDS xmlns="https://cdds.io/config">
   <Domain Id="any">
-    <SharedMemory>
-      <Enable>true</Enable>
-      <LogLevel>warn</LogLevel>
-    </SharedMemory>
+    <General>
+      <Interfaces>
+        <PubSubMessageExchange name="iox" library="psmx_iox" config="LOG_LEVEL=WARN;"/>
+      </Interfaces>
+    </General>
   </Domain>
 </CycloneDDS>
 CYCLONEDDS_XML
@@ -223,7 +224,7 @@ fi
 
 echo "[OK] Installed cyclonedds ${CYCLONEDDS_TAG} (+cxx ${CYCLONEDDS_CXX_TAG}) to ${INSTALL_PREFIX} (SHM=${ENABLE_SHM})"
 if [[ "${ENABLE_SHM}" == "ON" ]]; then
-  echo "[INFO] CycloneDDS SHM config: ${INSTALL_PREFIX}/etc/cyclonedds-lwrcl.xml"
+  echo "[INFO] CycloneDDS PSMX/SHM config: ${INSTALL_PREFIX}/etc/cyclonedds-lwrcl.xml"
   echo "[INFO] To use iceoryx zero-copy transport:"
   echo "       export CYCLONEDDS_URI=file://${INSTALL_PREFIX}/etc/cyclonedds-lwrcl.xml"
   echo "       iox-roudi"

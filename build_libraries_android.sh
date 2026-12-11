@@ -43,7 +43,7 @@ cmake -S "${ROOT_DIR}/libraries" -B "${BUILD_DIR}" \
   -DCMAKE_SYSTEM_PREFIX_PATH="${FAST_DDS_PREFIX}" \
   -DCMAKE_PREFIX_PATH="${FAST_DDS_PREFIX}" \
   -Dfastcdr_DIR="${FAST_DDS_PREFIX}/lib/cmake/fastcdr" \
-  -Dfastrtps_DIR="${FAST_DDS_PREFIX}/share/fastrtps/cmake" \
+  -Dfastdds_DIR="${FAST_DDS_PREFIX}/share/fastdds/cmake" \
   -Dfoonathan_memory_DIR="${FAST_DDS_PREFIX}/lib/foonathan_memory/cmake" \
   -Dtinyxml2_DIR="${FAST_DDS_PREFIX}/lib/cmake/tinyxml2" \
   -DLWRCL_INSTALL_PREFIX="${FAST_DDS_PREFIX}" \

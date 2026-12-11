@@ -14,6 +14,8 @@
 #   <NAME>_GEN_MSG_DIR
 #   <NAME>_IDL_FILES
 
+set(_LWRCL_IDLCG_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+
 function(idlc_generate)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   cmake_parse_arguments(IDLCG "" "NAME;ALIAS;IDL_ROOT;IDLC;UPDATE_HEADERS_SCRIPT;IDL_INCLUDE_PREFIX" "" ${ARGN})
@@ -86,7 +88,7 @@ function(idlc_generate)
               -I "${IDLCG_IDL_INCLUDE_PREFIX}"
               "${IDL_FILE}"
       # 生成ヘッダの最小パッチ（return "pkg::msg::Type"; → return "pkg::msg::dds_::Type_";）
-      COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/cmake/patch_type_name.py" "${GEN_HPP}"
+      COMMAND ${Python3_EXECUTABLE} "${_LWRCL_IDLCG_CMAKE_DIR}/patch_type_name.py" "${GEN_HPP}"
       DEPENDS ${IDLCG_NAME}_gen_msg_dir "${IDL_FILE}"
       BYPRODUCTS "${GEN_HPP}"
       COMMENT "[${IDLCG_NAME}] idlc: ${IDL_BASENAME} -> ${GEN_MSG_DIR}"

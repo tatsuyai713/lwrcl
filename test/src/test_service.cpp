@@ -60,7 +60,12 @@ TEST_F(ServiceTest, ServiceRequestResponse) {
   auto future = client->async_send_request(request);
 
   auto ret = rclcpp::spin_until_future_complete(client_node, future, 20s);
-  EXPECT_EQ(ret, rclcpp::FutureReturnCode::SUCCESS);
+  ASSERT_EQ(ret, rclcpp::FutureReturnCode::SUCCESS);
+
+  auto response = future.get();
+  ASSERT_NE(response, nullptr);
+  EXPECT_TRUE(response->success);
+  EXPECT_EQ(response->status_message, "OK");
 
   client_node->stop_spin();
   server_node->stop_spin();

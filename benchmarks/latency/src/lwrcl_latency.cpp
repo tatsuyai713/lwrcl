@@ -38,7 +38,7 @@ public:
             "ping_resp", rclcpp::QoS(1),
             [this](std::shared_ptr<std_msgs::msg::String> msg){
                 auto t2 = steady_clock::now().time_since_epoch().count();
-                auto t1 = std::stoll(msg->data());
+                auto t1 = std::stoll(msg->data);
                 double us = (t2 - t1) / 1000.0;
                 if (warmup_++ < WARMUP) return;
                 latencies.push_back(us);
@@ -49,7 +49,7 @@ public:
         timer_ = create_wall_timer(1ms, [this](){
             if ((int)latencies.size() >= MAX_SAMPLES) return;
             auto msg = std_msgs::msg::String();
-            msg.data() = std::to_string(steady_clock::now().time_since_epoch().count());
+            msg.data = std::to_string(steady_clock::now().time_since_epoch().count());
             ping_pub_->publish(msg);
         });
     }

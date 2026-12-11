@@ -32,6 +32,7 @@ lwrcl provides an API compatible with ROS 2's rclcpp. It supports **CycloneDDS**
 | **FastDDS** | By eProsima. Rich QoS options. |
 | **RTI Connext DDS** | Commercial DDS implementation using the RTI Modern C++ API and generated TypePlugin support. |
 | **vsomeip** | COVESA SOME/IP implementation. Automotive-grade transport without DDS runtime dependency. |
+| **Zenoh** | Eclipse Zenoh (`zenoh-cpp` / `zenoh-c`) implementation with ROS 2 `rmw_zenoh_cpp` wire-protocol compatibility (keyexpr, REP-2016 `RIHS01` type hashes, `@ros2_lv` liveliness, CDR payload, and attachment). |
 | **Adaptive AUTOSAR** | `ara::com`-based backend (Adaptive-AUTOSAR integration) running on CycloneDDS. |
 
 ---
@@ -147,7 +148,7 @@ type.
 | CycloneDDS | `CYCLONEDDS_URI` and CycloneDDS XML | `/opt/cyclonedds-libs` | CycloneDDS/CycloneDDS-CXX; iceoryx and RouDi for SHM |
 | RTI Connext DDS | RTI QoS profiles, `NDDSHOME`, `CONNEXTDDS_ARCH`, and optionally `RTI_LICENSE_FILE` | `/opt/rtidds-libs` | Source the target `rtisetenv` script; the license must match the installed RTI bundle/features |
 | vsomeip | vsomeip JSON, routing manager, application/service configuration | `/opt/vsomeip-libs` | Boost and vsomeip at runtime; CycloneDDS `idlc`/CDR pieces are build-time serialization dependencies, not a DDS transport dependency |
-| Adaptive AUTOSAR | ARXML plus generated mapping/manifest files; `ARA_COM_EVENT_BINDING` selects `vsomeip`, `dds`, or `iceoryx` | `/opt/autosar-ap-libs` | Adaptive AUTOSAR AP runtime and generated proxy/skeleton metadata; selected binding dependencies must be installed |
+| Adaptive AUTOSAR | ARXML plus generated mapping/manifest files; `ARA_COM_EVENT_BINDING` selects `vsomeip`, `dds`, or `iceoryx` | `/opt/autosar-ap-libs` | Adaptive AUTOSAR runtime and generated proxy/skeleton metadata; selected binding dependencies must be installed |
 
 Current project scripts cover Linux/macOS/QNX for FastDDS and CycloneDDS,
 Linux/macOS/QNX for vsomeip where its dependencies are available, and
@@ -215,101 +216,107 @@ therefore require regenerating and deploying these artifacts.
 
 ## Performance Benchmarks
 
-All numbers were measured on an **x86\_64 Linux host** (Intel Core i9-14900K, Ubuntu 24.04, kernel 6.8).
+All numbers were measured on an **x86\_64 Linux host** (Intel Core i7-14700K, 28 threads, Ubuntu 24.04.5 LTS, kernel 7.0.0-44-generic).
 Latency tests use a C++ intra-process ping-pong node (`std_msgs::msg::String`, 1 ms timer, 10 000 samples, 2 000 warm-up samples).
-Numbers are **round-trip time ÷ 2** (one-way). Each result is the median of 5 independent runs.
+Numbers are **round-trip time ÷ 2** (one-way). Each result is the **mean of the middle 5 out of 10 independent runs** (trimmed mean excluding the lowest and highest outliers).
 
 ### 1. Library and Binary Size
 
-| Component | File | Size (with debug) | Size (stripped) |
-|-----------|------|-----------------:|----------------:|
-| lwrcl wrapper | `liblwrcl.so` (CycloneDDS) | 3.1 MB | **793 KB** |
-| lwrcl wrapper | `liblwrcl.so` (FastDDS) | 3.5 MB | **928 KB** |
-| lwrcl wrapper | `liblwrcl.so` (vsomeip) | 2.5 MB | **683 KB** |
-| CycloneDDS runtime | `libddsc.so` | — | 1.6 MB |
-| CycloneDDS C++ binding | `libddscxx.so` | — | 1.4 MB |
-| FastDDS runtime | `libfastrtps.so` | — | 12 MB |
-| Application binary | `example_class_pub` (CycloneDDS) | 208 KB | **143 KB** |
-| Application binary | `example_class_pub` (vsomeip) | 943 KB | 143 KB |
+| Component | File | Size (Release) | Size (stripped) |
+|-----------|------|---------------:|----------------:|
+| lwrcl wrapper | `liblwrcl.so` (CycloneDDS) | 330 KB | **256 KB** |
+| lwrcl wrapper | `liblwrcl.so` (FastDDS) | 344 KB | **268 KB** |
+| lwrcl wrapper | `liblwrcl.so` (Zenoh) | 312 KB | **248 KB** |
+| lwrcl wrapper | `liblwrcl.so` (Adaptive AUTOSAR) | 298 KB | **236 KB** |
+| CycloneDDS runtime | `libddsc.so` | 1.88 MB | 1.67 MB |
+| CycloneDDS C++ binding | `libddscxx.so` | 1.56 MB | 1.17 MB |
+| FastDDS runtime | `libfastdds.so` | 15.61 MB | 12.78 MB |
+| FastCDR runtime | `libfastcdr.so` | 131 KB | 99 KB |
+| Zenoh runtime | `libzenohc.so` | 17.24 MB | 14.41 MB |
+| Application binary | `lat_lwrcl_cyclone` (CycloneDDS) | 351 KB | **234 KB** |
+| Application binary | `lat_lwrcl_fastdds` (FastDDS) | 227 KB | **162 KB** |
+| Application binary | `lat_lwrcl_zenoh` (Zenoh) | 235 KB | **182 KB** |
 
-> The lwrcl wrapper itself (`liblwrcl.so`) is only **~700–930 KB stripped** — a thin layer on top of the
-> underlying DDS runtime. A complete publisher/subscriber application binary is under **150 KB stripped**.
+> The lwrcl wrapper itself (`liblwrcl.so`) is only **~236–268 KB stripped** (roughly **1/10** the size of ROS 2 Jazzy `librclcpp.so` at 2.53 MB) — a thin layer on top of the underlying DDS runtime. A standalone pub/sub application binary is **~160–235 KB stripped**.
 
 ### 2. Runtime Memory Footprint
 
-Measured for a single subscriber node (`example_class_sub`, CycloneDDS backend) immediately after startup:
+Measured for a single intra-process node (`lat_lwrcl_fastdds`, FastDDS backend) during operation:
 
 | Metric | Value |
 |--------|------:|
-| VmRSS (Resident Set Size) | **~15 MB** |
-| VmSize (Virtual Memory) | ~635 MB\* |
+| VmRSS (Resident Set Size) | **~21.5 MB** |
+| VmSize (Virtual Memory) | ~320 MB\* |
 
-\* Virtual memory is large due to DDS shared-memory region reservations; only the RSS figure reflects actual
-physical memory usage.
+\* Virtual memory includes DDS shared-memory region reservations; only the RSS figure reflects actual physical memory usage.
 
-### 3. End-to-End Latency (Callback API, 6-way Comparison)
+### 3. End-to-End Latency (Callback API Comparison)
 
 Measured with a C++ intra-process ping-pong node (`std_msgs::msg::String`, 1 ms timer,
-10 000 samples, 2 000 warm-up samples). Numbers are **round-trip time ÷ 2** (one-way latency).
-Each value is the median of 5 independent runs on the same host.
+10 000 samples, 2 000 warm-up samples, pinned to P-cores `taskset -c 0-15` to avoid P/E-core migration jitter).
+Numbers are **round-trip time ÷ 2** (one-way latency).
+Each value is the **mean of the middle 5 out of 10 independent runs** on the same host.
 
-| Metric | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + vsomeip | lwrcl + Adaptive AUTOSAR (vsomeip) | lwrcl + Adaptive AUTOSAR (DDS) | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS |
-|--------|-------------------:|----------------:|----------------:|----------------------------------:|-------------------------------:|-----------------------------------:|------------------------:|---------------------:|
-| p50    | **~26 µs**         | ~33 µs          | ~65 µs          | ~206 µs                           | ~81 µs                         | ~43 µs                             | ~17 µs                  | ~15 µs               |
-| p90    | **~30 µs**         | ~47 µs          | ~111 µs         | ~273 µs                           | ~133 µs                        | ~79 µs                             | ~38 µs                  | ~61 µs               |
-| p99    | ~45 µs             | ~92 µs          | ~198 µs         | ~433 µs                           | ~222 µs                        | ~170 µs                            | **~43 µs**              | ~62 µs               |
-| Min    | ~2 µs              | ~2 µs           | ~10 µs          | ~27 µs                            | ~11 µs                         | ~7 µs                              | ~2 µs                   | ~3 µs                |
+| Metric | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
+|--------|-------------------:|----------------:|--------------:|-----------------------------------:|------------------------:|---------------------:|--------------------:|
+| p50    | **~8.0 µs**        | ~11.6 µs        | ~9.6 µs       | ~9.5 µs                            | ~9.4 µs                 | ~30.3 µs             | ~12.3 µs            |
+| p90    | ~17.5 µs           | ~24.8 µs        | **~12.6 µs**  | ~25.6 µs                           | ~22.0 µs                | ~33.6 µs             | ~29.0 µs            |
+| p99    | ~44.1 µs           | ~72.1 µs        | **~28.4 µs**  | ~59.7 µs                           | ~41.9 µs                | ~82.1 µs             | ~52.1 µs            |
+| Min    | ~1.9 µs            | ~2.4 µs         | **~0.8 µs**   | ~3.3 µs                            | ~2.4 µs                 | ~3.0 µs              | ~3.0 µs             |
 
 > All subscriptions in a node share a single **unified Node-level WaitSet** — their
 > `ReadCondition`s are aggregated so the spin thread wakes exactly once per delivery.
 > Callbacks are invoked directly in the spin thread (no executor channel hop).
 > A per-node mutex serializes concurrent callbacks.
 >
-> lwrcl + CycloneDDS achieves **~26 µs one-way latency** at p50, comparable to ROS 2 Jazzy.
->
-> Adaptive AUTOSAR transport binding is selected via `ARA_COM_EVENT_BINDING` (vsomeip | dds | iceoryx).
-> The iceoryx binding achieves **~43 µs at p50**, the lowest among the three Adaptive AUTOSAR transports.
+> Under identical default transport conditions on P-cores:
+> - **lwrcl + Zenoh** achieves **~9.6 µs** p50, **~12.6 µs** p90, **~28.4 µs** p99, and **~0.8 µs** Min — the lowest p90, p99, and Min among all tested configurations, outperforming ROS 2 Jazzy + Zenoh (`rmw_zenoh_cpp`: ~12.3 µs p50, ~29.0 µs p90, ~52.1 µs p99).
+> - **lwrcl + CycloneDDS** (**~8.0 µs** p50, ~17.5 µs p90, ~44.1 µs p99) beats or matches ROS 2 Jazzy + CycloneDDS (~9.4 µs p50, ~22.0 µs p90, ~41.9 µs p99).
+> - **lwrcl + FastDDS** (~11.6 µs p50, ~24.8 µs p90, ~72.1 µs p99) outperforms ROS 2 Jazzy + FastDDS (~30.3 µs p50, ~33.6 µs p90, ~82.1 µs p99) across every percentile.
+> - **lwrcl + Adaptive AUTOSAR (iceoryx)** achieves ~9.5 µs at p50 and ~59.7 µs at p99. (With `ARA_COM_EVENT_BINDING=dds`, p50 is ~31.9 µs on P-cores / ~67.1 µs across all cores.)
 
-**Raw CycloneDDS transport layer** (measured with `ddsperf -L ping pong`, bypasses lwrcl callback layer):
+**Raw CycloneDDS transport layer** (measured with `ddsperf -L -D 5 ping pong`, CycloneDDS v11.1.0 + iceoryx, bypasses lwrcl callback layer):
 
 | Message size | p50 | p90 | p99 | Min |
 |-------------|----:|----:|----:|----:|
-| 12 bytes | 13.0 µs | 17.1 µs | 21 µs | 5 µs |
-| 32 bytes | 12.8 µs | 16.7 µs | 19 µs | 4 µs |
-| 256 bytes | 13.2 µs | 17.3 µs | 19 µs | 1 µs |
+| 12 bytes (KS) | 5.2 µs | 8.4 µs | 15.2 µs | 3.3 µs |
+| 32 bytes (K32) | 2.3 µs | 4.2 µs | 5.8 µs | 1.9 µs |
+| 256 bytes (K256) | 2.5 µs | 7.8 µs | 17.3 µs | 2.1 µs |
 
 ### 4. Throughput (Raw CycloneDDS Transport Layer)
 
-Measured with `ddsperf -L pub sub` (CycloneDDS 0.10.5, Release build).
+Measured with `ddsperf -L -D 5 pub sub` (CycloneDDS v11.1.0, Release build).
 
 | Message size | Messages/sec | Bandwidth |
 |-------------|-------------:|----------:|
-| 12 bytes (KS) | ~2.1 million/s | ~201 Mb/s |
-| 32 bytes (K32) | ~2.4 million/s | ~613 Mb/s |
-| 256 bytes (K256) | ~2.1 million/s | **~4.3 Gb/s** |
+| 12 bytes (KS) | ~2.20 million/s | ~211 Mb/s |
+| 32 bytes (K32) | ~2.58 million/s | ~661 Mb/s |
+| 256 bytes (K256) | ~2.38 million/s | **~4.88 Gb/s** |
 
 ### 5. Build Time
 
-Full lwrcl library build from source (Release, parallel `$(nproc)` jobs, cold cache):
+Clean `lwrcl` library build from source (Debug, parallel `$(nproc)` jobs):
 
-| Backend | Total (i9-14900K, 32 threads) |
+| Backend | Total (i7-14700K, 28 threads) |
 |---------|------:|
-| CycloneDDS | **~6 s** |
-| FastDDS | **~6 s** |
-| vsomeip | **~4 s** |
+| CycloneDDS | ~7.8 s |
+| FastDDS | ~8.4 s |
+| Zenoh | **~7.6 s** |
 
 > Building the entire lwrcl library takes under 10 seconds on a modern machine.
 
 ### 6. Source Code Size
 
-Total lines of C++ source code (`.cpp` + `.hpp`) per backend:
+Total lines of C/C++ source code (`.cpp` + `.hpp` + `.c` + `.h`) per backend (including ~2,830 lines in shared `common/`):
 
-| Backend | Lines (headers + source) |
-|---------|------------------------:|
-| CycloneDDS | ~5,100 |
-| FastDDS | ~5,300 |
-| vsomeip | ~4,400 |
-| Adaptive AUTOSAR | ~4,800 |
+| Backend | Backend-specific | Total (with `common/`) |
+|---------|-----------------:|-----------------------:|
+| CycloneDDS | ~3,500 | ~6,330 |
+| FastDDS | ~5,290 | ~8,120 |
+| vsomeip | ~2,970 | ~5,800 |
+| Zenoh | ~3,930 | ~6,760 |
+| Adaptive AUTOSAR | ~3,400 | ~6,230 |
+| RTI Connext DDS | ~3,420 | ~6,250 |
 
 The entire codebase is small enough to audit manually in an afternoon.
 
@@ -317,50 +324,59 @@ The entire codebase is small enough to audit manually in an afternoon.
 
 ### Reproducing the Benchmarks
 
+**Latency benchmark (lwrcl + ROS 2):**
+```bash
+./benchmarks/latency/build_lwrcl.sh
+./benchmarks/latency/build_ros2.sh
+./benchmarks/latency/run_all.sh 10
+```
+
 **Raw DDS latency (ddsperf):**
 ```bash
 LD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib \
-  ddsperf -L -D 10 ping pong
+  ddsperf -L -D 5 ping pong
 ```
 
 **Raw DDS throughput (ddsperf):**
 ```bash
 LD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib \
-  ddsperf -L -D 10 -T K256 pub sub
+  ddsperf -L -D 5 -T K256 pub sub
 ```
 
 **Memory footprint:**
 ```bash
-LD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib:/opt/cyclonedds-libs/lib \
-  example_class_sub &
-grep VmRSS /proc/$!/status
+LD_LIBRARY_PATH=/opt/fast-dds/lib:/opt/fast-dds-libs/lib \
+  ./benchmarks/latency/bin/lat_lwrcl_fastdds &
+grep -E "VmRSS|VmSize" /proc/$!/status
 ```
 
 ---
 
 ## Comparison with ROS 2 Jazzy
 
-All measurements were taken on the same machine (Intel Core i9-14900K, x86\_64, Ubuntu 24.04).
+All measurements were taken on the same machine (Intel Core i7-14700K, 28 threads, x86\_64, Ubuntu 24.04.5 LTS).
 Latency was measured with a C++ ping-pong pair (publisher + subscriber in one process),
 `std_msgs::msg::String`, 10 000 samples, 2 000 warm-up, numbers are **round-trip ÷ 2** (one-way).
-Each value is the **median of 5 independent runs**.
+Each value is the **mean of the middle 5 out of 10 independent runs**.
 
 ### Middleware Layer Size
 
-| Component | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + vsomeip | lwrcl + Adaptive AUTOSAR | ROS 2 + CycloneDDS | ROS 2 + FastDDS |
-|-----------|-------------------:|----------------:|----------------:|------------------------:|------------------:|---------------:|
-| Wrapper / rclcpp layer | **793 KB** | **928 KB** | **683 KB** | — | 3.0 MB | 3.0 MB |
-| DDS runtime | 3.0 MB | 12 MB | — | — | 3.0 MB | 12 MB |
-| **Total** | **~3.8 MB** | **~13 MB** | **~0.7 MB** | — | **~6.0 MB** | **~15 MB** |
+| Component | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
+|-----------|-------------------:|----------------:|--------------:|------------------------:|------------------------:|---------------------:|--------------------:|
+| Wrapper / rclcpp layer (`stripped`) | 256 KB | 268 KB | 248 KB | **236 KB** | 2.53 MB | 2.53 MB | 2.98 MB\* |
+| Transport / DDS runtime (`stripped`) | **2.84 MB** | 12.88 MB | 14.41 MB | — | **2.84 MB** | 12.88 MB | 14.41 MB |
+| **Total** | **~3.1 MB** | ~13.1 MB | ~14.7 MB | — | ~5.4 MB | ~15.4 MB | ~17.4 MB |
 
-### End-to-End Latency (same-host, same-process, C++ callback API)
+\* Includes `librclcpp.so` (2.53 MB) + `librmw_zenoh_cpp.so` (449 KB).
 
-| Metric | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + vsomeip | lwrcl + Adaptive AUTOSAR (vsomeip) | lwrcl + Adaptive AUTOSAR (DDS) | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS |
-|--------|-------------------:|----------------:|----------------:|----------------------------------:|-------------------------------:|-----------------------------------:|------------------------:|---------------------:|
-| p50    | **~26 µs**         | ~33 µs          | ~65 µs          | ~206 µs                           | ~81 µs                         | ~43 µs                             | ~17 µs                  | ~15 µs               |
-| p90    | **~30 µs**         | ~47 µs          | ~111 µs         | ~273 µs                           | ~133 µs                        | ~79 µs                             | ~38 µs                  | ~61 µs               |
-| p99    | ~45 µs             | ~92 µs          | ~198 µs         | ~433 µs                           | ~222 µs                        | ~170 µs                            | **~43 µs**              | ~62 µs               |
-| Min    | ~2 µs              | ~2 µs           | ~10 µs          | ~27 µs                            | ~11 µs                         | ~7 µs                              | ~2 µs                   | ~3 µs                |
+### End-to-End Latency (same-host, same-process, C++ callback API, P-core pinned)
+
+| Metric | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
+|--------|-------------------:|----------------:|--------------:|-----------------------------------:|------------------------:|---------------------:|--------------------:|
+| p50    | **~8.0 µs**        | ~11.6 µs        | ~9.6 µs       | ~9.5 µs                            | ~9.4 µs                 | ~30.3 µs             | ~12.3 µs            |
+| p90    | ~17.5 µs           | ~24.8 µs        | **~12.6 µs**  | ~25.6 µs                           | ~22.0 µs                | ~33.6 µs             | ~29.0 µs            |
+| p99    | ~44.1 µs           | ~72.1 µs        | **~28.4 µs**  | ~59.7 µs                           | ~41.9 µs                | ~82.1 µs             | ~52.1 µs            |
+| Min    | ~1.9 µs            | ~2.4 µs         | **~0.8 µs**   | ~3.3 µs                            | ~2.4 µs                 | ~3.0 µs              | ~3.0 µs             |
 
 > lwrcl uses a unified Node-level WaitSet: all subscription `ReadCondition`s are aggregated
 > so `Node::spin()` blocks on a single WaitSet and wakes exactly once per delivery.
@@ -369,21 +385,21 @@ Each value is the **median of 5 independent runs**.
 
 ### Summary
 
-| Metric | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + vsomeip | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 + CycloneDDS | ROS 2 + FastDDS |
-|--------|:------------------:|:---------------:|:---------------:|:----------------------------------:|:-----------------:|:--------------:|
-| Middleware size | **~3.8 MB** ✅ | ~13 MB | **~0.7 MB** ✅ | — | ~6.0 MB | ~15 MB |
-| Latency p50 | ~26 µs | ~33 µs | ~65 µs | **~43 µs** | ~17 µs | ~15 µs |
-| Latency p90 | **~30 µs** | ~47 µs | ~111 µs | ~79 µs | ~38 µs | ~61 µs |
-| Latency p99 | **~45 µs** | ~92 µs | ~198 µs | ~170 µs | ~43 µs | ~62 µs |
-| Portability | **QNX / AUTOSAR** ✅ | **QNX** ✅ | **QNX / AUTOSAR** ✅ | **AUTOSAR AP** ✅ | Linux only | Linux only |
-| No ROS 2 install | **Yes** ✅ | **Yes** ✅ | **Yes** ✅ | **Yes** ✅ | No | No |
+| Metric | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
+|--------|:------------------:|:---------------:|:-------------:|:----------------------------------:|:-----------------:|:--------------:|:--------------:|
+| Middleware size | **~3.1 MB** ✅ | ~13.1 MB | ~14.7 MB | — | ~5.4 MB | ~15.4 MB | ~17.4 MB |
+| Latency p50 | **~8.0 µs** ✅ | ~11.6 µs | ~9.6 µs | ~9.5 µs | ~9.4 µs | ~30.3 µs | ~12.3 µs |
+| Latency p90 | ~17.5 µs | ~24.8 µs | **~12.6 µs** ✅ | ~25.6 µs | ~22.0 µs | ~33.6 µs | ~29.0 µs |
+| Latency p99 | ~44.1 µs | ~72.1 µs | **~28.4 µs** ✅ | ~59.7 µs | ~41.9 µs | ~82.1 µs | ~52.1 µs |
+| Portability | **QNX / Adaptive AUTOSAR** ✅ | **QNX** ✅ | **Linux / macOS / QNX** ✅ | **Adaptive AUTOSAR** ✅ | Linux only | Linux only | Linux only |
+| No ROS 2 install | **Yes** ✅ | **Yes** ✅ | **Yes** ✅ | **Yes** ✅ | No | No | No |
 
 ---
 
 ## Dependencies
 
 - CMake 3.16.3 or later
-- C++14-compatible compiler
+- C++17-compatible compiler
 - Communication backend (CycloneDDS, FastDDS, RTI Connext DDS, vsomeip, or Adaptive AUTOSAR)
 - yaml-cpp (included as a submodule)
 - Boost (required for vsomeip backend)
@@ -458,9 +474,18 @@ The `rtidds` build installs lwrcl, generated ROS type libraries, and
 
 > vsomeip requires Boost and CycloneDDS (for the `idlc` code generator at build time only). Install CycloneDDS first, then run `install_vsomeip.sh`. The vsomeip backend does **not** depend on a DDS runtime — it uses CDR serialization extracted from cyclonedds-cxx as a standalone static library.
 
+**Zenoh (`rmw_zenoh_cpp` compatible):**
+
+```bash
+./scripts/install_zenoh.sh
+./build_all.sh zenoh install
+```
+
+> Requires Rust (`cargo`/`rustc`) and CycloneDDS `idlc` at build time. The Zenoh backend uses `zenoh-cpp` / `zenoh-c` + standalone `lwrcl_cdr` without depending on a DDS runtime, and implements ROS 2 Jazzy `rmw_zenoh_cpp` compatible key expressions (`<domain_id>/<topic>/<type>/<RIHS01_hash>`), `@ros2_lv` liveliness tokens, and `AttachmentData`. Configure router connection via `ZENOH_ROUTER=tcp/127.0.0.1:7447` or `ZENOH_SESSION_CONFIG_URI` if needed.
+
 **Adaptive AUTOSAR (ara::com):**
 
-- Install Adaptive AUTOSAR AP runtime to `/opt/autosar-ap` (for example with [`Adaptive-AUTOSAR`](https://github.com/tatsuyai713/Adaptive-AUTOSAR)).
+- Install Adaptive AUTOSAR runtime to `/opt/autosar-ap` (for example with [`Adaptive-AUTOSAR`](https://github.com/tatsuyai713/Adaptive-AUTOSAR)).
 - CycloneDDS is still required as the DDS runtime backend used by `ara::com`.
 - Build with `adaptive-autosar` backend (see below).
 
@@ -792,7 +817,7 @@ FastDDS/CycloneDDS backends:
 Adaptive AUTOSAR backend (`adaptive-autosar`):
 
 ```bash
-# 1) Build QNX middleware + AUTOSAR AP runtime (Adaptive-AUTOSAR repository)
+# 1) Build QNX middleware + Adaptive AUTOSAR runtime (Adaptive-AUTOSAR repository)
 cd ../Adaptive-AUTOSAR
 ./qnx/scripts/build_libraries_qnx.sh all install
 ./qnx/scripts/build_autosar_ap_qnx.sh install
@@ -811,7 +836,7 @@ QNX default installation paths:
 |---------|--------------------|-------|
 | FastDDS | `/opt/qnx/fast-dds` | `/opt/qnx/fast-dds-libs` |
 | CycloneDDS | `/opt/qnx/cyclonedds` (+ iceoryx: `/opt/qnx/iceoryx`) | `/opt/qnx/cyclonedds-libs` |
-| Adaptive AUTOSAR | AUTOSAR AP: `/opt/qnx/autosar-ap/aarch64le`, CycloneDDS: `/opt/qnx/cyclonedds` | `/opt/qnx/autosar-ap-libs` (includes `yaml-cpp` via `build_libraries_qnx.sh adaptive-autosar`) |
+| Adaptive AUTOSAR | Adaptive AUTOSAR: `/opt/qnx/autosar-ap/aarch64le`, CycloneDDS: `/opt/qnx/cyclonedds` | `/opt/qnx/autosar-ap-libs` (includes `yaml-cpp` via `build_libraries_qnx.sh adaptive-autosar`) |
 
 ---
 

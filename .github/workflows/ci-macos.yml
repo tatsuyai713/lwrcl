@@ -66,7 +66,7 @@ jobs:
           path: |
             /opt/fast-dds
             /opt/fast-dds-gen
-          key: macos-fastdds-${{ runner.os }}-${{ runner.arch }}-v2
+          key: macos-fastdds-3.6.3-${{ runner.os }}-${{ runner.arch }}-v3
 
       - name: Build & install FastDDS
         if: matrix.backend == 'fastdds' && steps.cache-fastdds.outputs.cache-hit != 'true'
@@ -82,7 +82,7 @@ jobs:
           path: |
             /opt/cyclonedds
             /opt/iceoryx
-          key: macos-cyclonedds-iceoryx-${{ runner.os }}-${{ runner.arch }}-v3
+          key: macos-cyclonedds-11.1.0-iceoryx-2.0.8-${{ runner.os }}-${{ runner.arch }}-v4
 
       - name: Build & install CycloneDDS stack
         if: matrix.backend == 'cyclonedds' || matrix.backend == 'vsomeip' || matrix.backend == 'adaptive-autosar'
@@ -99,7 +99,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/vsomeip
-          key: macos-vsomeip-${{ runner.os }}-${{ runner.arch }}-v3
+          key: macos-vsomeip-3.8.0-${{ runner.os }}-${{ runner.arch }}-v4
 
       - name: Build & install vsomeip
         if: matrix.backend == 'vsomeip' || matrix.backend == 'adaptive-autosar'
@@ -171,8 +171,8 @@ jobs:
         run: |
           set -euo pipefail
           test -f "$LWRCL_PREFIX/etc/cyclonedds-lwrcl.xml"
-          grep -q "<SharedMemory>" "$LWRCL_PREFIX/etc/cyclonedds-lwrcl.xml"
-          grep -q "<Enable>true</Enable>" "$LWRCL_PREFIX/etc/cyclonedds-lwrcl.xml"
+          grep -q "PubSubMessageExchange" "$LWRCL_PREFIX/etc/cyclonedds-lwrcl.xml"
+          grep -q "psmx_iox" "$LWRCL_PREFIX/etc/cyclonedds-lwrcl.xml"
 
       - name: Verify Adaptive AUTOSAR installed artifacts
         if: matrix.backend == 'adaptive-autosar'

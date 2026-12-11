@@ -4,8 +4,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-FAST_DDS_TAG="2.11.2"
-FOONATHAN_MEMORY_TAG="1.3.1"
+FAST_DDS_TAG="3.6.3"
+FAST_CDR_TAG="2.4.0"
+FOONATHAN_MEMORY_TAG="1.4.1"
 ANDROID_ABI="arm64-v8a"
 ANDROID_API="31"
 BUILD_TYPE="Release"
@@ -18,7 +19,7 @@ usage() {
 Usage: $(basename "$0") [OPTIONS] [clean]
 
 Options:
-  --prefix <path>       Install prefix (default: \${ROOT}/lwrcl/android/\${ABI})
+  --prefix <path>       Install prefix (default: \${ROOT}/android/\${ABI})
   --tag <version>       Fast-DDS version (default: ${FAST_DDS_TAG})
   --abi <abi>           Android ABI (default: ${ANDROID_ABI})
   --api <level>         Android API level (default: ${ANDROID_API})
@@ -105,7 +106,7 @@ if [[ ! -d "${NDK_PREBUILT}" ]]; then
 fi
 
 if [[ -z "${INSTALL_PREFIX}" ]]; then
-  INSTALL_PREFIX="${ROOT_DIR}/lwrcl/android/${ANDROID_ABI}"
+  INSTALL_PREFIX="${ROOT_DIR}/android/${ANDROID_ABI}"
 fi
 
 echo "=== Building Fast-DDS v${FAST_DDS_TAG} for Android (ABI=${ANDROID_ABI}, API=${ANDROID_API}) ==="
@@ -119,11 +120,20 @@ fi
 
 cd Fast-DDS
 WORKSPACE="$PWD"
-git submodule update --init "${WORKSPACE}/thirdparty/asio" "${WORKSPACE}/thirdparty/fastcdr" "${WORKSPACE}/thirdparty/tinyxml2"
+git submodule update --init --recursive || true
 cd "${BUILD_DIR}"
 
 if [[ ! -d "foonathan_memory_vendor" ]]; then
-  git clone https://github.com/eProsima/foonathan_memory_vendor.git -b "v${FOONATHAN_MEMORY_TAG}"
+  git clone https://github.com/eProsima/foonathan_memory_vendor.git -b "v${FOONATHAN_MEMORY_TAG}" --depth 1
+fi
+
+if [[ ! -f "${WORKSPACE}/thirdparty/fastcdr/CMakeLists.txt" ]]; then
+  if [[ ! -d "Fast-CDR" ]]; then
+    git clone https://github.com/eProsima/Fast-CDR.git -b "v${FAST_CDR_TAG}" --depth 1
+  fi
+  FASTCDR_SRC="${BUILD_DIR}/Fast-CDR"
+else
+  FASTCDR_SRC="${WORKSPACE}/thirdparty/fastcdr"
 fi
 
 ANDROID_CMAKE_ARGS=(
@@ -133,6 +143,7 @@ ANDROID_CMAKE_ARGS=(
   -DANDROID_STL=c++_shared
   -DCMAKE_BUILD_TYPE="${BUILD_TYPE}"
   -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}"
+  -DCMAKE_CXX_STANDARD=17
   -DBUILD_SHARED_LIBS=ON
   -DBUILD_TESTING=OFF
 )
@@ -143,22 +154,24 @@ cmake --build "${BUILD_DIR}/foonathan_memory_vendor/build" -j "${JOBS}"
 cmake --install "${BUILD_DIR}/foonathan_memory_vendor/build" --prefix "${INSTALL_PREFIX}"
 
 echo "Building Fast-CDR..."
-cmake -S "${WORKSPACE}/thirdparty/fastcdr" -B "${WORKSPACE}/thirdparty/fastcdr/build_android_${ANDROID_ABI}" "${ANDROID_CMAKE_ARGS[@]}"
-cmake --build "${WORKSPACE}/thirdparty/fastcdr/build_android_${ANDROID_ABI}" -j "${JOBS}"
-cmake --install "${WORKSPACE}/thirdparty/fastcdr/build_android_${ANDROID_ABI}" --prefix "${INSTALL_PREFIX}"
+cmake -S "${FASTCDR_SRC}" -B "${FASTCDR_SRC}/build_android_${ANDROID_ABI}" "${ANDROID_CMAKE_ARGS[@]}"
+cmake --build "${FASTCDR_SRC}/build_android_${ANDROID_ABI}" -j "${JOBS}"
+cmake --install "${FASTCDR_SRC}/build_android_${ANDROID_ABI}" --prefix "${INSTALL_PREFIX}"
 
-echo "Building TinyXML2..."
-cmake -S "${WORKSPACE}/thirdparty/tinyxml2" -B "${WORKSPACE}/thirdparty/tinyxml2/build_android_${ANDROID_ABI}" "${ANDROID_CMAKE_ARGS[@]}"
-cmake --build "${WORKSPACE}/thirdparty/tinyxml2/build_android_${ANDROID_ABI}" -j "${JOBS}"
-cmake --install "${WORKSPACE}/thirdparty/tinyxml2/build_android_${ANDROID_ABI}" --prefix "${INSTALL_PREFIX}"
+if [[ -f "${WORKSPACE}/thirdparty/tinyxml2/CMakeLists.txt" ]]; then
+  echo "Building TinyXML2..."
+  cmake -S "${WORKSPACE}/thirdparty/tinyxml2" -B "${WORKSPACE}/thirdparty/tinyxml2/build_android_${ANDROID_ABI}" "${ANDROID_CMAKE_ARGS[@]}"
+  cmake --build "${WORKSPACE}/thirdparty/tinyxml2/build_android_${ANDROID_ABI}" -j "${JOBS}"
+  cmake --install "${WORKSPACE}/thirdparty/tinyxml2/build_android_${ANDROID_ABI}" --prefix "${INSTALL_PREFIX}"
+fi
 
 echo "Building Fast DDS..."
 cmake -S "${WORKSPACE}" -B "${WORKSPACE}/build_android_${ANDROID_ABI}" \
   "${ANDROID_CMAKE_ARGS[@]}" \
+  -DTHIRDPARTY_Asio=FORCE \
   -Dfastcdr_DIR="${INSTALL_PREFIX}/lib/cmake/fastcdr" \
   -Dfoonathan_memory_DIR="${INSTALL_PREFIX}/lib/foonathan_memory/cmake" \
   -Dtinyxml2_DIR="${INSTALL_PREFIX}/lib/cmake/tinyxml2" \
-  -DASIO_INCLUDE_DIR="${WORKSPACE}/thirdparty/asio/asio/include" \
   -DBUILD_TESTS=OFF
 cmake --build "${WORKSPACE}/build_android_${ANDROID_ABI}" -j "${JOBS}"
 cmake --install "${WORKSPACE}/build_android_${ANDROID_ABI}" --prefix "${INSTALL_PREFIX}"

@@ -198,6 +198,13 @@ elif [ "$BACKEND" = "vsomeip" ]; then
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/vsomeip-libs}"
     # Override backend to cyclonedds for data type generation pipeline
     BACKEND="cyclonedds"
+elif [ "$BACKEND" = "zenoh" ]; then
+    # zenoh compiles data types against the standalone CDR library.
+    # CycloneDDS is needed ONLY for the idlc code generator tool.
+    IDLC_PREFIX="${IDLC_PREFIX:-/opt/cyclonedds}"
+    ZENOH_PREFIX="${ZENOH_PREFIX:-/opt/zenoh}"
+    LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/zenoh-libs}"
+    BACKEND="cyclonedds"
 elif [ "$BACKEND" = "adaptive-autosar" ]; then
     # Adaptive AUTOSAR wraps CycloneDDS internally, so data types are
     # identical to CycloneDDS-generated types linked against real CycloneDDS.
@@ -213,9 +220,11 @@ fi
 
 BUILD_DIR="${SCRIPT_DIR}/data_types/build-${BACKEND}"
 
-# For vsomeip/adaptive-autosar, override build dir to use backend-specific path
+# For vsomeip/zenoh/adaptive-autosar, override build dir to use backend-specific path
 if [ "${ORIGINAL_BACKEND}" = "vsomeip" ]; then
     BUILD_DIR="${SCRIPT_DIR}/data_types/build-vsomeip"
+elif [ "${ORIGINAL_BACKEND}" = "zenoh" ]; then
+    BUILD_DIR="${SCRIPT_DIR}/data_types/build-zenoh"
 elif [ "${ORIGINAL_BACKEND}" = "adaptive-autosar" ]; then
     BUILD_DIR="${SCRIPT_DIR}/data_types/build-adaptive-autosar"
 fi
@@ -254,7 +263,7 @@ fi
 CMAKE_ARGS=(
     -S "${SCRIPT_DIR}/data_types"
     -B "$BUILD_DIR"
-    -DCMAKE_BUILD_TYPE=Debug
+    -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE:-Release}
     -DDDS_BACKEND="$BACKEND"
     -DCMAKE_INSTALL_PREFIX="$LWRCL_PREFIX"
 )
@@ -279,7 +288,7 @@ if [ "$BACKEND" = "fastdds" ]; then
         -DCMAKE_SYSTEM_PREFIX_PATH="$DDS_PREFIX"
         -DCMAKE_PREFIX_PATH="$DDS_PREFIX"
         -Dfastcdr_DIR="${DDS_PREFIX}/lib/cmake/fastcdr/"
-        -Dfastrtps_DIR="${DDS_PREFIX}/share/fastrtps/cmake/"
+        -Dfastdds_DIR="${DDS_PREFIX}/share/fastdds/cmake/"
         -Dfoonathan_memory_DIR="${DDS_PREFIX}/lib/foonathan_memory/cmake/"
         -Dtinyxml2_DIR="${DDS_PREFIX}/lib/cmake/tinyxml2/"
     )
@@ -292,6 +301,13 @@ elif [ "$BACKEND" = "cyclonedds" ]; then
             -DCMAKE_PREFIX_PATH="${VSOMEIP_PREFIX}/lib/cmake"
             -DCycloneDDS_DIR="${VSOMEIP_PREFIX}/lib/cmake/CycloneDDS"
             -DCycloneDDS-CXX_DIR="${VSOMEIP_PREFIX}/lib/cmake/CycloneDDS-CXX"
+        )
+    elif [ "${ORIGINAL_BACKEND}" = "zenoh" ]; then
+        export PATH="${IDLC_PREFIX}/bin:${PATH}"
+        CMAKE_ARGS+=(
+            -DCMAKE_PREFIX_PATH="${ZENOH_PREFIX}/lib/cmake"
+            -DCycloneDDS_DIR="${ZENOH_PREFIX}/lib/cmake/CycloneDDS"
+            -DCycloneDDS-CXX_DIR="${ZENOH_PREFIX}/lib/cmake/CycloneDDS-CXX"
         )
     else
         export PATH="${DDS_PREFIX}/bin:${PATH}"

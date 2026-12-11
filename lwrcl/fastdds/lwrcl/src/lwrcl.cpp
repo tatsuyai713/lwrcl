@@ -1,30 +1,17 @@
-#include "lwrcl.hpp" // The main header file for the lwrcl namespace
-
-#include <yaml-cpp/yaml.h>
+#include "lwrcl.hpp"
 
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
-#include <cctype>
-#include <cassert>
-#include <climits>
-#include <cmath>
-#include <condition_variable>
+#include <chrono>
 #include <csignal>
-#include <cstdarg>
-#include <cstdio>
 #include <cstdlib>
-#include <cstring>
-#include <functional>
-#include <iomanip>
 #include <iostream>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -32,44 +19,47 @@
 
 namespace lwrcl
 {
-  namespace
-  {
-    Duration period_from_rate_hz(double rate_hz)
-    {
-      if (!std::isfinite(rate_hz) || rate_hz <= 0.0)
-      {
-        throw std::invalid_argument("rate_hz must be finite and greater than zero");
-      }
-      return Duration(std::chrono::duration<double>(1.0 / rate_hz));
-    }
-  }
-
-  std::condition_variable s_waiting_cv;
-  std::mutex s_waiting_mutex;
   volatile std::sig_atomic_t s_signal_status = 0;
-
-  // Global flag to control the stopping of the application, e.g., in response to SIGINT
   std::atomic_bool global_stop_flag{false};
 
-  // Function to handle SIGINT signals for graceful application termination
-  void lwrcl_signal_handler(int signal)
-  {
-    if ((signal == SIGINT || signal == SIGTERM))
-    {
-      static const char message[] = "SIGINT/SIGTERM received, shutting down...\n";
-      (void)::write(STDERR_FILENO, message, sizeof(message) - 1);
-      global_stop_flag.store(true);
-      s_signal_status = signal;
-    }
-  }
-
-  class Node;
-
-  NodeParameters node_parameters;
-  std::mutex node_parameters_mutex;
-
   namespace
   {
+    std::mutex &active_nodes_mutex()
+    {
+      static std::mutex mtx;
+      return mtx;
+    }
+
+    std::unordered_set<Node *> &active_nodes()
+    {
+      static std::unordered_set<Node *> nodes;
+      return nodes;
+    }
+
+    void register_active_node(Node *node)
+    {
+      std::lock_guard<std::mutex> lock(active_nodes_mutex());
+      active_nodes().insert(node);
+    }
+
+    void unregister_active_node(Node *node)
+    {
+      std::lock_guard<std::mutex> lock(active_nodes_mutex());
+      active_nodes().erase(node);
+    }
+
+    void wake_all_active_nodes()
+    {
+      std::lock_guard<std::mutex> lock(active_nodes_mutex());
+      for (Node *n : active_nodes())
+      {
+        if (n != nullptr)
+        {
+          n->stop_spin();
+        }
+      }
+    }
+
     std::chrono::nanoseconds timer_wait_timeout(const std::vector<std::shared_ptr<ITimerBase>> &timers)
     {
       const auto max_wait = std::chrono::milliseconds(100);
@@ -86,11 +76,15 @@ namespace lwrcl
       return timeout;
     }
 
-    eprosima::fastrtps::Duration_t to_fastdds_duration(std::chrono::nanoseconds timeout)
+    dds::Duration_t to_fastdds_duration(std::chrono::nanoseconds timeout)
     {
+      if (timeout.count() <= 0)
+      {
+        return dds::Duration_t{0, 0};
+      }
       const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(timeout);
       const auto nanoseconds = timeout - seconds;
-      return eprosima::fastrtps::Duration_t{
+      return dds::Duration_t{
           static_cast<int32_t>(seconds.count()),
           static_cast<uint32_t>(nanoseconds.count())};
     }
@@ -100,392 +94,84 @@ namespace lwrcl
       return path != nullptr && ::access(path, R_OK) == 0;
     }
 
-    void load_fastdds_profiles(eprosima::fastdds::dds::DomainParticipantFactory *factory)
+    void init_fastdds_once(eprosima::fastdds::dds::DomainParticipantFactory *factory)
     {
-      if (factory == nullptr)
-      {
-        return;
-      }
+      static std::once_flag init_flag;
+      std::call_once(init_flag, [factory]() {
+        eprosima::fastdds::dds::Log::SetVerbosity(eprosima::fastdds::dds::Log::Error);
 
-      const char *default_profiles = std::getenv("FASTDDS_DEFAULT_PROFILES_FILE");
-      const char *legacy_profiles = std::getenv("FASTRTPS_DEFAULT_PROFILES_FILE");
-      if (file_exists(default_profiles) || file_exists(legacy_profiles))
-      {
-        factory->load_profiles();
-        return;
-      }
+        if (factory == nullptr) return;
 
-      static const char *profile_candidates[] = {
-          "/opt/qnx/fast-dds-libs/etc/fastdds.xml",
-          "/opt/fast-dds-libs/etc/fastdds.xml",
-          "/opt/qnx/fast-dds/fastdds.xml",
-          "/opt/fast-dds/fastdds.xml",
-          "./fastdds.xml",
-          "../lwrcl/fastdds/lwrcl/fastdds.xml",
-          "../../lwrcl/fastdds/lwrcl/fastdds.xml",
-      };
-
-      for (const char *candidate : profile_candidates)
-      {
-        if (file_exists(candidate))
+        const char *default_profiles = std::getenv("FASTDDS_DEFAULT_PROFILES_FILE");
+        if (file_exists(default_profiles))
         {
-          factory->load_XML_profiles_file(candidate);
+          factory->load_profiles();
           return;
         }
-      }
 
-      factory->load_profiles();
+        // Fast-DDS v3 no longer reads legacy FASTRTPS_DEFAULT_PROFILES_FILE automatically.
+        const char *legacy_profiles = std::getenv("FASTRTPS_DEFAULT_PROFILES_FILE");
+        if (file_exists(legacy_profiles))
+        {
+          factory->load_XML_profiles_file(legacy_profiles);
+          return;
+        }
+
+        static const char *profile_candidates[] = {
+            "/opt/qnx/fast-dds-libs/etc/fastdds.xml",
+            "/opt/fast-dds-libs/etc/fastdds.xml",
+            "/opt/qnx/fast-dds/fastdds.xml",
+            "/opt/fast-dds/fastdds.xml",
+            "./fastdds.xml",
+            "../lwrcl/fastdds/lwrcl/fastdds.xml",
+            "../../lwrcl/fastdds/lwrcl/fastdds.xml",
+        };
+
+        for (const char *candidate : profile_candidates)
+        {
+          if (file_exists(candidate))
+          {
+            factory->load_XML_profiles_file(candidate);
+            return;
+          }
+        }
+
+        factory->load_profiles();
+      });
     }
+  } // namespace
 
-    bool parse_parameter_int(const std::string &text, int &value)
+  void lwrcl_signal_handler(int signal)
+  {
+    if (signal == SIGINT || signal == SIGTERM)
     {
-      if (text.empty()) return false;
-      char *end = nullptr;
-      errno = 0;
-      long parsed = std::strtol(text.c_str(), &end, 10);
-      if (end == text.c_str() || *end != '\0' || errno == ERANGE ||
-          parsed < INT_MIN || parsed > INT_MAX)
-      {
-        return false;
-      }
-      value = static_cast<int>(parsed);
-      return true;
+      static const char message[] = "SIGINT/SIGTERM received, shutting down...\n";
+      (void)::write(STDERR_FILENO, message, sizeof(message) - 1);
+      global_stop_flag.store(true, std::memory_order_release);
+      s_signal_status = signal;
     }
-
-    bool parse_parameter_double(const std::string &text, double &value)
-    {
-      if (text.empty()) return false;
-      char *end = nullptr;
-      errno = 0;
-      double parsed = std::strtod(text.c_str(), &end);
-      if (end == text.c_str() || *end != '\0' || errno == ERANGE)
-      {
-        return false;
-      }
-      value = parsed;
-      return true;
-    }
-
-    bool parse_parameter_bool(const std::string &text, bool &value)
-    {
-      std::string lower = text;
-      std::transform(lower.begin(), lower.end(), lower.begin(),
-                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-      if (lower == "true" || lower == "yes" || lower == "on")
-      {
-        value = true;
-        return true;
-      }
-      if (lower == "false" || lower == "no" || lower == "off")
-      {
-        value = false;
-        return true;
-      }
-      return false;
-    }
-
-    Parameter make_parameter_from_yaml_scalar(const std::string &name, const YAML::Node &node)
-    {
-      const std::string text = node.as<std::string>();
-      int int_value{};
-      if (parse_parameter_int(text, int_value)) return Parameter(name, int_value);
-      double double_value{};
-      if (parse_parameter_double(text, double_value)) return Parameter(name, double_value);
-      bool bool_value{};
-      if (parse_parameter_bool(text, bool_value)) return Parameter(name, bool_value);
-      return Parameter(name, text);
-    }
-  }
-
-  Parameter::Parameter(const std::string &name, bool value)
-      : name_(name), string_value_(value ? "true" : "false"), type_(Type::BOOL)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, int value)
-      : name_(name), string_value_(int_to_string(value)), type_(Type::INT)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, double value)
-      : name_(name), string_value_(double_to_string(value)), type_(Type::DOUBLE)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, const std::string &value)
-      : name_(name), string_value_(value), type_(Type::STRING)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, const char *value)
-      : name_(name), string_value_(value), type_(Type::STRING)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, const std::vector<bool> &value)
-      : name_(name), string_value_(vector_to_string(value)), type_(Type::BOOL_ARRAY)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, const std::vector<int> &value)
-      : name_(name), string_value_(vector_to_string(value)), type_(Type::INT_ARRAY)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, const std::vector<double> &value)
-      : name_(name), string_value_(vector_to_string(value)), type_(Type::DOUBLE_ARRAY)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, const std::vector<std::string> &value)
-      : name_(name), string_value_(vector_to_string(value)), type_(Type::STRING_ARRAY)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, std::vector<const char *> &value)
-      : name_(name), string_value_(vector_to_string(value)), type_(Type::STRING_ARRAY)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, const std::vector<uint8_t> &value)
-      : name_(name), string_value_(vector_to_string(value)), type_(Type::BYTE_ARRAY)
-  {
-  }
-
-  Parameter::Parameter() : name_(), string_value_(), type_(Type::UNKNOWN) {}
-
-  const std::string &Parameter::get_name() const { return name_; }
-
-  bool Parameter::as_bool() const
-  {
-    if (type_ != Type::BOOL)
-    {
-      throw std::runtime_error("Parameter is not a bool");
-      return false;
-    }
-    return string_value_ == "true";
-  }
-
-  int Parameter::as_int() const
-  {
-    if (type_ != Type::INT)
-    {
-      throw std::runtime_error("Parameter is not an int");
-      return 0;
-    }
-    int int_value;
-    std::istringstream iss(string_value_);
-    iss >> int_value;
-    return int_value;
-  }
-
-  double Parameter::as_double() const
-  {
-    if (type_ != Type::DOUBLE)
-    {
-      throw std::runtime_error("Parameter is not a double");
-      return 0.0;
-    }
-    double double_value;
-    std::istringstream iss(string_value_);
-    iss >> double_value;
-    return double_value;
-  }
-
-  std::string Parameter::as_string() const { return string_value_; }
-
-  std::vector<bool> Parameter::as_bool_array() const
-  {
-    if (type_ != Type::BOOL_ARRAY)
-    {
-      throw std::runtime_error("Parameter is not a bool array");
-      return {};
-    }
-    return string_to_vector<bool>(string_value_);
-  }
-
-  std::vector<int> Parameter::as_integer_array() const
-  {
-    if (type_ != Type::INT_ARRAY)
-    {
-      throw std::runtime_error("Parameter is not an int array");
-      return {};
-    }
-    return string_to_vector<int>(string_value_);
-  }
-
-  std::vector<double> Parameter::as_double_array() const
-  {
-    if (type_ != Type::DOUBLE_ARRAY)
-    {
-      throw std::runtime_error("Parameter is not a double array");
-      return {};
-    }
-    return string_to_vector<double>(string_value_);
-  }
-
-  std::vector<std::string> Parameter::as_string_array() const
-  {
-    if (type_ != Type::STRING_ARRAY)
-    {
-      throw std::runtime_error("Parameter is not a string array");
-      return {};
-    }
-    return string_to_vector<std::string>(string_value_);
-  }
-
-  std::vector<uint8_t> Parameter::as_byte_array() const
-  {
-    if (type_ != Type::BYTE_ARRAY)
-    {
-      throw std::runtime_error("Parameter is not a string array");
-      return {};
-    }
-    return string_to_vector<uint8_t>(string_value_);
-  }
-
-  std::string Parameter::int_to_string(int value)
-  {
-    std::ostringstream oss;
-    oss << value;
-    return oss.str();
-  }
-
-  std::string Parameter::double_to_string(double value)
-  {
-    std::ostringstream oss;
-    oss << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
-    return oss.str();
-  }
-
-  void log(LogLevel level, const char *format, ...)
-  {
-    va_list args;
-    va_start(args, format);
-
-    std::ostringstream msg;
-    auto now = std::chrono::system_clock::now();
-    auto now_sec = std::chrono::time_point_cast<std::chrono::seconds>(now);
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - now_sec);
-    auto timestamp = std::chrono::system_clock::to_time_t(now);
-    char timestamp_buf[80];
-    struct tm local_time_buf;
-    auto local_time = localtime_r(&timestamp, &local_time_buf);
-    if (local_time != nullptr)
-    {
-      std::strftime(timestamp_buf, sizeof(timestamp_buf), "%Y-%m-%d %H:%M:%S", local_time);
-    }
-    else
-    {
-      std::snprintf(timestamp_buf, sizeof(timestamp_buf), "0000-00-00 00:00:00");
-      ms = std::chrono::milliseconds(0);
-    }
-
-    switch (level)
-    {
-    case DEBUG:
-      msg << "\033[0;36m[DEBUG]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    case INFO:
-      msg << "\033[0;37m[INFO]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    case WARN:
-      msg << "\033[0;33m[WARN]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    case ERROR:
-      msg << "\033[0;31m[ERROR]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    default:
-      msg << "[Unknown log level] [" << timestamp_buf << "." << std::setfill('0') << std::setw(3)
-          << ms.count() << "] ";
-      break;
-    }
-
-    msg << ": ";
-    std::cout << msg.str();
-    vprintf(format, args);
-    std::cout << std::endl;
-
-    va_end(args);
-  }
-
-  Logger::Logger(const std::string &node_name) : node_name_(node_name) {}
-
-  void Logger::log(LogLevel level, const char *format, ...) const
-  {
-    va_list args;
-    va_start(args, format);
-
-    std::ostringstream msg;
-    auto now = std::chrono::system_clock::now();
-    auto now_sec = std::chrono::time_point_cast<std::chrono::seconds>(now);
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - now_sec);
-    auto timestamp = std::chrono::system_clock::to_time_t(now);
-    char timestamp_buf[80];
-    struct tm local_time_buf;
-    auto local_time = localtime_r(&timestamp, &local_time_buf);
-    if (local_time != nullptr)
-    {
-      std::strftime(timestamp_buf, sizeof(timestamp_buf), "%Y-%m-%d %H:%M:%S", local_time);
-    }
-    else
-    {
-      std::snprintf(timestamp_buf, sizeof(timestamp_buf), "0000-00-00 00:00:00");
-      ms = std::chrono::milliseconds(0);
-    }
-
-    switch (level)
-    {
-    case DEBUG:
-      msg << "\033[0;36m[DEBUG]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    case INFO:
-      msg << "\033[0;37m[INFO]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    case WARN:
-      msg << "\033[0;33m[WARN]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    case ERROR:
-      msg << "\033[0;31m[ERROR]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    default:
-      msg << "[Unknown log level] [" << timestamp_buf << "." << std::setfill('0') << std::setw(3)
-          << ms.count() << "] ";
-      break;
-    }
-
-    msg << "[" << node_name_ << "]: ";
-    std::cout << msg.str();
-    vprintf(format, args);
-    std::cout << std::endl;
-
-    va_end(args);
   }
 
   namespace executors
   {
     SingleThreadedExecutor::SingleThreadedExecutor() : stop_flag_(true) {}
 
-    SingleThreadedExecutor::~SingleThreadedExecutor() { clear(); }
+    SingleThreadedExecutor::~SingleThreadedExecutor()
+    {
+      cancel();
+      clear();
+    }
 
     void SingleThreadedExecutor::add_node(Node::SharedPtr node)
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (node != nullptr)
-      {
-        nodes_.emplace_back(node);
-      }
-      else
+      if (node == nullptr)
       {
         throw std::runtime_error("Error: Node pointer is null, cannot add to executor.");
+      }
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (std::find(nodes_.begin(), nodes_.end(), node) == nodes_.end())
+      {
+        nodes_.emplace_back(std::move(node));
       }
     }
 
@@ -505,30 +191,42 @@ namespace lwrcl
       {
         if (node != nullptr)
         {
-          if (!node->closed_.load())
-          {
-            node->shutdown();
-          }
+          node->stop_spin();
         }
       }
       nodes_.clear();
-      stop_flag_ = true;
+      stop_flag_.store(true, std::memory_order_release);
     }
 
     void SingleThreadedExecutor::cancel()
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      stop_flag_ = true;
+      cancel_requested_.store(true, std::memory_order_release);
+      stop_flag_.store(true, std::memory_order_release);
+      std::vector<Node::SharedPtr> snapshot;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        snapshot = nodes_;
+      }
+      for (const auto &node : snapshot)
+      {
+        if (node != nullptr)
+        {
+          node->stop_spin();
+        }
+      }
     }
 
     void SingleThreadedExecutor::spin()
     {
-      stop_flag_ = false;
-      while (!global_stop_flag.load() && !stop_flag_.load())
+      if (cancel_requested_.exchange(false, std::memory_order_acq_rel))
+      {
+        return;
+      }
+      stop_flag_.store(false, std::memory_order_release);
+      while (!global_stop_flag.load(std::memory_order_acquire) &&
+             !stop_flag_.load(std::memory_order_acquire))
       {
         bool did_work = false;
-        // Snapshot the node list so callbacks run without holding mutex_;
-        // otherwise cancel()/add_node() from a callback would deadlock.
         std::vector<Node::SharedPtr> nodes_snapshot;
         {
           std::lock_guard<std::mutex> lock(mutex_);
@@ -536,53 +234,67 @@ namespace lwrcl
         }
         for (const auto &node : nodes_snapshot)
         {
-          if (node != nullptr && !node->closed_.load())
+          if (node != nullptr && !node->closed_.load(std::memory_order_acquire))
           {
             if (node->try_spin_some()) did_work = true;
           }
         }
-        // Adaptive sleep: re-poll immediately if work was done, otherwise yield briefly.
         if (!did_work)
         {
           std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
       }
-
-      if (global_stop_flag.load())
-      {
-        clear();
-      }
     }
 
     void SingleThreadedExecutor::spin_some()
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      for (const auto& node : nodes_)
+      // Snapshot outside callback execution to prevent deadlock if callbacks call cancel/add/remove.
+      std::vector<Node::SharedPtr> nodes_snapshot;
       {
-        if (node != nullptr)
+        std::lock_guard<std::mutex> lock(mutex_);
+        nodes_snapshot = nodes_;
+      }
+      for (const auto &node : nodes_snapshot)
+      {
+        if (node != nullptr && !node->closed_.load(std::memory_order_acquire))
         {
-          if (!node->closed_.load())
-          {
-            lwrcl::spin_some(node);
-          }
+          lwrcl::spin_some(node);
         }
       }
     }
 
-    MultiThreadedExecutor::MultiThreadedExecutor() : stop_flag_(true) {}
+    MultiThreadedExecutor::MultiThreadedExecutor(size_t number_of_threads)
+        : stop_flag_(true), configured_threads_(number_of_threads) {}
 
-    MultiThreadedExecutor::~MultiThreadedExecutor() { clear(); }
+    MultiThreadedExecutor::~MultiThreadedExecutor()
+    {
+      cancel();
+      std::vector<std::thread> to_join;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        to_join.swap(threads_);
+      }
+      for (auto &t : to_join)
+      {
+        if (t.joinable())
+        {
+          if (t.get_id() == std::this_thread::get_id()) t.detach();
+          else t.join();
+        }
+      }
+      clear();
+    }
 
     void MultiThreadedExecutor::add_node(Node::SharedPtr node)
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (node != nullptr)
-      {
-        nodes_.emplace_back(node);
-      }
-      else
+      if (node == nullptr)
       {
         throw std::runtime_error("Error: Node pointer is null, cannot add to executor.");
+      }
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (std::find(nodes_.begin(), nodes_.end(), node) == nodes_.end())
+      {
+        nodes_.emplace_back(std::move(node));
       }
     }
 
@@ -597,91 +309,101 @@ namespace lwrcl
 
     void MultiThreadedExecutor::cancel()
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      for (const auto& node : nodes_)
+      cancel_requested_.store(true, std::memory_order_release);
+      stop_flag_.store(true, std::memory_order_release);
+      std::vector<Node::SharedPtr> snapshot;
       {
-        if (node != nullptr)
+        std::lock_guard<std::mutex> lock(mutex_);
+        snapshot = nodes_;
+      }
+      for (const auto &node : snapshot)
+      {
+        if (node != nullptr && !node->closed_.load(std::memory_order_acquire))
         {
-          if (!node->closed_.load())
-          {
-            node->stop_spin();
-          }
+          node->stop_spin();
         }
       }
-      stop_flag_ = true;
     }
 
     void MultiThreadedExecutor::clear()
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      for (const auto& node : nodes_)
+      cancel();
+      std::vector<std::thread> to_join;
       {
-        if (node != nullptr)
+        std::lock_guard<std::mutex> lock(mutex_);
+        to_join.swap(threads_);
+        nodes_.clear();
+      }
+      for (auto &t : to_join)
+      {
+        if (t.joinable())
         {
-          if (!node->closed_.load())
-          {
-            node->shutdown();
-          }
-        }
-        else
-        {
-          std::cerr << "[WARN] Node pointer is null in executor clear." << std::endl;
+          if (t.get_id() == std::this_thread::get_id()) t.detach();
+          else t.join();
         }
       }
-      nodes_.clear();
-      stop_flag_ = true;
     }
 
     void MultiThreadedExecutor::spin()
     {
+      if (cancel_requested_.exchange(false, std::memory_order_acq_rel))
+      {
+        return;
+      }
+
+      std::vector<Node::SharedPtr> nodes_snapshot;
       {
         std::lock_guard<std::mutex> lock(mutex_);
-        stop_flag_.store(false);
-        for (auto node : nodes_)
-        {
-          threads_.emplace_back([node]()
-                                {
-        if (node != nullptr) {
-          if (!node->closed_.load()) {
-            lwrcl::spin(node);
-          }
-        } else {
-          std::cerr << "[WARN] Node pointer is null in executor spin." << std::endl;
-        } });
-        }
+        stop_flag_.store(false, std::memory_order_release);
+        nodes_snapshot = nodes_;
       }
 
-      while (true)
+      const size_t n_nodes = nodes_snapshot.size();
+      if (n_nodes == 0)
       {
-        std::thread thread;
-        {
-          std::lock_guard<std::mutex> lock(mutex_);
-          if (threads_.empty())
-          {
-            break;
-          }
-          thread = std::move(threads_.back());
-          threads_.pop_back();
-        }
-
-        if (thread.joinable())
-        {
-          thread.join();
-        }
+        return;
       }
 
-      if (global_stop_flag.load())
+      active_threads_.store(n_nodes, std::memory_order_release);
       {
-        clear();
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto &node : nodes_snapshot)
+        {
+          threads_.emplace_back([this, node]() {
+            if (node != nullptr && !node->closed_.load(std::memory_order_acquire) &&
+                !stop_flag_.load(std::memory_order_acquire))
+            {
+              lwrcl::spin(node);
+            }
+          });
+        }
       }
+
+      std::vector<std::thread> local_threads;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        local_threads.swap(threads_);
+      }
+      for (auto &t : local_threads)
+      {
+        if (t.joinable())
+        {
+          t.join();
+        }
+      }
+      active_threads_.store(0, std::memory_order_release);
     }
 
     void MultiThreadedExecutor::spin_some()
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      for (const auto& node : nodes_)
+      std::vector<Node::SharedPtr> nodes_snapshot;
       {
-        if (node != nullptr && !node->closed_.load())
+        std::lock_guard<std::mutex> lock(mutex_);
+        nodes_snapshot = nodes_;
+      }
+      for (const auto &node : nodes_snapshot)
+      {
+        if (node != nullptr && !node->closed_.load(std::memory_order_acquire))
         {
           lwrcl::spin_some(node);
         }
@@ -690,636 +412,247 @@ namespace lwrcl
 
     int MultiThreadedExecutor::get_number_of_threads() const
     {
+      const size_t active = active_threads_.load(std::memory_order_acquire);
+      if (active > 0)
+      {
+        return static_cast<int>(active);
+      }
+      if (configured_threads_ > 0)
+      {
+        return static_cast<int>(configured_threads_);
+      }
       std::lock_guard<std::mutex> lock(mutex_);
-      return threads_.size();
+      return static_cast<int>(nodes_.size());
     }
   } // namespace executors
 
-  Time::Time() : nanoseconds_(0) {}
-  Time::Time(int64_t nanoseconds) : nanoseconds_(nanoseconds) {}
-  Time::Time(int32_t seconds, uint32_t nanoseconds)
-      : nanoseconds_(static_cast<int64_t>(seconds) * 1000000000 + nanoseconds)
+  // -------------------------------------------------------------------------
+  // Node constructors & factories
+  // -------------------------------------------------------------------------
+  Node::Node(int domain_id, const std::string &name, const std::string &ns, const NodeOptions &options)
+      : closed_(false),
+        factory_(eprosima::fastdds::dds::DomainParticipantFactory::get_instance()),
+        participant_(nullptr),
+        callback_mutex_(std::make_shared<std::mutex>()),
+        clock_(std::make_shared<Clock>(Clock::ClockType::SYSTEM_TIME)),
+        name_(name),
+        namespace_(ns),
+        node_options_(options)
   {
-  }
-  int64_t Time::nanoseconds() const { return nanoseconds_; }
-  double Time::seconds() const { return static_cast<double>(nanoseconds_) / 1e9; }
-  Time Time::operator+(const Duration &rhs) const { return Time(nanoseconds_ + rhs.nanoseconds()); }
-  Time Time::operator-(const Duration &rhs) const { return Time(nanoseconds_ - rhs.nanoseconds()); }
-  Duration Time::operator-(const Time &rhs) const
-  {
-    return Duration(nanoseconds_ - rhs.nanoseconds_);
-  }
-  bool Time::operator==(const Time &rhs) const { return nanoseconds_ == rhs.nanoseconds_; }
-  bool Time::operator!=(const Time &rhs) const { return !(*this == rhs); }
-  bool Time::operator<(const Time &rhs) const { return nanoseconds_ < rhs.nanoseconds_; }
-  bool Time::operator<=(const Time &rhs) const { return nanoseconds_ <= rhs.nanoseconds_; }
-  bool Time::operator>(const Time &rhs) const { return nanoseconds_ > rhs.nanoseconds_; }
-  bool Time::operator>=(const Time &rhs) const { return nanoseconds_ >= rhs.nanoseconds_; }
+    init_fastdds_once(factory_);
+    eprosima::fastdds::dds::DomainParticipantQos pqos;
+    factory_->get_default_participant_qos(pqos);
+    pqos.name(name_);
 
-  Duration::Duration() : nanoseconds_(0) {}
-  Duration::Duration(int64_t nanoseconds) : nanoseconds_(nanoseconds) {}
-  Duration::Duration(int32_t seconds, uint32_t nanoseconds)
-      : nanoseconds_(static_cast<int64_t>(seconds) * 1000000000 + nanoseconds)
-  {
-  }
-  int64_t Duration::nanoseconds() const { return nanoseconds_; }
-  double Duration::seconds() const { return static_cast<double>(nanoseconds_) / 1e9; }
-  Duration Duration::operator+(const Duration &rhs) const
-  {
-    return Duration(nanoseconds_ + rhs.nanoseconds());
-  }
-  Duration Duration::operator-(const Duration &rhs) const
-  {
-    return Duration(nanoseconds_ - rhs.nanoseconds());
-  }
-  bool Duration::operator==(const Duration &rhs) const { return nanoseconds_ == rhs.nanoseconds_; }
-  bool Duration::operator!=(const Duration &rhs) const { return !(*this == rhs); }
-  bool Duration::operator<(const Duration &rhs) const { return nanoseconds_ < rhs.nanoseconds_; }
-  bool Duration::operator<=(const Duration &rhs) const { return nanoseconds_ <= rhs.nanoseconds_; }
-  bool Duration::operator>(const Duration &rhs) const { return nanoseconds_ > rhs.nanoseconds_; }
-  bool Duration::operator>=(const Duration &rhs) const { return nanoseconds_ >= rhs.nanoseconds_; }
-
-  // Clock implementation
-  Clock::Clock(ClockType type) : type_(type) {}
-  Time Clock::now()
-  {
-    switch (type_)
+    eprosima::fastdds::dds::DomainParticipant *raw_participant =
+        factory_->create_participant(static_cast<dds::DomainId_t>(domain_id), pqos);
+    if (raw_participant == nullptr)
     {
-    case ClockType::SYSTEM_TIME:
-      return Time(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                      std::chrono::system_clock::now().time_since_epoch())
-                      .count());
-    case ClockType::STEADY_TIME:
-      return Time(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                      std::chrono::steady_clock::now().time_since_epoch())
-                      .count());
-    default:
-      throw std::runtime_error("Unsupported clock type.");
-      return Time();
+      throw std::runtime_error("Failed to create FastDDS DomainParticipant");
     }
-  }
-  Clock::ClockType Clock::get_clock_type() const { return type_; }
-
-  // Rate implementation
-  Rate::Rate(double rate_hz, Clock::SharedPtr clock)
-      : Rate(period_from_rate_hz(rate_hz), std::move(clock))
-  {
-  }
-
-  Rate::Rate(const Duration &period, Clock::SharedPtr clock)
-      : period_(period)
-      , clock_(clock ? clock : std::make_shared<Clock>(Clock::ClockType::SYSTEM_TIME))
-      , next_time_(clock_->now())
-  {
-    if (period_.nanoseconds() <= 0)
-    {
-      throw std::invalid_argument("period must be greater than zero");
-    }
-  }
-
-  bool Rate::sleep()
-  {
-    auto now = clock_->now();
-    auto next_interval = next_time_ + period_;
-    if (now < next_time_)
-    {
-      next_interval = now + period_;
-    }
-    next_time_ = next_time_ + period_;
-
-    if (next_interval <= now)
-    {
-      if (now > next_interval + period_)
-      {
-        next_time_ = now + period_;
-      }
-      return false;
-    }
-
-    const int64_t sleep_ns = (next_interval - now).nanoseconds();
-    std::this_thread::sleep_for(std::chrono::nanoseconds(sleep_ns));
-    return true;
-  }
-
-  Clock::ClockType Rate::get_type() const { return clock_->get_clock_type(); }
-
-  void Rate::reset() { next_time_ = clock_->now(); }
-
-  std::chrono::nanoseconds Rate::period() const
-  {
-    return std::chrono::nanoseconds(period_.nanoseconds());
-  }
-
-  WallRate::WallRate(double rate_hz)
-      : WallRate(period_from_rate_hz(rate_hz))
-  {
-  }
-
-  WallRate::WallRate(const Duration &period)
-      : period_(period),
-        clock_(std::make_shared<Clock>(Clock::ClockType::STEADY_TIME)),
-        next_time_(clock_->now())
-  {
-    if (period_.nanoseconds() <= 0)
-    {
-      throw std::invalid_argument("period must be greater than zero");
-    }
-  }
-
-  bool WallRate::sleep()
-  {
-    auto now = clock_->now();
-    auto next_interval = next_time_ + period_;
-    if (now < next_time_)
-    {
-      next_interval = now + period_;
-    }
-    next_time_ = next_time_ + period_;
-
-    if (next_interval <= now)
-    {
-      if (now > next_interval + period_)
-      {
-        next_time_ = now + period_;
-      }
-      return false;
-    }
-
-    const int64_t sleep_ns = (next_interval - now).nanoseconds();
-    std::this_thread::sleep_for(std::chrono::nanoseconds(sleep_ns));
-    return true;
-  }
-
-  Clock::ClockType WallRate::get_type() const { return clock_->get_clock_type(); }
-
-  void WallRate::reset() { next_time_ = clock_->now(); }
-
-  std::chrono::nanoseconds WallRate::period() const
-  {
-    return std::chrono::nanoseconds(period_.nanoseconds());
+    participant_ = std::shared_ptr<eprosima::fastdds::dds::DomainParticipant>(
+        raw_participant, DomainParticipantDeleter());
+    register_active_node(this);
   }
 
   Node::Node(int domain_id)
-      : closed_(false),
-        factory_(nullptr),
-        participant_(nullptr),
-        callback_mutex_(std::make_shared<std::mutex>()),
-        clock_(std::make_unique<Clock>()),
-        name_("lwrcl_default_node"),
-        namespace_(""),
-        node_options_(),
-        stop_flag_(false),
-        participant_owned_(true),
-        parameters_()
-  {
-    eprosima::fastdds::dds::Log::SetVerbosity(eprosima::fastdds::dds::Log::Warning);
-
-    factory_ = eprosima::fastdds::dds::DomainParticipantFactory::get_instance();
-
-    // Load profiles from the environment (FASTRTPS_DEFAULT_PROFILES_FILE) and
-    // from the installed or local fastdds.xml if present. The participant must then be created with
-    // the factory's default QoS: FastDDS substitutes XML-profile defaults only
-    // when the exact PARTICIPANT_QOS_DEFAULT object is passed (address
-    // comparison), so a copied default would silently drop the XML transport
-    // settings (SHM/UDP).
-    load_fastdds_profiles(factory_);
-    dds::DomainParticipantQos participant_qos = factory_->get_default_participant_qos();
-
-    participant_ = std::shared_ptr<eprosima::fastdds::dds::DomainParticipant>(
-        factory_->create_participant(domain_id, participant_qos), DomainParticipantDeleter());
-    if (!participant_)
-    {
-      throw std::runtime_error("Failed to create domain participant");
-      return;
-    }
-  }
+      : Node(domain_id, "lwrcl_default_node", "", NodeOptions()) {}
 
   Node::Node(int domain_id, const std::string &name)
-      : closed_(false),
-        factory_(nullptr),
-        participant_(nullptr),
-        callback_mutex_(std::make_shared<std::mutex>()),
-        clock_(std::make_unique<Clock>()),
-        name_(name),
-        namespace_(""),
-        node_options_(),
-        stop_flag_(false),
-        participant_owned_(true),
-        parameters_()
-  {
-    eprosima::fastdds::dds::Log::SetVerbosity(eprosima::fastdds::dds::Log::Warning);
-
-    factory_ = eprosima::fastdds::dds::DomainParticipantFactory::get_instance();
-
-    // Load profiles from the environment (FASTRTPS_DEFAULT_PROFILES_FILE) and
-    // from the installed or local fastdds.xml if present. The participant must then be created with
-    // the factory's default QoS: FastDDS substitutes XML-profile defaults only
-    // when the exact PARTICIPANT_QOS_DEFAULT object is passed (address
-    // comparison), so a copied default would silently drop the XML transport
-    // settings (SHM/UDP).
-    load_fastdds_profiles(factory_);
-    dds::DomainParticipantQos participant_qos = factory_->get_default_participant_qos();
-
-    participant_ = std::shared_ptr<eprosima::fastdds::dds::DomainParticipant>(
-        factory_->create_participant(domain_id, participant_qos), DomainParticipantDeleter());
-    if (!participant_)
-    {
-      throw std::runtime_error("Failed to create domain participant");
-      return;
-    }
-  }
+      : Node(domain_id, name, "", NodeOptions()) {}
 
   Node::Node(int domain_id, const std::string &name, const std::string &ns)
-      : closed_(false),
-        factory_(nullptr),
-        participant_(nullptr),
-        callback_mutex_(std::make_shared<std::mutex>()),
-        clock_(std::make_unique<Clock>()),
-        name_(name),
-        namespace_(ns),
-        node_options_(),
-        stop_flag_(false),
-        participant_owned_(true),
-        parameters_()
-  {
-    eprosima::fastdds::dds::Log::SetVerbosity(eprosima::fastdds::dds::Log::Warning);
-
-    factory_ = eprosima::fastdds::dds::DomainParticipantFactory::get_instance();
-
-    // Load profiles from the environment (FASTRTPS_DEFAULT_PROFILES_FILE) and
-    // from the installed or local fastdds.xml if present. The participant must then be created with
-    // the factory's default QoS: FastDDS substitutes XML-profile defaults only
-    // when the exact PARTICIPANT_QOS_DEFAULT object is passed (address
-    // comparison), so a copied default would silently drop the XML transport
-    // settings (SHM/UDP).
-    load_fastdds_profiles(factory_);
-    dds::DomainParticipantQos participant_qos = factory_->get_default_participant_qos();
-
-    participant_ = std::shared_ptr<eprosima::fastdds::dds::DomainParticipant>(
-        factory_->create_participant(domain_id, participant_qos), DomainParticipantDeleter());
-    if (!participant_)
-    {
-      throw std::runtime_error("Failed to create domain participant");
-      return;
-    }
-  }
-
-  Node::Node(int domain_id, const std::string &name, const std::string &ns, const NodeOptions &options)
-      : closed_(false),
-        factory_(nullptr),
-        participant_(nullptr),
-        callback_mutex_(std::make_shared<std::mutex>()),
-        clock_(std::make_unique<Clock>()),
-        name_(name),
-        namespace_(ns),
-        node_options_(options),
-        stop_flag_(false),
-        participant_owned_(true),
-        parameters_()
-  {
-    eprosima::fastdds::dds::Log::SetVerbosity(eprosima::fastdds::dds::Log::Warning);
-
-    factory_ = eprosima::fastdds::dds::DomainParticipantFactory::get_instance();
-
-    // Load profiles from the environment (FASTRTPS_DEFAULT_PROFILES_FILE) and
-    // from the installed or local fastdds.xml if present. The participant must then be created with
-    // the factory's default QoS: FastDDS substitutes XML-profile defaults only
-    // when the exact PARTICIPANT_QOS_DEFAULT object is passed (address
-    // comparison), so a copied default would silently drop the XML transport
-    // settings (SHM/UDP).
-    load_fastdds_profiles(factory_);
-    dds::DomainParticipantQos participant_qos = factory_->get_default_participant_qos();
-
-    participant_ = std::shared_ptr<eprosima::fastdds::dds::DomainParticipant>(
-        factory_->create_participant(domain_id, participant_qos), DomainParticipantDeleter());
-    if (!participant_)
-    {
-      throw std::runtime_error("Failed to create domain participant");
-      return;
-    }
-  }
+      : Node(domain_id, name, ns, NodeOptions()) {}
 
   Node::Node(const std::string &name)
-      : closed_(false),
-        factory_(nullptr),
-        participant_(nullptr),
-        callback_mutex_(std::make_shared<std::mutex>()),
-        clock_(std::make_unique<Clock>()),
-        name_(name),
-        namespace_(""),
-        node_options_(),
-        stop_flag_(false),
-        participant_owned_(true),
-        parameters_()
-  {
-    int domain_id = 0; // Default domain ID
-    eprosima::fastdds::dds::Log::SetVerbosity(eprosima::fastdds::dds::Log::Warning);
-
-    factory_ = eprosima::fastdds::dds::DomainParticipantFactory::get_instance();
-
-    // Load profiles from the environment (FASTRTPS_DEFAULT_PROFILES_FILE) and
-    // from the installed or local fastdds.xml if present. The participant must then be created with
-    // the factory's default QoS: FastDDS substitutes XML-profile defaults only
-    // when the exact PARTICIPANT_QOS_DEFAULT object is passed (address
-    // comparison), so a copied default would silently drop the XML transport
-    // settings (SHM/UDP).
-    load_fastdds_profiles(factory_);
-    dds::DomainParticipantQos participant_qos = factory_->get_default_participant_qos();
-
-    participant_ = std::shared_ptr<eprosima::fastdds::dds::DomainParticipant>(
-        factory_->create_participant(domain_id, participant_qos), DomainParticipantDeleter());
-    if (!participant_)
-    {
-      throw std::runtime_error("Failed to create domain participant");
-      return;
-    }
-  }
+      : Node(get_default_domain_id(), name, "", NodeOptions()) {}
 
   Node::Node(const std::string &name, const std::string &ns)
-      : closed_(false),
-        factory_(nullptr),
-        participant_(nullptr),
-        callback_mutex_(std::make_shared<std::mutex>()),
-        clock_(std::make_unique<Clock>()),
-        name_(name),
-        namespace_(ns),
-        node_options_(),
-        stop_flag_(false),
-        participant_owned_(true),
-        parameters_()
-  {
-    int domain_id = 0; // Default domain ID
-    eprosima::fastdds::dds::Log::SetVerbosity(eprosima::fastdds::dds::Log::Warning);
-
-    factory_ = eprosima::fastdds::dds::DomainParticipantFactory::get_instance();
-
-    // Load profiles from the environment (FASTRTPS_DEFAULT_PROFILES_FILE) and
-    // from the installed or local fastdds.xml if present. The participant must then be created with
-    // the factory's default QoS: FastDDS substitutes XML-profile defaults only
-    // when the exact PARTICIPANT_QOS_DEFAULT object is passed (address
-    // comparison), so a copied default would silently drop the XML transport
-    // settings (SHM/UDP).
-    load_fastdds_profiles(factory_);
-    dds::DomainParticipantQos participant_qos = factory_->get_default_participant_qos();
-
-    participant_ = std::shared_ptr<eprosima::fastdds::dds::DomainParticipant>(
-        factory_->create_participant(domain_id, participant_qos), DomainParticipantDeleter());
-    if (!participant_)
-    {
-      throw std::runtime_error("Failed to create domain participant");
-      return;
-    }
-  }
+      : Node(get_default_domain_id(), name, ns, NodeOptions()) {}
 
   Node::Node(const std::string &name, const std::string &ns, const NodeOptions &options)
-      : closed_(false),
-        factory_(nullptr),
-        participant_(nullptr),
-        callback_mutex_(std::make_shared<std::mutex>()),
-        clock_(std::make_unique<Clock>()),
-        name_(name),
-        namespace_(ns),
-        node_options_(options),
-        stop_flag_(false),
-        participant_owned_(true),
-        parameters_()
-  {
-    int domain_id = 0; // Default domain ID
-    eprosima::fastdds::dds::Log::SetVerbosity(eprosima::fastdds::dds::Log::Warning);
-
-    factory_ = eprosima::fastdds::dds::DomainParticipantFactory::get_instance();
-
-    // Load profiles from the environment (FASTRTPS_DEFAULT_PROFILES_FILE) and
-    // from the installed or local fastdds.xml if present. The participant must then be created with
-    // the factory's default QoS: FastDDS substitutes XML-profile defaults only
-    // when the exact PARTICIPANT_QOS_DEFAULT object is passed (address
-    // comparison), so a copied default would silently drop the XML transport
-    // settings (SHM/UDP).
-    load_fastdds_profiles(factory_);
-    dds::DomainParticipantQos participant_qos = factory_->get_default_participant_qos();
-
-    participant_ = std::shared_ptr<eprosima::fastdds::dds::DomainParticipant>(
-        factory_->create_participant(domain_id, participant_qos), DomainParticipantDeleter());
-    if (!participant_)
-    {
-      throw std::runtime_error("Failed to create domain participant");
-      return;
-    }
-  }
+      : Node(get_default_domain_id(), name, ns, options) {}
 
   Node::Node(std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant)
-      : closed_(false),
-        factory_(nullptr),
-        participant_(participant),
-        callback_mutex_(std::make_shared<std::mutex>()),
-        clock_(std::make_unique<Clock>()),
-        name_("lwrcl_default_node"),
-        namespace_(""),
-        node_options_(),
-        stop_flag_(false),
-        participant_owned_(false),
-        parameters_()
-  {
-    if (!participant_)
-    {
-      throw std::runtime_error("Failed to create domain participant");
-      return;
-    }
-  }
+      : Node(std::move(participant), "lwrcl_default_node", "") {}
+
+  Node::Node(std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant, const std::string &name)
+      : Node(std::move(participant), name, "") {}
 
   Node::Node(
-      std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant, const std::string &name)
-      : closed_(false),
-        factory_(nullptr),
-        participant_(participant),
-        callback_mutex_(std::make_shared<std::mutex>()),
-        clock_(std::make_unique<Clock>()),
-        name_(name),
-        namespace_(""),
-        node_options_(),
-        stop_flag_(false),
-        participant_owned_(false),
-        parameters_()
-  {
-    if (!participant_)
-    {
-      throw std::runtime_error("Failed to create domain participant");
-      return;
-    }
-  }
-
-  Node::Node(
-      std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant, 
+      std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant,
       const std::string &name, const std::string &ns)
       : closed_(false),
-        factory_(nullptr),
-        participant_(participant),
+        factory_(eprosima::fastdds::dds::DomainParticipantFactory::get_instance()),
+        participant_(std::move(participant)),
         callback_mutex_(std::make_shared<std::mutex>()),
-        clock_(std::make_unique<Clock>()),
+        clock_(std::make_shared<Clock>(Clock::ClockType::SYSTEM_TIME)),
         name_(name),
         namespace_(ns),
-        node_options_(),
-        stop_flag_(false),
-        participant_owned_(false),
-        parameters_()
+        node_options_()
   {
     if (!participant_)
     {
-      throw std::runtime_error("Failed to create domain participant");
-      return;
+      throw std::invalid_argument("DomainParticipant shared_ptr must not be null");
     }
+    register_active_node(this);
   }
 
-  Node::~Node() { shutdown(); }
+  Node::~Node()
+  {
+    unregister_active_node(this);
+    shutdown();
+  }
 
   std::shared_ptr<Node> Node::make_shared(int domain_id)
   {
-    auto node = std::shared_ptr<Node>(new Node(domain_id), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(domain_id);
   }
-
   std::shared_ptr<Node> Node::make_shared(int domain_id, const std::string &name)
   {
-    auto node = std::shared_ptr<Node>(new Node(domain_id, name), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(domain_id, name);
   }
-
   std::shared_ptr<Node> Node::make_shared(int domain_id, const std::string &name, const std::string &ns)
   {
-    auto node = std::shared_ptr<Node>(new Node(domain_id, name, ns), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(domain_id, name, ns);
   }
-
   std::shared_ptr<Node> Node::make_shared(int domain_id, const std::string &name, const std::string &ns, const NodeOptions &options)
   {
-    auto node = std::shared_ptr<Node>(new Node(domain_id, name, ns, options), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(domain_id, name, ns, options);
   }
-
   std::shared_ptr<Node> Node::make_shared(const std::string &name)
   {
-    auto node = std::shared_ptr<Node>(new Node(name), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(name);
   }
-
   std::shared_ptr<Node> Node::make_shared(const std::string &name, const std::string &ns)
   {
-    auto node = std::shared_ptr<Node>(new Node(name, ns), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(name, ns);
   }
-
   std::shared_ptr<Node> Node::make_shared(const std::string &name, const std::string &ns, const NodeOptions &options)
   {
-    auto node = std::shared_ptr<Node>(new Node(name, ns, options), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(name, ns, options);
   }
-
-  std::shared_ptr<Node> Node::make_shared(
-      std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant)
+  std::shared_ptr<Node> Node::make_shared(std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant)
   {
-    auto node = std::shared_ptr<Node>(new Node(participant), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(std::move(participant));
   }
-
   std::shared_ptr<Node> Node::make_shared(
       std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant, const std::string &name)
   {
-    auto node = std::shared_ptr<Node>(new Node(participant, name), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(std::move(participant), name);
   }
-
   std::shared_ptr<Node> Node::make_shared(
-      std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant, const std::string &name, const std::string &ns)
+      std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant,
+      const std::string &name, const std::string &ns)
   {
-    auto node = std::shared_ptr<Node>(new Node(participant, name, ns), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(std::move(participant), name, ns);
   }
 
   std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> Node::get_participant() const
   {
     return participant_;
   }
-
   const std::string &Node::get_name() const { return name_; }
-
   const std::string &Node::get_namespace() const { return namespace_; }
 
-  std::string Node::get_fully_qualified_name() const 
-  { 
+  std::string Node::get_fully_qualified_name() const
+  {
     if (namespace_.empty() || namespace_ == "/")
     {
       return "/" + name_;
     }
     std::string ns = namespace_;
-    if (ns.front() != '/')
-    {
-      ns = "/" + ns;
-    }
-    if (ns.back() == '/')
-    {
-      return ns + name_;
-    }
+    if (ns.front() != '/') ns = "/" + ns;
+    if (ns.back() == '/') return ns + name_;
     return ns + "/" + name_;
   }
 
   const Node::NodeOptions &Node::get_node_options() const { return node_options_; }
-
   Logger Node::get_logger() const { return Logger(name_); }
+  Clock::SharedPtr Node::get_clock() const { return clock_; }
+
+  void Node::notify_spin_wakeup()
+  {
+    std::lock_guard<std::mutex> lock(stop_guard_mutex_);
+    if (stop_guard_ != nullptr)
+    {
+      try { stop_guard_->set_trigger_value(true); }
+      catch (...) {}
+    }
+  }
 
   void Node::spin()
   {
-    stop_flag_ = false;
+    stop_flag_.store(false, std::memory_order_release);
 
-    std::vector<std::shared_ptr<ISubscription>> subs;
-    for (auto &sub : subscription_list_) subs.push_back(sub);
-
-    // Unified FastDDS WaitSet — one blocking point for all subscriptions.
     eprosima::fastdds::dds::WaitSet unified_ws;
-    eprosima::fastdds::dds::GuardCondition stop_cond;
-    unified_ws.attach_condition(stop_cond);
+    eprosima::fastdds::dds::GuardCondition wakeup_cond;
+    unified_ws.attach_condition(wakeup_cond);
     {
       std::lock_guard<std::mutex> lock(stop_guard_mutex_);
-      stop_guard_ = &stop_cond;
+      stop_guard_ = &wakeup_cond;
     }
-    std::shared_ptr<void> stop_guard_cleanup(nullptr, [this](void *) {
-      std::lock_guard<std::mutex> lock(stop_guard_mutex_);
-      stop_guard_ = nullptr;
-    });
-    (void)stop_guard_cleanup;
-    for (auto &sub : subs) sub->add_to_waitset(unified_ws);
-    const bool has_subs = !subs.empty();
 
-    while (!closed_.load() && !global_stop_flag.load() && !stop_flag_.load())
-    {
-      bool did_work = false;
-      std::vector<std::shared_ptr<ITimerBase>> timers;
+    std::unordered_set<ISubscription *> attached_set;
+    std::vector<std::shared_ptr<ISubscription>> attached_subs;
+
+    auto cleanup = [&]() {
       {
-        std::lock_guard<std::mutex> lock(timer_list_mutex_);
-        for (auto &timer : timer_list_) timers.push_back(timer);
+        std::lock_guard<std::mutex> lock(stop_guard_mutex_);
+        stop_guard_ = nullptr;
       }
-      if (has_subs)
+      for (auto &sub : attached_subs)
       {
+        sub->detach_from_waitset(unified_ws);
+      }
+      (void)unified_ws.detach_condition(wakeup_cond);
+    };
+
+    auto sync_subscriptions = [&]() {
+      std::lock_guard<std::mutex> lock(entity_list_mutex_);
+      for (auto &sub : subscription_list_)
+      {
+        if (sub && attached_set.insert(sub.get()).second)
+        {
+          sub->add_to_waitset(unified_ws);
+          attached_subs.push_back(sub);
+        }
+      }
+    };
+
+    try
+    {
+      std::vector<std::shared_ptr<ITimerBase>> timers;
+      eprosima::fastdds::dds::ConditionSeq active;
+      while (!closed_.load(std::memory_order_acquire) &&
+             !global_stop_flag.load(std::memory_order_acquire) &&
+             !stop_flag_.load(std::memory_order_acquire))
+      {
+        sync_subscriptions();
+        wakeup_cond.set_trigger_value(false);
+
+        timers.clear();
+        {
+          std::lock_guard<std::mutex> lock(timer_list_mutex_);
+          for (auto &timer : timer_list_) timers.push_back(timer);
+        }
+
         try
         {
-          eprosima::fastdds::dds::ConditionSeq active;
-          eprosima::fastrtps::Duration_t timeout = to_fastdds_duration(timer_wait_timeout(timers));
-          ReturnCode_t ret = unified_ws.wait(active, timeout);
-          if (global_stop_flag.load() || stop_flag_.load()) break;
-          if (ret == ReturnCode_t::RETCODE_OK)
+          active.clear();
+          dds::Duration_t timeout = to_fastdds_duration(timer_wait_timeout(timers));
+          dds::ReturnCode_t ret = unified_ws.wait(active, timeout);
+          if (closed_.load(std::memory_order_acquire) ||
+              global_stop_flag.load(std::memory_order_acquire) ||
+              stop_flag_.load(std::memory_order_acquire))
           {
-            for (auto &sub : subs)
+            break;
+          }
+          if (ret == dds::RETCODE_OK)
+          {
+            for (auto &sub : attached_subs)
             {
-              if (sub->invoke_if_data()) did_work = true;
+              (void)sub->invoke_if_data();
             }
           }
         }
@@ -1331,48 +664,55 @@ namespace lwrcl
         {
           std::cerr << "Unknown exception in Node::spin." << std::endl;
         }
-      }
-      for (auto &timer : timers)
-      {
-        try
+
+        for (auto &timer : timers)
         {
-          if (timer->execute_if_ready()) did_work = true;
+          try
+          {
+            (void)timer->execute_if_ready();
+          }
+          catch (const std::exception &e)
+          {
+            std::cerr << "Exception in timer execution: " << e.what() << std::endl;
+          }
+          catch (...)
+          {
+            std::cerr << "Unknown exception in timer execution." << std::endl;
+          }
         }
-        catch (const std::exception &e)
-        {
-          std::cerr << "Exception in timer execution: " << e.what() << std::endl;
-        }
-        catch (...)
-        {
-          std::cerr << "Unknown exception in timer execution." << std::endl;
-        }
-      }
-      if (!has_subs && !did_work)
-      {
-        std::this_thread::sleep_for(timer_wait_timeout(timers));
       }
     }
+    catch (...)
+    {
+      cleanup();
+      throw;
+    }
 
-    stop_cond.set_trigger_value(true);
-    if (global_stop_flag.load()) shutdown();
+    cleanup();
+    if (global_stop_flag.load(std::memory_order_acquire))
+    {
+      shutdown();
+    }
   }
 
   void Node::stop_spin()
   {
-    stop_flag_ = true;
-    // Trigger GuardCondition to break WaitSet::wait() immediately.
-    std::lock_guard<std::mutex> lock(stop_guard_mutex_);
-    if (stop_guard_)
-    {
-      try { stop_guard_->set_trigger_value(true); }
-      catch (...) {}
-    }
+    stop_flag_.store(true, std::memory_order_release);
+    notify_spin_wakeup();
   }
 
   bool Node::try_spin_some()
   {
     bool did_work = false;
-    for (auto &sub : subscription_list_)
+    std::vector<std::shared_ptr<ISubscription>> subs_snapshot;
+    {
+      std::lock_guard<std::mutex> lock(entity_list_mutex_);
+      for (auto &sub : subscription_list_)
+      {
+        if (sub) subs_snapshot.push_back(sub);
+      }
+    }
+    for (auto &sub : subs_snapshot)
     {
       if (sub->invoke_if_data())
       {
@@ -1382,7 +722,10 @@ namespace lwrcl
     std::vector<std::shared_ptr<ITimerBase>> timers;
     {
       std::lock_guard<std::mutex> lock(timer_list_mutex_);
-      for (auto &timer : timer_list_) timers.push_back(timer);
+      for (auto &timer : timer_list_)
+      {
+        if (timer) timers.push_back(timer);
+      }
     }
     for (auto &timer : timers)
     {
@@ -1401,44 +744,72 @@ namespace lwrcl
 
   void Node::shutdown()
   {
-    if (closed_.exchange(true)) return;
+    if (closed_.exchange(true, std::memory_order_acq_rel)) return;
     stop_spin();
-    publisher_list_.clear();
-    for (auto &subscriber : subscription_list_)
+
+    std::forward_list<std::shared_ptr<IPublisher>> pubs;
+    std::forward_list<std::shared_ptr<ISubscription>> subs;
+    std::forward_list<std::shared_ptr<IService>> srvs;
+    std::forward_list<std::shared_ptr<IClient>> clis;
     {
-      subscriber->stop();
+      std::lock_guard<std::mutex> lock(entity_list_mutex_);
+      pubs.swap(publisher_list_);
+      subs.swap(subscription_list_);
+      srvs.swap(service_list_);
+      clis.swap(client_list_);
     }
-    subscription_list_.clear();
+
+    for (auto &s : srvs) { if (s) s->stop(); }
+    for (auto &c : clis) { if (c) c->stop(); }
+    for (auto &sub : subs) { if (sub) sub->stop(); }
+    srvs.clear();
+    clis.clear();
+    subs.clear();
+    pubs.clear();
+
     {
       std::lock_guard<std::mutex> lock(timer_list_mutex_);
       for (auto &timer : timer_list_)
       {
-        std::static_pointer_cast<TimerBase>(timer)->stop();
+        if (timer) timer->stop();
       }
       timer_list_.clear();
     }
-
-    for (auto &service : service_list_)
-    {
-      service->stop();
-    }
-    service_list_.clear();
-    for (auto &client : client_list_)
-    {
-      client->stop();
-    }
-    client_list_.clear();
   }
 
-  Clock::SharedPtr Node::get_clock() { return clock_; }
+  // -------------------------------------------------------------------------
+  // Parameter methods
+  // -------------------------------------------------------------------------
+  Parameter Node::declare_parameter_impl(const std::string &name, const Parameter &default_param)
+  {
+    const std::string fq_name = get_fully_qualified_name();
+    const std::string node_name = get_name();
+
+    std::lock_guard<std::mutex> global_lock(node_parameters_mutex);
+    std::lock_guard<std::mutex> local_lock(parameters_mutex_);
+
+    auto lookup_override = [&](const std::string &key) -> const Parameter * {
+      auto node_it = node_parameters.find(key);
+      if (node_it == node_parameters.end()) return nullptr;
+      auto param_it = node_it->second.find(name);
+      if (param_it == node_it->second.end()) return nullptr;
+      return &param_it->second;
+    };
+
+    const Parameter *override_param = lookup_override(fq_name);
+    if (!override_param) override_param = lookup_override(node_name);
+    if (!override_param) override_param = lookup_override("/**");
+
+    Parameter chosen = override_param ? *override_param : default_param;
+    parameters_[name] = chosen;
+    return chosen;
+  }
 
   void Node::set_parameters(const std::vector<std::shared_ptr<ParameterBase>> &parameters)
   {
+    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
     for (const auto &param : parameters)
     {
-      std::string node_name = this->get_name();
-      std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-      std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
       if (!param)
       {
         throw std::runtime_error("Parameter pointer is null");
@@ -1448,516 +819,265 @@ namespace lwrcl
       {
         throw std::runtime_error("Parameter type is invalid");
       }
-      std::string param_name = parameter->get_name();
-
-      // Check if the node exists in node_parameters
-      auto node_it = node_parameters.find(node_name);
-      if (node_it != node_parameters.end())
+      const std::string &param_name = parameter->get_name();
+      if (!node_options_.allow_undeclared_parameters() &&
+          parameters_.find(param_name) == parameters_.end())
       {
-        Parameters &params = node_it->second;
-
-        // Check if the parameter exists in the node_parameters for this node
-        if (params.find(param_name) != params.end())
-        {
-          // Update the existing parameter
-          params[param_name] = *parameter;
-          parameters_[param_name] = *parameter;
-
-          std::cout << "Parameter updated: " << param_name << std::endl;
-        }
-        else
-        {
-          throw std::runtime_error("Parameter not found");
-        }
+        throw std::runtime_error("Parameter not found: " + param_name);
       }
-      else
-      {
-        throw std::runtime_error("Node not found");
-      }
+      parameters_[param_name] = *parameter;
     }
   }
 
   void Node::set_parameters(const std::vector<Parameter> &parameters)
   {
-    std::vector<std::shared_ptr<ParameterBase>> base_params;
+    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
     for (const auto &param : parameters)
     {
-      base_params.push_back(std::make_shared<Parameter>(param));
+      const std::string &param_name = param.get_name();
+      if (!node_options_.allow_undeclared_parameters() &&
+          parameters_.find(param_name) == parameters_.end())
+      {
+        throw std::runtime_error("Parameter not found: " + param_name);
+      }
+      parameters_[param_name] = param;
     }
-    set_parameters(base_params);
   }
 
-  void Node::declare_parameter(const std::string &name, const bool &default_value)
+  bool Node::declare_parameter(const std::string &name, const bool &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(name, Parameter(name, default_value)).as_bool();
   }
 
-  void Node::declare_parameter(const std::string &name, const int &default_value)
+  int Node::declare_parameter(const std::string &name, const int &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return static_cast<int>(declare_parameter_impl(name, Parameter(name, default_value)).as_int());
   }
 
-  void Node::declare_parameter(const std::string &name, const double &default_value)
+  int64_t Node::declare_parameter(const std::string &name, const int64_t &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(name, Parameter(name, default_value)).as_int();
   }
 
-  void Node::declare_parameter(const std::string &name, const std::string &default_value)
+  double Node::declare_parameter(const std::string &name, const double &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(name, Parameter(name, default_value)).as_double();
   }
 
-  void Node::declare_parameter(const std::string &name, const char *default_value)
+  std::string Node::declare_parameter(const std::string &name, const std::string &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(name, Parameter(name, default_value)).as_string();
   }
 
-  void Node::declare_parameter(const std::string &name, const std::vector<bool> default_value)
+  std::string Node::declare_parameter(const std::string &name, const char *default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(name, Parameter(name, default_value)).as_string();
   }
 
-  void Node::declare_parameter(const std::string &name, const std::vector<int> default_value)
+  std::vector<bool> Node::declare_parameter(const std::string &name, const std::vector<bool> &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(name, Parameter(name, default_value)).as_bool_array();
   }
 
-  void Node::declare_parameter(const std::string &name, const std::vector<double> default_value)
+  std::vector<int> Node::declare_parameter(const std::string &name, const std::vector<int> &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(name, Parameter(name, default_value)).as_integer_array();
   }
 
-  void Node::declare_parameter(const std::string &name, const std::vector<std::string> default_value)
+  std::vector<int64_t> Node::declare_parameter(const std::string &name, const std::vector<int64_t> &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(name, Parameter(name, default_value)).as_int64_array();
   }
 
-  void Node::declare_parameter(const std::string &name, const std::vector<uint8_t> default_value)
+  std::vector<double> Node::declare_parameter(const std::string &name, const std::vector<double> &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
+    return declare_parameter_impl(name, Parameter(name, default_value)).as_double_array();
+  }
 
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
+  std::vector<std::string> Node::declare_parameter(const std::string &name, const std::vector<std::string> &default_value)
+  {
+    return declare_parameter_impl(name, Parameter(name, default_value)).as_string_array();
+  }
 
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+  std::vector<uint8_t> Node::declare_parameter(const std::string &name, const std::vector<uint8_t> &default_value)
+  {
+    return declare_parameter_impl(name, Parameter(name, default_value)).as_byte_array();
   }
 
   Parameter Node::get_parameter(const std::string &name) const
   {
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
+    std::lock_guard<std::mutex> lock(parameters_mutex_);
     auto it = parameters_.find(name);
-    if (it != parameters_.end())
-    {
-      return it->second;
-    }
-    else
-    {
-      throw std::runtime_error("Parameter not found");
-      return Parameter();
-    }
+    if (it != parameters_.end()) return it->second;
+    throw std::runtime_error("Parameter not found: " + name);
   }
 
-  void Node::get_parameter(const std::string &name, bool &bool_data) const
+  bool Node::get_parameter(const std::string &name, bool &bool_data) const
   {
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
+    std::lock_guard<std::mutex> lock(parameters_mutex_);
     auto it = parameters_.find(name);
-    if (it != parameters_.end())
-    {
-      Parameter param = it->second;
-      bool_data = param.as_bool();
-    }
-    else
-    {
-      throw std::runtime_error("Parameter not found");
-    }
+    if (it == parameters_.end()) return false;
+    bool_data = it->second.as_bool();
+    return true;
   }
 
-  void Node::get_parameter(const std::string &name, int &int_data) const
+  bool Node::get_parameter(const std::string &name, int &int_data) const
   {
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
+    std::lock_guard<std::mutex> lock(parameters_mutex_);
     auto it = parameters_.find(name);
-    if (it != parameters_.end())
-    {
-      Parameter param = it->second;
-      int_data = param.as_int();
-    }
-    else
-    {
-      throw std::runtime_error("Parameter not found");
-    }
+    if (it == parameters_.end()) return false;
+    int_data = static_cast<int>(it->second.as_int());
+    return true;
   }
 
-  void Node::get_parameter(const std::string &name, double &double_data) const
+  bool Node::get_parameter(const std::string &name, int64_t &int_data) const
   {
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
+    std::lock_guard<std::mutex> lock(parameters_mutex_);
     auto it = parameters_.find(name);
-    if (it != parameters_.end())
-    {
-      Parameter param = it->second;
-      double_data = param.as_double();
-    }
-    else
-    {
-      throw std::runtime_error("Parameter not found");
-    }
+    if (it == parameters_.end()) return false;
+    int_data = it->second.as_int();
+    return true;
   }
 
-  void Node::get_parameter(const std::string &name, std::string &string_data) const
+  bool Node::get_parameter(const std::string &name, double &double_data) const
   {
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
+    std::lock_guard<std::mutex> lock(parameters_mutex_);
     auto it = parameters_.find(name);
-    if (it != parameters_.end())
-    {
-      Parameter param = it->second;
-      string_data = param.as_string();
-    }
-    else
-    {
-      throw std::runtime_error("Parameter not found");
-    }
+    if (it == parameters_.end()) return false;
+    double_data = it->second.as_double();
+    return true;
   }
 
+  bool Node::get_parameter(const std::string &name, std::string &string_data) const
+  {
+    std::lock_guard<std::mutex> lock(parameters_mutex_);
+    auto it = parameters_.find(name);
+    if (it == parameters_.end()) return false;
+    string_data = it->second.as_string();
+    return true;
+  }
+
+  bool Node::get_parameter(const std::string &name, std::vector<bool> &out) const
+  {
+    std::lock_guard<std::mutex> lock(parameters_mutex_);
+    auto it = parameters_.find(name);
+    if (it == parameters_.end()) return false;
+    out = it->second.as_bool_array();
+    return true;
+  }
+
+  bool Node::get_parameter(const std::string &name, std::vector<int> &out) const
+  {
+    std::lock_guard<std::mutex> lock(parameters_mutex_);
+    auto it = parameters_.find(name);
+    if (it == parameters_.end()) return false;
+    out = it->second.as_integer_array();
+    return true;
+  }
+
+  bool Node::get_parameter(const std::string &name, std::vector<int64_t> &out) const
+  {
+    std::lock_guard<std::mutex> lock(parameters_mutex_);
+    auto it = parameters_.find(name);
+    if (it == parameters_.end()) return false;
+    out = it->second.as_int64_array();
+    return true;
+  }
+
+  bool Node::get_parameter(const std::string &name, std::vector<double> &out) const
+  {
+    std::lock_guard<std::mutex> lock(parameters_mutex_);
+    auto it = parameters_.find(name);
+    if (it == parameters_.end()) return false;
+    out = it->second.as_double_array();
+    return true;
+  }
+
+  bool Node::get_parameter(const std::string &name, std::vector<std::string> &out) const
+  {
+    std::lock_guard<std::mutex> lock(parameters_mutex_);
+    auto it = parameters_.find(name);
+    if (it == parameters_.end()) return false;
+    out = it->second.as_string_array();
+    return true;
+  }
+
+  bool Node::get_parameter(const std::string &name, std::vector<uint8_t> &out) const
+  {
+    std::lock_guard<std::mutex> lock(parameters_mutex_);
+    auto it = parameters_.find(name);
+    if (it == parameters_.end()) return false;
+    out = it->second.as_byte_array();
+    return true;
+  }
+
+  // -------------------------------------------------------------------------
+  // Global runtime API
+  // -------------------------------------------------------------------------
   void init(int argc, char *argv[])
   {
-    global_stop_flag.store(false);
+    global_stop_flag.store(false, std::memory_order_release);
 
-    if (std::signal(SIGINT, lwrcl_signal_handler) == SIG_ERR)
+    struct sigaction sa{};
+    sa.sa_handler = lwrcl_signal_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    if (::sigaction(SIGINT, &sa, nullptr) != 0 || ::sigaction(SIGTERM, &sa, nullptr) != 0)
     {
       throw std::runtime_error("Failed to set signal handler.");
-      return;
-    }
-    if (std::signal(SIGTERM, lwrcl_signal_handler) == SIG_ERR)
-    {
-      throw std::runtime_error("Failed to set signal handler.");
-      return;
     }
 
-    try
+    std::string params_file_path = get_params_file_path(argc, argv);
+    if (!params_file_path.empty())
     {
-      std::string params_file_path = get_params_file_path(argc, argv);
-
-      if (!params_file_path.empty())
-      {
-        std::cout << "Loading parameters from file: " << params_file_path << std::endl;
-        load_parameters(params_file_path);
-      }
-    }
-    catch (const YAML::Exception &e)
-    {
-      throw std::runtime_error("Error parsing YAML file");
-      return;
-    }
-    catch (const std::exception &e)
-    {
-      throw std::runtime_error(e.what());
-      return;
+      std::cout << "Loading parameters from file: " << params_file_path << std::endl;
+      load_parameters(params_file_path);
     }
   }
 
-  bool ok() { return !global_stop_flag.load(); }
+  bool ok() { return !global_stop_flag.load(std::memory_order_acquire); }
 
   void spin(std::shared_ptr<Node> node)
   {
-    if (node != nullptr)
-    {
-      if (!node->closed_.load())
-      {
-        node->spin();
-      }
-    }
-    else
+    if (node == nullptr)
     {
       throw std::runtime_error("Node pointer is invalid!");
     }
+    if (!node->closed_.load(std::memory_order_acquire))
+    {
+      node->spin();
+    }
   }
 
-  void stop_spin() { global_stop_flag.store(true); }
+  void stop_spin()
+  {
+    global_stop_flag.store(true, std::memory_order_release);
+    wake_all_active_nodes();
+  }
 
   void spin_some(std::shared_ptr<Node> node)
   {
-    if (node != nullptr)
-    {
-      if (!node->closed_.load())
-      {
-        node->spin_some();
-      }
-    }
-    else
+    if (node == nullptr)
     {
       throw std::runtime_error("Node pointer is invalid!");
     }
+    if (!node->closed_.load(std::memory_order_acquire))
+    {
+      node->spin_some();
+    }
   }
 
-  void shutdown() { global_stop_flag.store(true); }
-
-  std::string get_params_file_path(int argc, char *argv[])
+  void shutdown()
   {
-    if (argc < 2)
-    {
-      return "";
-    }
-
-    bool found_ros_args = false;
-
-    for (int i = 1; i < argc; ++i)
-    {
-      if (std::string(argv[i]) == "--ros-args")
-      {
-        found_ros_args = true;
-      }
-      else if (
-          found_ros_args &&
-          (std::string(argv[i]) == "--params-file" || std::string(argv[i]) == "--param-file"))
-      {
-        if (i + 1 < argc)
-        {
-          return std::string(argv[i + 1]);
-        }
-        else
-        {
-          return "";
-        }
-      }
-    }
-
-    return "";
-  }
-
-  void load_parameters(const std::string &file_path)
-  {
-    YAML::Node config = YAML::LoadFile(file_path);
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-
-    for (YAML::const_iterator it = config.begin(); it != config.end(); ++it)
-    {
-      std::string node_name = it->first.as<std::string>();
-      YAML::Node parameters = it->second["ros__parameters"];
-
-      Parameters params;
-      for (YAML::const_iterator param_it = parameters.begin(); param_it != parameters.end();
-           ++param_it)
-      {
-        std::string param_name = param_it->first.as<std::string>();
-        params[param_name] = make_parameter_from_yaml_scalar(param_name, param_it->second);
-      }
-      node_parameters[node_name] = params;
-    }
+    global_stop_flag.store(true, std::memory_order_release);
+    wake_all_active_nodes();
   }
 
   void sleep_for(const lwrcl::Duration &duration)
   {
-    std::this_thread::sleep_for(std::chrono::nanoseconds(duration.nanoseconds()));
+    if (duration.nanoseconds() > 0)
+    {
+      std::this_thread::sleep_for(std::chrono::nanoseconds(duration.nanoseconds()));
+    }
   }
-
-  // Default QoS profile
-  const RMWQoSProfile rmw_qos_profile_default = {
-      10, // depth
-      RMWQoSHistoryPolicy::KEEP_LAST, RMWQoSReliabilityPolicy::RELIABLE,
-      RMWQoSDurabilityPolicy::VOLATILE};
-
-  const RMWQoSProfile rmw_qos_profile_sensor_data = {
-      5, // depth
-      RMWQoSHistoryPolicy::KEEP_LAST, RMWQoSReliabilityPolicy::BEST_EFFORT,
-      RMWQoSDurabilityPolicy::VOLATILE};
-
-  const RMWQoSProfile rmw_qos_profile_parameters = {
-      1000, // depth
-      RMWQoSHistoryPolicy::KEEP_LAST, RMWQoSReliabilityPolicy::RELIABLE,
-      RMWQoSDurabilityPolicy::VOLATILE};
-
-  const RMWQoSProfile rmw_qos_profile_services_default = {
-      10, // depth
-      RMWQoSHistoryPolicy::KEEP_LAST, RMWQoSReliabilityPolicy::RELIABLE,
-      RMWQoSDurabilityPolicy::VOLATILE};
-
-  const RMWQoSProfile rmw_qos_profile_parameter_events = {
-      1000, // depth
-      RMWQoSHistoryPolicy::KEEP_LAST, RMWQoSReliabilityPolicy::RELIABLE,
-      RMWQoSDurabilityPolicy::VOLATILE};
-
 } // namespace lwrcl

@@ -35,10 +35,27 @@ g++ -O2 -std=c++17 \
   -I/opt/fast-dds/include \
   "${SRC}" \
   -L/opt/fast-dds-libs/lib -L/opt/fast-dds/lib \
-  -llwrcl -lstd_msgs -lfastrtps -lfastcdr \
+  -llwrcl -lstd_msgs -lfastdds -lfastcdr \
   -Wl,-rpath,/opt/fast-dds-libs/lib:/opt/fast-dds/lib \
   -o "${OUT_DIR}/lat_lwrcl_fastdds"
 echo "  -> ${OUT_DIR}/lat_lwrcl_fastdds"
+
+# ── Zenoh ────────────────────────────────────────────────────────────────────
+ZENOH_PREFIX="${ZENOH_PREFIX:-/opt/zenoh}"
+ZENOH_LIBS_PREFIX="${ZENOH_LIBS_PREFIX:-/opt/zenoh-libs}"
+if [ -d "${ZENOH_PREFIX}" ] && [ -d "${ZENOH_LIBS_PREFIX}" ]; then
+    echo "=== Building lwrcl + Zenoh ==="
+    g++ -O3 -std=c++17 \
+      -DZENOHCXX_ZENOHC \
+      -I${ZENOH_LIBS_PREFIX}/include \
+      -I${ZENOH_PREFIX}/include \
+      "${SRC}" \
+      -L${ZENOH_LIBS_PREFIX}/lib -L${ZENOH_PREFIX}/lib \
+      -llwrcl -lstd_msgs -lzenohc -llwrcl_cdr -lpthread \
+      -Wl,-rpath,${ZENOH_LIBS_PREFIX}/lib:${ZENOH_PREFIX}/lib \
+      -o "${OUT_DIR}/lat_lwrcl_zenoh"
+    echo "  -> ${OUT_DIR}/lat_lwrcl_zenoh"
+fi
 
 # ── Adaptive AUTOSAR ─────────────────────────────────────────────────────────
 if [ -d "${AUTOSAR_AP_PREFIX}" ] && [ -d "${AUTOSAR_AP_LIBS_PREFIX}" ]; then

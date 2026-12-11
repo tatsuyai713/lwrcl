@@ -1,123 +1,122 @@
-#!/bin/bash
-CURRENT=`pwd`
+#!/usr/bin/env bash
+set -euo pipefail
 
-BINARY_PATH=$1
-if [[ ! -f "$BINARY_PATH" ]]; then
-    echo "Please provide a valid binary path."
+CURRENT="$(pwd)"
+BINARY_PATH="${1:-}"
+
+if [[ -z "$BINARY_PATH" || ! -f "$BINARY_PATH" ]]; then
+    echo "Usage: $0 <binary_path>" >&2
     exit 1
 fi
 
-FILE_NAME=$(basename "$BINARY_PATH")
+FILE_NAME="$(basename "$BINARY_PATH")"
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "${WORK_DIR}"' EXIT
 
-DEP_DIR=$(mktemp -d)
-mkdir -p "$DEP_DIR/bin"
-mkdir -p "$DEP_DIR/lib"
-mkdir -p "$DEP_DIR/etc"
+DEP_DIR="${WORK_DIR}/payload"
+mkdir -p "${DEP_DIR}/bin" "${DEP_DIR}/lib" "${DEP_DIR}/etc"
 
-cp "$BINARY_PATH" "$DEP_DIR/bin/"
-DIR_PATH=$(dirname "$BINARY_PATH")
-cp -rf "$DIR_PATH/config" "$DEP_DIR/bin/"
+cp "$BINARY_PATH" "${DEP_DIR}/bin/"
+DIR_PATH="$(dirname "$BINARY_PATH")"
+if [[ -d "${DIR_PATH}/config" ]]; then
+    cp -rf "${DIR_PATH}/config" "${DEP_DIR}/bin/"
+fi
 
-ldd "$BINARY_PATH" | awk '/=>/ {print $3}' | grep -v '\\(' | while read lib; do
-    cp "$lib" "$DEP_DIR/lib/"
+# Bundle non-system shared libraries only; never overwrite core system libc/loader libs
+ldd "$BINARY_PATH" | awk '/=>/ {print $3}' | grep -v '^(' | while IFS= read -r lib; do
+    [[ -n "$lib" && -f "$lib" ]] || continue
+    base_lib="$(basename "$lib")"
+    case "$base_lib" in
+        libc.so*|libm.so*|libdl.so*|librt.so*|libpthread.so*|libresolv.so*|ld-linux*.so*|linux-vdso*.so*)
+            continue
+            ;;
+    esac
+    cp -L "$lib" "${DEP_DIR}/lib/"
 done
 
-cd "$DEP_DIR"
-tar czf ../package.tar.gz .
-cd ..
+tar czf "${WORK_DIR}/package.tar.gz" -C "${DEP_DIR}" .
 
 INSTALL_FILES=()
-while IFS= read -r -d $'\0' file; do
-    base_name=$(basename "$file")
-    if [[ "$base_name" != "." && "$base_name" != ".." ]]; then
-        INSTALL_FILES+=("$base_name")
-    fi
-done < <(find "$DEP_DIR/bin" -mindepth 1 -maxdepth 1 -print0)
+while IFS= read -r -d '' file; do
+    INSTALL_FILES+=("$(basename "$file")")
+done < <(find "${DEP_DIR}/bin" -mindepth 1 -maxdepth 1 -print0)
 
 LIB_FILES=()
-while IFS= read -r -d $'\0' file; do
-    base_name=$(basename "$file")
-    if [[ "$base_name" != "." && "$base_name" != ".." ]]; then
-        LIB_FILES+=("$base_name")
-    fi
-done < <(find "$DEP_DIR/lib" -mindepth 1 -maxdepth 1 -print0)
+while IFS= read -r -d '' file; do
+    LIB_FILES+=("$(basename "$file")")
+done < <(find "${DEP_DIR}/lib" -mindepth 1 -maxdepth 1 -print0)
 
-cat > installer_script.sh << 'EOF'
-#!/bin/bash
+INSTALLER_SCRIPT="${WORK_DIR}/installer_script.sh"
+cat > "${INSTALLER_SCRIPT}" << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
 declare -a BIN_FILES=()
 declare -a LIB_FILES=()
-
 EOF
 
-echo 'BIN_FILES=(' >> installer_script.sh
-for file in "${INSTALL_FILES[@]}"; do
-    echo "    \"$file\"" >> installer_script.sh
-done
-echo ')' >> installer_script.sh
+{
+    echo 'BIN_FILES=('
+    for file in "${INSTALL_FILES[@]}"; do
+        printf '    %q\n' "$file"
+    done
+    echo ')'
+    echo 'LIB_FILES=('
+    for file in "${LIB_FILES[@]}"; do
+        printf '    %q\n' "$file"
+    done
+    echo ')'
+} >> "${INSTALLER_SCRIPT}"
 
-echo 'LIB_FILES=(' >> installer_script.sh
-for file in "${LIB_FILES[@]}"; do
-    echo "    \"$file\"" >> installer_script.sh
-done
-echo ')' >> installer_script.sh
-
-
-cat >> installer_script.sh << 'EOF'
-function install() {
-    mkdir -p /opt/lwrcl/bin
-    mkdir -p /opt/lwrcl/lib
-    TMP_DIR=$(mktemp -d)
-    ARCHIVE_OFFSET=$(awk '/^__ARCHIVE_BELOW__/ {print NR + 1; exit 0; }' "$0")
-    cp $0 $TMP_DIR
-    cd $TMP_DIR
-    tail -n +$ARCHIVE_OFFSET $0 | tar xzf -
+cat >> "${INSTALLER_SCRIPT}" << 'EOF'
+install_pkg() {
+    sudo mkdir -p /opt/lwrcl/bin /opt/lwrcl/lib
+    local tmp_dir
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "${tmp_dir}"' RETURN
+    local archive_offset
+    archive_offset="$(awk '/^__ARCHIVE_BELOW__/ {print NR + 1; exit 0;}' "$0")"
+    tail -n +"${archive_offset}" "$0" | tar xzf - -C "${tmp_dir}"
     for file in "${BIN_FILES[@]}"; do
-        sudo cp -r "$TMP_DIR/bin/$file" /opt/lwrcl/bin/
+        sudo cp -r "${tmp_dir}/bin/${file}" /opt/lwrcl/bin/
     done
     for file in "${LIB_FILES[@]}"; do
-        sudo cp -r "$TMP_DIR/lib/$file" /opt/lwrcl/lib/
+        sudo cp -r "${tmp_dir}/lib/${file}" /opt/lwrcl/lib/
     done
     sudo ldconfig
-    rm -rf "$TMP_DIR"
     echo "Installation completed."
 }
 
-function uninstall() {
+uninstall_pkg() {
     for file in "${BIN_FILES[@]}"; do
-        sudo rm -rf "/opt/lwrcl/bin/$file"
+        sudo rm -rf "/opt/lwrcl/bin/${file}"
     done
     for file in "${LIB_FILES[@]}"; do
-        sudo rm -rf "/opt/lwrcl/lib/$file"
+        sudo rm -rf "/opt/lwrcl/lib/${file}"
     done
     sudo ldconfig
     echo "Uninstallation completed."
 }
 
-case "$1" in
+case "${1:-}" in
     install)
-        install
+        install_pkg
         ;;
     uninstall)
-        uninstall
+        uninstall_pkg
         ;;
     *)
-        echo "Usage: $0 {install|uninstall}"
+        echo "Usage: $0 {install|uninstall}" >&2
         exit 1
         ;;
 esac
 
 exit 0
+__ARCHIVE_BELOW__
 EOF
 
-echo '__ARCHIVE_BELOW__' >> installer_script.sh
-cat package.tar.gz >> installer_script.sh
-chmod +x installer_script.sh
-mv /tmp/installer_script.sh ${CURRENT}/${FILE_NAME}_installer
+cat "${WORK_DIR}/package.tar.gz" >> "${INSTALLER_SCRIPT}"
+chmod +x "${INSTALLER_SCRIPT}"
+mv "${INSTALLER_SCRIPT}" "${CURRENT}/${FILE_NAME}_installer"
 
-echo "Self-extracting installer has been created."
-echo "Transfer this installer to the target machine and execute it to install the binary."
+echo "Self-extracting installer created: ${CURRENT}/${FILE_NAME}_installer"
 echo "Run ./${FILE_NAME}_installer install to install the binary."
-
-# Cleanup
-rm -rf "$DEP_DIR" package.tar.gz
-

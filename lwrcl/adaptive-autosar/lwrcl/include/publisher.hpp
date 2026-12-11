@@ -3,10 +3,12 @@
 
 #include <atomic>
 #include <cstdint>
+#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 #include "adaptive_autosar_header.hpp"
 #include <lwrcl_autosar_proxy_skeleton.hpp>
@@ -26,7 +28,7 @@ namespace lwrcl
     IPublisher &operator=(const IPublisher &) = delete;
     IPublisher(IPublisher &&) = default;
     IPublisher &operator=(IPublisher &&) = default;
-    virtual int32_t get_subscriber_count() = 0;
+    virtual int32_t get_subscriber_count() const = 0;
 
   protected:
     IPublisher() = default;
@@ -43,7 +45,7 @@ namespace lwrcl
           subscriber_count_(0)
     {
       (void)participant;
-      (void)qos; // QoS is fixed in Adaptive AUTOSAR DDS layer
+      (void)qos; // QoS is configured by Adaptive AUTOSAR deployment manifest
 
       try
       {
@@ -52,17 +54,32 @@ namespace lwrcl
         auto offer_service_result = skeleton_->OfferService();
         if (!offer_service_result.HasValue())
         {
+          skeleton_.reset();
           throw std::runtime_error("Failed to offer AUTOSAR event service.");
         }
         auto offer_event_result = skeleton_->Event.Offer();
-      if (!offer_event_result.HasValue())
-      {
-        throw std::runtime_error("Failed to offer AUTOSAR event.");
+        if (!offer_event_result.HasValue())
+        {
+          skeleton_->StopOfferService();
+          skeleton_.reset();
+          throw std::runtime_error("Failed to offer AUTOSAR event.");
+        }
+        subscriber_count_.store(1);
       }
-      subscriber_count_.store(1);
-    }
       catch (const std::exception &e)
       {
+        if (skeleton_)
+        {
+          try
+          {
+            skeleton_->Event.StopOffer();
+            skeleton_->StopOfferService();
+          }
+          catch (...)
+          {
+          }
+          skeleton_.reset();
+        }
         throw std::runtime_error("Failed to create publisher: " + std::string(e.what()));
       }
     }
@@ -71,8 +88,14 @@ namespace lwrcl
     {
       if (skeleton_)
       {
-        skeleton_->Event.StopOffer();
-        skeleton_->StopOfferService();
+        try
+        {
+          skeleton_->Event.StopOffer();
+          skeleton_->StopOfferService();
+        }
+        catch (...)
+        {
+        }
       }
     }
 
@@ -82,6 +105,14 @@ namespace lwrcl
     Publisher &operator=(Publisher &&) = delete;
 
     void publish(const std::shared_ptr<T> &message) const
+    {
+      if (message)
+      {
+        publish_impl(*message);
+      }
+    }
+
+    void publish(std::unique_ptr<T> message) const
     {
       if (message)
       {
@@ -102,13 +133,13 @@ namespace lwrcl
     // Publish a loaned message (zero-copy when supported by runtime binding)
     void publish(LoanedMessage<T> &&loaned_message);
 
-    int32_t get_subscriber_count() override
+    int32_t get_subscriber_count() const override
     {
       return subscriber_count_.load();
     }
 
     // Alias for rclcpp compatibility
-    int32_t get_subscription_count()
+    int32_t get_subscription_count() const
     {
       return get_subscriber_count();
     }
@@ -150,9 +181,21 @@ namespace lwrcl
 
     void publish_impl(const T &message) const
     {
-      if (skeleton_)
+      if (!skeleton_)
+      {
+        return;
+      }
+      if constexpr (std::is_void_v<decltype(skeleton_->Event.Send(message))>)
       {
         skeleton_->Event.Send(message);
+      }
+      else
+      {
+        auto send_result = skeleton_->Event.Send(message);
+        if (!send_result.HasValue())
+        {
+          std::cerr << "[WARN] AUTOSAR Event.Send() failed on topic: " << topic_name_ << std::endl;
+        }
       }
     }
 
@@ -168,34 +211,44 @@ namespace lwrcl
     using MessageType = T;
 
     explicit LoanedMessage(Publisher<T> &publisher)
-        : publisher_(&publisher),
+        : publisher_ref_(),
           message_(nullptr),
           is_valid_(false),
           backend_allocated_(false)
     {
-      if (publisher_ != nullptr && publisher_->try_allocate_loaned_sample(loaned_sample_))
+      try
+      {
+        publisher_ref_ = publisher.weak_from_this();
+      }
+      catch (...)
+      {
+      }
+
+      if (publisher.try_allocate_loaned_sample(loaned_sample_))
       {
         message_ = loaned_sample_.Get();
         is_valid_ = message_ != nullptr;
         backend_allocated_ = is_valid_;
-        return;
+        if (is_valid_)
+        {
+          return;
+        }
       }
 
-      heap_message_ = std::unique_ptr<T>(new T());
+      heap_message_ = std::make_unique<T>();
       message_ = heap_message_.get();
       is_valid_ = message_ != nullptr;
       backend_allocated_ = false;
     }
 
     LoanedMessage(LoanedMessage &&other) noexcept
-        : publisher_(other.publisher_),
+        : publisher_ref_(std::move(other.publisher_ref_)),
           loaned_sample_(std::move(other.loaned_sample_)),
           heap_message_(std::move(other.heap_message_)),
           message_(other.message_),
           is_valid_(other.is_valid_),
           backend_allocated_(other.backend_allocated_)
     {
-      other.publisher_ = nullptr;
       other.message_ = nullptr;
       other.is_valid_ = false;
       other.backend_allocated_ = false;
@@ -205,14 +258,13 @@ namespace lwrcl
     {
       if (this != &other)
       {
-        publisher_ = other.publisher_;
+        publisher_ref_ = std::move(other.publisher_ref_);
         loaned_sample_ = std::move(other.loaned_sample_);
         heap_message_ = std::move(other.heap_message_);
         message_ = other.message_;
         is_valid_ = other.is_valid_;
         backend_allocated_ = other.backend_allocated_;
 
-        other.publisher_ = nullptr;
         other.message_ = nullptr;
         other.is_valid_ = false;
         other.backend_allocated_ = false;
@@ -239,35 +291,39 @@ namespace lwrcl
     T &get()
     {
       if (!is_valid_ || message_ == nullptr)
+      {
         throw std::runtime_error("Attempting to access invalid loaned message");
+      }
       return *message_;
     }
 
     const T &get() const
     {
       if (!is_valid_ || message_ == nullptr)
+      {
         throw std::runtime_error("Attempting to access invalid loaned message");
+      }
       return *message_;
     }
 
     T *operator->()
     {
-      return message_;
+      return &get();
     }
 
     const T *operator->() const
     {
-      return message_;
+      return &get();
     }
 
     T &operator*()
     {
-      return *message_;
+      return get();
     }
 
     const T &operator*() const
     {
-      return *message_;
+      return get();
     }
 
     T *release_heap_sample()
@@ -296,7 +352,7 @@ namespace lwrcl
     }
 
   private:
-    Publisher<T> *publisher_;
+    std::weak_ptr<Publisher<T>> publisher_ref_;
     ara::com::SampleAllocateePtr<T> loaned_sample_;
     std::unique_ptr<T> heap_message_;
     T *message_;
@@ -325,21 +381,48 @@ namespace lwrcl
 
     if (loaned_message.is_loaned())
     {
-      // Generated bindings currently route SendAllocated as raw bytes.
-      // For non-trivially-copyable ROS messages, use safe typed Send().
-      if (!std::is_trivially_copyable<T>::value)
-      {
-        skeleton_->Event.Send(loaned_message.get());
-        return;
-      }
-
+      // Always release ownership from loaned_message so it cannot be reused after publish().
       auto sample = loaned_message.release_loaned_sample();
       if (!sample)
       {
         throw std::runtime_error("Failed to publish loaned message: allocated sample is invalid");
       }
-      skeleton_->Event.Send(std::move(sample));
-      return;
+
+      // Generated bindings currently route SendAllocated as raw bytes.
+      // For non-trivially-copyable ROS messages, use safe typed Send().
+      if constexpr (!std::is_trivially_copyable_v<T>)
+      {
+        if constexpr (std::is_void_v<decltype(skeleton_->Event.Send(*sample))>)
+        {
+          skeleton_->Event.Send(*sample);
+        }
+        else
+        {
+          auto send_result = skeleton_->Event.Send(*sample);
+          if (!send_result.HasValue())
+          {
+            std::cerr << "[WARN] AUTOSAR Event.Send() failed on topic: " << topic_name_ << std::endl;
+          }
+        }
+        return;
+      }
+      else
+      {
+        if constexpr (std::is_void_v<decltype(skeleton_->Event.Send(std::move(sample)))>)
+        {
+          skeleton_->Event.Send(std::move(sample));
+        }
+        else
+        {
+          auto send_result = skeleton_->Event.Send(std::move(sample));
+          if (!send_result.HasValue())
+          {
+            std::cerr << "[WARN] AUTOSAR Event.Send(SampleAllocateePtr) failed on topic: "
+                      << topic_name_ << std::endl;
+          }
+        }
+        return;
+      }
     }
 
     std::unique_ptr<T> sample_guard(loaned_message.release_heap_sample());
@@ -347,7 +430,18 @@ namespace lwrcl
     {
       throw std::runtime_error("Failed to publish loaned message: heap sample is invalid");
     }
-    skeleton_->Event.Send(*sample_guard);
+    if constexpr (std::is_void_v<decltype(skeleton_->Event.Send(*sample_guard))>)
+    {
+      skeleton_->Event.Send(*sample_guard);
+    }
+    else
+    {
+      auto send_result = skeleton_->Event.Send(*sample_guard);
+      if (!send_result.HasValue())
+      {
+        std::cerr << "[WARN] AUTOSAR Event.Send() failed on topic: " << topic_name_ << std::endl;
+      }
+    }
   }
 
 } // namespace lwrcl

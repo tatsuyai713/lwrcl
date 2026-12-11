@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<dds>
-    <profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles" >
+<dds xmlns="http://www.eprosima.com">
+    <profiles>
         <transport_descriptors>
             <transport_descriptor>
                 <transport_id>udpv4_transport</transport_id>
                 <type>UDPv4</type>
                 <!-- Keep UDP enabled for peers that are not on the same host. -->
-                <sendBufferSize>65536</sendBufferSize>
-                <receiveBufferSize>65536</receiveBufferSize>
+                <sendBufferSize>1048576</sendBufferSize>
+                <receiveBufferSize>1048576</receiveBufferSize>
                 <maxMessageSize>65500</maxMessageSize>
                 <maxInitialPeersRange>100</maxInitialPeersRange>
             </transport_descriptor>

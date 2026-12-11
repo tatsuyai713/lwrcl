@@ -7,7 +7,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="${SCRIPT_DIR}/src/ros2_latency.cpp"
 OUT_DIR="${SCRIPT_DIR}/bin"
 BUILD_DIR="${SCRIPT_DIR}/build_ros2"
-ROS_ROOT="${ROS_ROOT:-/opt/ros/humble}"
+if [ -z "${ROS_ROOT:-}" ]; then
+    if [ -f "/opt/ros/jazzy/setup.bash" ]; then
+        ROS_ROOT="/opt/ros/jazzy"
+    else
+        ROS_ROOT="/opt/ros/humble"
+    fi
+fi
 
 if [ ! -f "${ROS_ROOT}/setup.bash" ]; then
     echo "ERROR: ROS 2 not found at ${ROS_ROOT}"
@@ -41,8 +47,7 @@ set -u
 cmake "${BUILD_DIR}" \
     -B "${BUILD_DIR}" \
     -DCMAKE_PREFIX_PATH="${ROS_ROOT}" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DRMW_IMPLEMENTATION=rmw_cyclonedds_cpp 2>&1 | grep -E "Using RMW|Error|error" || true
+    -DCMAKE_BUILD_TYPE=Release 2>&1 | grep -E "Using RMW|Error|error" || true
 cmake --build "${BUILD_DIR}" -j"$(nproc)"
 
 cp "${BUILD_DIR}/lat_ros2" "${OUT_DIR}/lat_ros2"

@@ -1,0 +1,747 @@
+#ifndef LWRCL_SUBSCRIBER_HPP_
+#define LWRCL_SUBSCRIBER_HPP_
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "qos.hpp"
+#include "serialized_message.hpp"
+#include "zenoh_header.hpp"
+
+#define MAX_POLLABLE_BUFFER_SIZE 100
+
+namespace lwrcl
+{
+  bool ok(void);
+
+  template <typename T>
+  class Serialization;
+
+  template <typename T>
+  class LoanedSubscriptionMessage
+  {
+  public:
+    struct SampleInfo
+    {
+      bool valid_data = false;
+    };
+
+    LoanedSubscriptionMessage() = default;
+
+    explicit LoanedSubscriptionMessage(std::shared_ptr<T> shared_message)
+        : shared_message_(std::move(shared_message)),
+          is_valid_(shared_message_ != nullptr)
+    {
+    }
+
+    ~LoanedSubscriptionMessage() = default;
+
+    LoanedSubscriptionMessage(const LoanedSubscriptionMessage &) = delete;
+    LoanedSubscriptionMessage &operator=(const LoanedSubscriptionMessage &) = delete;
+
+    LoanedSubscriptionMessage(LoanedSubscriptionMessage &&other) noexcept
+        : shared_message_(std::move(other.shared_message_)),
+          is_valid_(other.is_valid_)
+    {
+      other.is_valid_ = false;
+    }
+
+    LoanedSubscriptionMessage &operator=(LoanedSubscriptionMessage &&other) noexcept
+    {
+      if (this != &other)
+      {
+        shared_message_ = std::move(other.shared_message_);
+        is_valid_ = other.is_valid_;
+        other.is_valid_ = false;
+      }
+      return *this;
+    }
+
+    bool is_valid() const { return is_valid_ && shared_message_ != nullptr; }
+    explicit operator bool() const { return is_valid(); }
+
+    T &get()
+    {
+      if (!is_valid()) throw std::runtime_error("Attempting to access invalid loaned message");
+      return *shared_message_;
+    }
+
+    const T &get() const
+    {
+      if (!is_valid()) throw std::runtime_error("Attempting to access invalid loaned message");
+      return *shared_message_;
+    }
+
+    T *operator->() { return &get(); }
+    const T *operator->() const { return &get(); }
+    T &operator*() { return get(); }
+    const T &operator*() const { return get(); }
+
+    SampleInfo get_sample_info() const
+    {
+      if (!is_valid()) throw std::runtime_error("Attempting to access sample info of invalid loaned message");
+      return SampleInfo{true};
+    }
+
+    void release()
+    {
+      shared_message_.reset();
+      is_valid_ = false;
+    }
+
+  private:
+    std::shared_ptr<T> shared_message_;
+    bool is_valid_ = false;
+  };
+
+  struct MessageInfo
+  {
+    std::chrono::system_clock::time_point source_timestamp;
+    bool from_intra_process = false;
+  };
+
+  enum class WaitResultKind
+  {
+    Ready,
+    Timeout,
+    Error
+  };
+
+  class WaitResult
+  {
+  public:
+    explicit WaitResult(WaitResultKind k) : kind_(k) {}
+    WaitResultKind kind() const { return kind_; }
+
+  private:
+    WaitResultKind kind_;
+  };
+
+  struct SubscriptionHolder
+  {
+    const void *id = nullptr;
+    std::function<bool()> has_message;
+    std::function<bool(void *, MessageInfo &)> take;
+  };
+
+  inline size_t pollable_buffer_bound(const QoS &qos)
+  {
+    if (qos.get_history() == QoS::HistoryPolicy::KEEP_ALL || qos.get_depth() == 0)
+    {
+      return MAX_POLLABLE_BUFFER_SIZE;
+    }
+    return qos.get_depth();
+  }
+
+  template <typename T>
+  class SubscriberWaitSet
+  {
+  public:
+    SubscriberWaitSet(
+        std::function<void(std::shared_ptr<T>)> callback_function,
+        std::shared_ptr<std::mutex> node_mutex,
+        size_t buffer_bound = MAX_POLLABLE_BUFFER_SIZE)
+        : callback_function_(std::move(callback_function)),
+          node_mutex_(std::move(node_mutex)),
+          stop_flag_(false),
+          buffer_bound_(buffer_bound > 0 ? buffer_bound : 1)
+    {
+    }
+
+    ~SubscriberWaitSet() { stop(); }
+
+    SubscriberWaitSet(const SubscriberWaitSet &) = delete;
+    SubscriberWaitSet &operator=(const SubscriberWaitSet &) = delete;
+    SubscriberWaitSet(SubscriberWaitSet &&) = delete;
+    SubscriberWaitSet &operator=(SubscriberWaitSet &&) = delete;
+
+    void start()
+    {
+      stop_flag_.store(false, std::memory_order_release);
+      if (!waitset_thread_.joinable())
+      {
+        waitset_thread_ = std::thread(&SubscriberWaitSet::waitset_loop, this);
+      }
+    }
+
+    void stop()
+    {
+      stop_flag_.store(true, std::memory_order_release);
+      queue_cv_.notify_all();
+      if (waitset_thread_.joinable())
+      {
+        if (waitset_thread_.get_id() == std::this_thread::get_id())
+        {
+          waitset_thread_.detach();
+        }
+        else
+        {
+          waitset_thread_.join();
+        }
+      }
+    }
+
+    void attach_node_wakeup(
+        std::shared_ptr<std::condition_variable> cv,
+        std::shared_ptr<std::mutex> mtx,
+        std::shared_ptr<std::atomic<bool>> pending_flag)
+    {
+      stop();
+      use_poll_buffer_.store(false, std::memory_order_relaxed);
+      {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        node_wakeup_cv_ = std::move(cv);
+        node_wakeup_mutex_ = std::move(mtx);
+        node_wakeup_pending_ = std::move(pending_flag);
+      }
+    }
+
+    void detach_node_wakeup()
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      node_wakeup_cv_.reset();
+      node_wakeup_mutex_.reset();
+      node_wakeup_pending_.reset();
+    }
+
+    void enable_poll_buffer()
+    {
+      use_poll_buffer_.store(true, std::memory_order_relaxed);
+    }
+
+    void push_message(std::shared_ptr<T> msg, const MessageInfo &info)
+    {
+      if (stop_flag_.load(std::memory_order_acquire) && !node_wakeup_cv_)
+      {
+        // Note: when attached to node wakeup, stop_flag_ is true to stop the per-sub thread,
+        // so we still accept incoming messages for the node spin thread.
+      }
+      if (!msg) return;
+
+      std::shared_ptr<std::condition_variable> ext_cv;
+      std::shared_ptr<std::mutex> ext_mtx;
+      std::shared_ptr<std::condition_variable> node_cv;
+      std::shared_ptr<std::mutex> node_mtx;
+      std::shared_ptr<std::atomic<bool>> node_pending;
+
+      {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        if (use_poll_buffer_.load(std::memory_order_relaxed))
+        {
+          pollable_buffer_.push_back(BufferedMessage{msg, info});
+          if (pollable_buffer_.size() > buffer_bound_)
+          {
+            pollable_buffer_.pop_front();
+          }
+        }
+        if (callback_function_)
+        {
+          dispatch_queue_.push_back(std::move(msg));
+          if (dispatch_queue_.size() > MAX_POLLABLE_BUFFER_SIZE)
+          {
+            dispatch_queue_.pop_front();
+          }
+        }
+        ext_cv = external_notify_cv_;
+        ext_mtx = external_notify_mutex_;
+        node_cv = node_wakeup_cv_;
+        node_mtx = node_wakeup_mutex_;
+        node_pending = node_wakeup_pending_;
+      }
+
+      if (ext_cv && ext_mtx)
+      {
+        {
+          std::lock_guard<std::mutex> ext_lock(*ext_mtx);
+        }
+        ext_cv->notify_all();
+      }
+      if (node_cv && node_mtx)
+      {
+        {
+          std::lock_guard<std::mutex> nlock(*node_mtx);
+          if (node_pending)
+          {
+            node_pending->store(true, std::memory_order_release);
+          }
+        }
+        node_cv->notify_all();
+      }
+      queue_cv_.notify_one();
+    }
+
+    void invoke_pending()
+    {
+      while (true)
+      {
+        std::shared_ptr<T> msg;
+        {
+          std::lock_guard<std::mutex> lock(queue_mutex_);
+          if (dispatch_queue_.empty()) break;
+          msg = std::move(dispatch_queue_.front());
+          dispatch_queue_.pop_front();
+        }
+        if (msg && callback_function_)
+        {
+          std::unique_lock<std::mutex> nlock;
+          if (node_mutex_)
+          {
+            nlock = std::unique_lock<std::mutex>(*node_mutex_);
+          }
+          try
+          {
+            callback_function_(std::move(msg));
+          }
+          catch (const std::exception &e)
+          {
+            std::cerr << "Exception in subscription callback: " << e.what() << std::endl;
+          }
+          catch (...)
+          {
+            std::cerr << "Unknown exception in subscription callback." << std::endl;
+          }
+        }
+      }
+    }
+
+    void set_external_notifier(
+        std::shared_ptr<std::condition_variable> cv,
+        std::shared_ptr<std::mutex> mtx)
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      external_notify_cv_ = std::move(cv);
+      external_notify_mutex_ = std::move(mtx);
+    }
+
+    void clear_external_notifier()
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      external_notify_cv_.reset();
+      external_notify_mutex_.reset();
+    }
+
+    bool take(std::shared_ptr<T> &out_msg, MessageInfo &info)
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      if (pollable_buffer_.empty()) return false;
+      auto front = std::move(pollable_buffer_.front());
+      pollable_buffer_.pop_front();
+      out_msg = std::move(front.message);
+      info = front.info;
+      return true;
+    }
+
+    bool take(T &out_msg, MessageInfo &info)
+    {
+      std::shared_ptr<T> msg_ptr;
+      if (!take(msg_ptr, info) || !msg_ptr) return false;
+      out_msg = *msg_ptr;
+      return true;
+    }
+
+    bool has_message() const
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      return !pollable_buffer_.empty();
+    }
+
+    bool take_loaned(LoanedSubscriptionMessage<T> &out_loaned)
+    {
+      std::shared_ptr<T> msg_ptr;
+      MessageInfo info;
+      if (!take(msg_ptr, info) || !msg_ptr) return false;
+      out_loaned = LoanedSubscriptionMessage<T>(std::move(msg_ptr));
+      return true;
+    }
+
+  private:
+    struct BufferedMessage
+    {
+      std::shared_ptr<T> message;
+      MessageInfo info;
+    };
+
+    void waitset_loop()
+    {
+      while (!stop_flag_.load(std::memory_order_acquire))
+      {
+        std::shared_ptr<T> msg;
+        {
+          std::unique_lock<std::mutex> lock(queue_mutex_);
+          queue_cv_.wait(lock, [this]() {
+            return stop_flag_.load(std::memory_order_acquire) || !dispatch_queue_.empty();
+          });
+          if (stop_flag_.load(std::memory_order_acquire)) break;
+          if (!dispatch_queue_.empty())
+          {
+            msg = std::move(dispatch_queue_.front());
+            dispatch_queue_.pop_front();
+          }
+        }
+        if (msg && callback_function_)
+        {
+          std::unique_lock<std::mutex> nlock;
+          if (node_mutex_)
+          {
+            nlock = std::unique_lock<std::mutex>(*node_mutex_);
+          }
+          try
+          {
+            callback_function_(std::move(msg));
+          }
+          catch (const std::exception &e)
+          {
+            std::cerr << "Exception in subscription callback: " << e.what() << std::endl;
+          }
+          catch (...)
+          {
+            std::cerr << "Unknown exception in subscription callback." << std::endl;
+          }
+        }
+      }
+    }
+
+    std::function<void(std::shared_ptr<T>)> callback_function_;
+    std::shared_ptr<std::mutex> node_mutex_;
+    std::atomic<bool> stop_flag_;
+    std::atomic<bool> use_poll_buffer_{true};
+    std::thread waitset_thread_;
+    mutable std::mutex queue_mutex_;
+    std::condition_variable queue_cv_;
+    std::deque<BufferedMessage> pollable_buffer_;
+    std::deque<std::shared_ptr<T>> dispatch_queue_;
+    size_t buffer_bound_;
+    std::shared_ptr<std::condition_variable> external_notify_cv_;
+    std::shared_ptr<std::mutex> external_notify_mutex_;
+    std::shared_ptr<std::condition_variable> node_wakeup_cv_;
+    std::shared_ptr<std::mutex> node_wakeup_mutex_;
+    std::shared_ptr<std::atomic<bool>> node_wakeup_pending_;
+  };
+
+  class ISubscription
+  {
+  public:
+    virtual ~ISubscription() = default;
+    virtual void stop() = 0;
+    virtual void attach_to_node(
+        std::shared_ptr<std::condition_variable> cv,
+        std::shared_ptr<std::mutex> mtx,
+        std::shared_ptr<std::atomic<bool>> pending_flag) = 0;
+    virtual void detach_from_node() = 0;
+    virtual void invoke_pending() = 0;
+  };
+
+  template <typename T>
+  class Subscription : public ISubscription, public std::enable_shared_from_this<Subscription<T>>
+  {
+  public:
+    using SharedPtr = std::shared_ptr<Subscription<T>>;
+
+    Subscription(
+        std::shared_ptr<ZenohParticipant> participant,
+        const std::string &topic_name,
+        const QoS &qos,
+        std::function<void(std::shared_ptr<T>)> callback_function,
+        std::shared_ptr<std::mutex> node_mutex,
+        size_t node_id = 0,
+        const std::string &node_namespace = "/",
+        const std::string &node_name = "lwrcl_node")
+        : ISubscription(),
+          std::enable_shared_from_this<Subscription<T>>(),
+          participant_(std::move(participant)),
+          topic_name_(topic_name),
+          entity_id_(participant_ ? participant_->next_entity_id() : 0),
+          waitset_(std::make_shared<SubscriberWaitSet<T>>(
+              std::move(callback_function), std::move(node_mutex), pollable_buffer_bound(qos))),
+          alive_(std::make_shared<std::atomic<bool>>(true))
+    {
+      if (!participant_)
+      {
+        throw std::invalid_argument("ZenohParticipant pointer must not be null");
+      }
+
+      const std::string dds_type = zenoh_compat::get_dds_type_name<T>();
+      const std::string &type_hash = zenoh_compat::lookup_type_hash(dds_type);
+      const size_t domain_id = participant_->domain_id();
+
+      // Subscribe using wildcard type_hash so both exact RIHS01 and custom hash peers interoperate
+      const std::string sub_key = zenoh_compat::make_topic_sub_keyexpr(
+          domain_id, topic_name_, dds_type);
+
+      auto ws = waitset_;
+      auto alive = alive_;
+      try
+      {
+        sub_.emplace(participant_->session().declare_subscriber(
+            zenoh::KeyExpr(sub_key),
+            [ws, alive](const zenoh::Sample &sample) {
+              if (!alive->load(std::memory_order_acquire)) return;
+              std::vector<uint8_t> payload_bytes = sample.get_payload().as_vector();
+              if (payload_bytes.size() < 4) return;
+
+              SerializedMessage sm(payload_bytes.size());
+              auto &raw = sm.get_rcl_serialized_message();
+              std::memcpy(raw.buffer, payload_bytes.data(), payload_bytes.size());
+              raw.length = payload_bytes.size();
+
+              auto msg = std::make_shared<T>();
+              try
+              {
+                Serialization<T>::deserialize_message(&sm, msg.get());
+              }
+              catch (...)
+              {
+                return;
+              }
+
+              MessageInfo info;
+              info.source_timestamp = std::chrono::system_clock::now();
+              info.from_intra_process = false;
+              if (auto att_opt = sample.get_attachment())
+              {
+                try
+                {
+                  zenoh_compat::AttachmentData att(att_opt->get());
+                  info.source_timestamp = std::chrono::system_clock::time_point(
+                      std::chrono::duration_cast<std::chrono::system_clock::duration>(
+                          std::chrono::nanoseconds(att.source_timestamp())));
+                }
+                catch (...)
+                {
+                }
+              }
+              ws->push_message(std::move(msg), info);
+            },
+            zenoh::closures::none));
+
+        const std::string lv_key = zenoh_compat::make_liveliness_keyexpr(
+            domain_id,
+            participant_->zid_str(),
+            node_id,
+            entity_id_,
+            "MS",
+            node_namespace,
+            node_name,
+            topic_name_,
+            dds_type,
+            type_hash,
+            zenoh_compat::qos_to_keyexpr(qos));
+        lv_token_.emplace(participant_->session().liveliness_declare_token(
+            zenoh::KeyExpr(lv_key)));
+
+        const std::string pub_pattern =
+            "@ros2_lv/" + std::to_string(domain_id) + "/*/*/*/MP/*/*/*/" +
+            zenoh_compat::mangle_name(zenoh_compat::normalize_fq_name(topic_name_)) + "/**";
+        pub_counter_ = std::make_unique<zenoh_compat::LivelinessCounter>(
+            participant_->session(), pub_pattern);
+
+        waitset_->start();
+      }
+      catch (const std::exception &e)
+      {
+        cleanup();
+        throw std::runtime_error("Failed to create Zenoh subscription: " + std::string(e.what()));
+      }
+    }
+
+    ~Subscription() override { cleanup(); }
+
+    Subscription(const Subscription &) = delete;
+    Subscription &operator=(const Subscription &) = delete;
+    Subscription(Subscription &&) = delete;
+    Subscription &operator=(Subscription &&) = delete;
+
+    void stop() override
+    {
+      if (waitset_) waitset_->stop();
+    }
+
+    void attach_to_node(
+        std::shared_ptr<std::condition_variable> cv,
+        std::shared_ptr<std::mutex> mtx,
+        std::shared_ptr<std::atomic<bool>> pending_flag) override
+    {
+      if (waitset_) waitset_->attach_node_wakeup(std::move(cv), std::move(mtx), std::move(pending_flag));
+    }
+
+    void detach_from_node() override
+    {
+      if (waitset_) waitset_->detach_node_wakeup();
+    }
+
+    void enable_poll_buffer()
+    {
+      if (waitset_) waitset_->enable_poll_buffer();
+    }
+
+    void invoke_pending() override
+    {
+      if (waitset_) waitset_->invoke_pending();
+    }
+
+    int32_t get_publisher_count() const
+    {
+      return pub_counter_ ? pub_counter_->count() : 0;
+    }
+
+    bool take(std::shared_ptr<T> &out_msg, MessageInfo &info)
+    {
+      return waitset_ ? waitset_->take(out_msg, info) : false;
+    }
+
+    bool take(T &out_msg, MessageInfo &info)
+    {
+      return waitset_ ? waitset_->take(out_msg, info) : false;
+    }
+
+    bool take(std::shared_ptr<T> &out_msg)
+    {
+      MessageInfo info;
+      return take(out_msg, info);
+    }
+
+    bool take(T &out_msg)
+    {
+      MessageInfo info;
+      return take(out_msg, info);
+    }
+
+    bool has_message() const { return waitset_ ? waitset_->has_message() : false; }
+    bool has_data() const { return has_message(); }
+
+    bool take_loaned_message(LoanedSubscriptionMessage<T> &out_loaned)
+    {
+      return waitset_ ? waitset_->take_loaned(out_loaned) : false;
+    }
+
+    SubscriptionHolder make_waitset_holder()
+    {
+      auto ws = waitset_;
+      return SubscriptionHolder{
+          this,
+          [ws]() -> bool { return ws->has_message(); },
+          [ws](void *out, MessageInfo &info) -> bool {
+            return ws->take(*static_cast<T *>(out), info);
+          }};
+    }
+
+    void set_external_notifier(
+        std::shared_ptr<std::condition_variable> cv,
+        std::shared_ptr<std::mutex> mtx)
+    {
+      if (waitset_) waitset_->set_external_notifier(std::move(cv), std::move(mtx));
+    }
+
+    void clear_external_notifier()
+    {
+      if (waitset_) waitset_->clear_external_notifier();
+    }
+
+  private:
+    void cleanup()
+    {
+      if (!alive_->exchange(false, std::memory_order_acq_rel)) return;
+      pub_counter_.reset();
+      lv_token_.reset();
+      sub_.reset();
+      if (waitset_) waitset_->stop();
+    }
+
+    std::shared_ptr<ZenohParticipant> participant_;
+    std::string topic_name_;
+    uint32_t entity_id_;
+    std::shared_ptr<SubscriberWaitSet<T>> waitset_;
+    std::shared_ptr<std::atomic<bool>> alive_;
+    std::optional<zenoh::Subscriber<void>> sub_;
+    std::optional<zenoh::LivelinessToken> lv_token_;
+    std::unique_ptr<zenoh_compat::LivelinessCounter> pub_counter_;
+  };
+
+  class WaitSet
+  {
+  public:
+    WaitSet() = default;
+
+    template <typename T>
+    WaitSet(std::initializer_list<std::shared_ptr<Subscription<T>>> init_list)
+    {
+      for (const auto &sub : init_list) add_subscription<T>(sub);
+    }
+
+    template <typename T>
+    void add_subscription(std::shared_ptr<Subscription<T>> sub)
+    {
+      if (!sub) throw std::invalid_argument("Cannot add null subscription to WaitSet");
+      sub->enable_poll_buffer();
+      SubscriptionHolder holder;
+      holder.id = sub.get();
+      holder.has_message = [sub]() -> bool { return sub->has_message(); };
+      holder.take = [sub](void *data_ptr, MessageInfo &info) -> bool {
+        T *typed_ptr = static_cast<T *>(data_ptr);
+        return sub->take(*typed_ptr, info);
+      };
+      subs_.push_back(std::move(holder));
+    }
+
+    template <typename T>
+    void remove_subscription(const std::shared_ptr<Subscription<T>> &sub)
+    {
+      if (!sub) return;
+      const void *target_id = sub.get();
+      subs_.erase(
+          std::remove_if(subs_.begin(), subs_.end(),
+                         [target_id](const SubscriptionHolder &h) { return h.id == target_id; }),
+          subs_.end());
+    }
+
+    WaitResult wait() { return wait_for(std::chrono::nanoseconds(-1)); }
+
+    template <typename Rep, typename Period>
+    WaitResult wait(std::chrono::duration<Rep, Period> timeout)
+    {
+      return wait_for(std::chrono::duration_cast<std::chrono::nanoseconds>(timeout));
+    }
+
+    WaitResult wait_for(std::chrono::nanoseconds timeout)
+    {
+      auto start = std::chrono::steady_clock::now();
+      while (true)
+      {
+        for (auto &holder : subs_)
+        {
+          if (holder.has_message()) return WaitResult(WaitResultKind::Ready);
+        }
+        if (!ok()) return WaitResult(WaitResultKind::Error);
+        if (timeout.count() >= 0)
+        {
+          if (std::chrono::steady_clock::now() - start >= timeout)
+          {
+            return WaitResult(WaitResultKind::Timeout);
+          }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+
+    const std::vector<SubscriptionHolder> &get_subscriptions() const { return subs_; }
+
+  private:
+    std::vector<SubscriptionHolder> subs_;
+  };
+} // namespace lwrcl
+
+#endif // LWRCL_SUBSCRIBER_HPP_

@@ -101,9 +101,6 @@ write_cyclonedds_test_config() {
       </Interfaces>
       <AllowMulticast>true</AllowMulticast>
     </General>
-    <SharedMemory>
-      <Enable>false</Enable>
-    </SharedMemory>
   </Domain>
 </CycloneDDS>
 CYCLONEDDS_XML
@@ -176,7 +173,12 @@ import sys
 
 mapping_path = sys.argv[1]
 with open(mapping_path, "r", encoding="utf-8") as f:
-    mapping = json.load(f)
+    raw_text = f.read()
+try:
+    mapping = json.loads(raw_text)
+except json.JSONDecodeError:
+    import yaml
+    mapping = yaml.safe_load(raw_text)
 
 topics = mapping.setdefault("topic_mappings", [])
 
@@ -436,20 +438,22 @@ do_run() {
                     sed -n '1,220p' "$log"
                     RESULT=1
                     failed=$((failed + 1))
+                elif [ "$status" -ge 128 ]; then
+                    echo "[FAIL] ${filter} (terminated by signal $((status - 128)), exit=${status})"
+                    echo "       log: ${log}"
+                    sed -n '1,220p' "$log"
+                    RESULT=1
+                    failed=$((failed + 1))
                 elif grep -q "\\[  FAILED  \\]" "$log"; then
                     echo "[FAIL] ${filter}"
                     echo "       log: ${log}"
                     sed -n '1,220p' "$log"
                     RESULT=1
                     failed=$((failed + 1))
-                elif grep -q "\\[       OK \\]" "$log" || grep -q "\\[  PASSED  \\]" "$log"; then
-                    if [ "$status" -ne 0 ]; then
-                        echo "[ OK ] ${filter} (runtime teardown returned ${status})"
-                    else
-                        echo "[ OK ] ${filter}"
-                    fi
+                elif [ "$status" -eq 0 ] && { grep -q "\\[       OK \\]" "$log" || grep -q "\\[  PASSED  \\]" "$log"; }; then
+                    echo "[ OK ] ${filter}"
                 else
-                    echo "[FAIL] ${filter}"
+                    echo "[FAIL] ${filter} (exit=${status})"
                     echo "       log: ${log}"
                     sed -n '1,220p' "$log"
                     RESULT=1

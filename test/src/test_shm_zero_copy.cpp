@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -96,8 +97,13 @@ TEST_F(ShmZeroCopyTest, BackendProfileEnablesSharedMemoryFastPath) {
 
   const std::string xml = read_file(profile);
   ASSERT_FALSE(xml.empty()) << profile;
-  EXPECT_NE(xml.find("<SharedMemory>"), std::string::npos) << profile;
-  EXPECT_NE(xml.find("<Enable>true</Enable>"), std::string::npos) << profile;
+  const bool has_psmx =
+      xml.find("PubSubMessageExchange") != std::string::npos &&
+      xml.find("psmx_iox") != std::string::npos;
+  const bool has_legacy_shm =
+      xml.find("<SharedMemory>") != std::string::npos &&
+      xml.find("<Enable>true</Enable>") != std::string::npos;
+  EXPECT_TRUE(has_psmx || has_legacy_shm) << profile;
 #else
   GTEST_SKIP() << "SHM zero-copy profile test is only defined for FastDDS and CycloneDDS";
 #endif
@@ -109,6 +115,7 @@ TEST_F(ShmZeroCopyTest, NormalPublishReceivesFixedSizeImage) {
   auto node = rclcpp::Node::make_shared("shm_zero_copy_test");
   rclcpp::SensorDataQoS qos;
 
+  std::mutex rx_mutex;
   std::atomic<int> received{0};
   uint32_t rx_width = 0;
   uint8_t rx_first_byte = 0;
@@ -116,6 +123,7 @@ TEST_F(ShmZeroCopyTest, NormalPublishReceivesFixedSizeImage) {
   auto sub = node->create_subscription<Image>(
       "shm_zero_copy_image", qos,
       [&](Image::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(rx_mutex);
         rx_width = msg->width;
         rx_first_byte = msg->data[0];
         received++;
@@ -147,14 +155,14 @@ TEST_F(ShmZeroCopyTest, NormalPublishReceivesFixedSizeImage) {
   msg.data.fill(0);
   msg.data[0] = 0x42;
 
-  pub->publish(msg);
-
   auto receive_deadline = std::chrono::steady_clock::now() + 5s;
   while (received.load() == 0 && std::chrono::steady_clock::now() < receive_deadline) {
+    pub->publish(msg);
     rclcpp::spin_some(node);
     std::this_thread::sleep_for(50ms);
   }
 
+  std::lock_guard<std::mutex> lock(rx_mutex);
   EXPECT_GE(received.load(), 1);
   EXPECT_EQ(rx_width, 640u);
   EXPECT_EQ(rx_first_byte, 0x42u);

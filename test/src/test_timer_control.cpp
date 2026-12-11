@@ -84,6 +84,8 @@ TEST_F(TimerControlTest, IsReady) {
   auto node = rclcpp::Node::make_shared("tc_ready");
   auto timer = node->create_wall_timer(100ms, []() {});
 
+  EXPECT_FALSE(timer->is_ready());
+  std::this_thread::sleep_for(120ms);
   EXPECT_TRUE(timer->is_ready());
   timer->cancel();
   EXPECT_FALSE(timer->is_ready());

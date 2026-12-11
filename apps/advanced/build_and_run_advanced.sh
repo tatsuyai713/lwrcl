@@ -115,7 +115,7 @@ do_build() {
             -DCMAKE_SYSTEM_PREFIX_PATH="${DDS_PREFIX}"
             -DCMAKE_PREFIX_PATH="${DDS_PREFIX}"
             -Dfastcdr_DIR="${DDS_PREFIX}/lib/cmake/fastcdr/"
-            -Dfastrtps_DIR="${DDS_PREFIX}/share/fastrtps/cmake/"
+            -Dfastdds_DIR="${DDS_PREFIX}/share/fastdds/cmake/"
             -Dfoonathan_memory_DIR="${DDS_PREFIX}/lib/foonathan_memory/cmake/"
             -Dtinyxml2_DIR="${DDS_PREFIX}/lib/cmake/tinyxml2/"
             -Dyaml-cpp_DIR="${LWRCL_PREFIX}/lib/cmake/yaml-cpp/"

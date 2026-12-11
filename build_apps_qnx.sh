@@ -18,7 +18,7 @@ IDLC_PREFIX="${IDLC_PREFIX:-/opt/cyclonedds}"
 HOST_ICEORYX_PREFIX="${HOST_ICEORYX_PREFIX:-/opt/iceoryx}"
 
 if [ "$BACKEND" = "fastdds" ]; then
-    DDS_PREFIX="/opt/qnx/fast-dds"
+    DDS_PREFIX="/opt/qnx/fast-dds/aarch64le/usr"
     LWRCL_PREFIX="/opt/qnx/fast-dds-libs"
     TOOLCHAIN_FILE="${SCRIPT_DIR}/scripts/cmake/qnx_aarch64le.cmake"
 elif [ "$BACKEND" = "cyclonedds" ]; then
@@ -80,6 +80,7 @@ CMAKE_ARGS=(
     -DDDS_BACKEND="$BACKEND"
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE"
     -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR"
+    -DLWRCL_INSTALL_PREFIX="$LWRCL_PREFIX"
 )
 
 if [ "$BACKEND" = "fastdds" ]; then
@@ -105,10 +106,10 @@ if [ "$BACKEND" = "fastdds" ]; then
     CMAKE_ARGS+=(
         -DCMAKE_SYSTEM_PREFIX_PATH="${QNX_TARGET}/aarch64le/usr"
         -DCMAKE_PREFIX_PATH="${QNX_TARGET}/aarch64le/usr"
-        -Dfastcdr_DIR="${DDS_PREFIX}/aarch64le/usr/lib/cmake/fastcdr/"
-        -Dfastrtps_DIR="${DDS_PREFIX}/aarch64le/usr/share/fastrtps/cmake/"
-        -Dfoonathan_memory_DIR="${DDS_PREFIX}/aarch64le/usr/lib/foonathan_memory/cmake/"
-        -Dtinyxml2_DIR="${DDS_PREFIX}/aarch64le/usr/lib/cmake/tinyxml2/"
+        -Dfastcdr_DIR="${DDS_PREFIX}/lib/cmake/fastcdr/"
+        -Dfastdds_DIR="${DDS_PREFIX}/share/fastdds/cmake/"
+        -Dfoonathan_memory_DIR="${DDS_PREFIX}/lib/foonathan_memory/cmake/"
+        -Dtinyxml2_DIR="${DDS_PREFIX}/lib/cmake/tinyxml2/"
     )
 elif [ "$BACKEND" = "cyclonedds" ]; then
     export PATH="${DDS_PREFIX}/bin:${PATH}"
@@ -175,13 +176,13 @@ elif [ "$BACKEND" = "adaptive-autosar" ]; then
               "${AUTOSAR_GEN_MANIFEST_VSOMEIP_YAML}"
         "${AUTOSAR_MAPPING_GENERATOR_CMD}" \
           --apps-root "${AUTOSAR_APP_SOURCE_ROOT}" \
-          --output-mapping "${AUTOSAR_GEN_MAPPING}" \
+          --output-mapping "${AUTOSAR_GEN_DIR}/lwrcl_autosar_topic_mapping_dds.yaml" \
           --output-manifest "${AUTOSAR_GEN_MANIFEST_DDS_YAML}" \
           --event-binding "dds"
         if [ "${AUTOSAR_SUPPORTS_ICEORYX_BINDING}" = "1" ]; then
             "${AUTOSAR_MAPPING_GENERATOR_CMD}" \
               --apps-root "${AUTOSAR_APP_SOURCE_ROOT}" \
-              --output-mapping "${AUTOSAR_GEN_MAPPING}" \
+              --output-mapping "${AUTOSAR_GEN_DIR}/lwrcl_autosar_topic_mapping_iceoryx.yaml" \
               --output-manifest "${AUTOSAR_GEN_MANIFEST_ICEORYX_YAML}" \
               --event-binding "iceoryx"
         else
@@ -191,7 +192,7 @@ elif [ "$BACKEND" = "adaptive-autosar" ]; then
         fi
         "${AUTOSAR_MAPPING_GENERATOR_CMD}" \
           --apps-root "${AUTOSAR_APP_SOURCE_ROOT}" \
-          --output-mapping "${AUTOSAR_GEN_MAPPING}" \
+          --output-mapping "${AUTOSAR_GEN_DIR}/lwrcl_autosar_topic_mapping_vsomeip.yaml" \
           --output-manifest "${AUTOSAR_GEN_MANIFEST_VSOMEIP_YAML}" \
           --event-binding "vsomeip"
     fi
@@ -260,6 +261,10 @@ if [ "$ACTION" = "install" ]; then
         fi
         if [ -f "${AUTOSAR_GEN_ARXML}" ]; then
             sudo cp "${AUTOSAR_GEN_ARXML}" "${AUTOSAR_INSTALL_DIR}/lwrcl_autosar_manifest.arxml"
+        fi
+        if [ -f "${AUTOSAR_GEN_PROXY_SKELETON_HEADER}" ]; then
+            sudo mkdir -p "${AUTOSAR_INSTALL_DIR}/generated"
+            sudo cp "${AUTOSAR_GEN_PROXY_SKELETON_HEADER}" "${AUTOSAR_INSTALL_DIR}/generated/lwrcl_autosar_proxy_skeleton.hpp"
         fi
     fi
 fi

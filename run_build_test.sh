@@ -58,19 +58,19 @@ log_step() {
 log_ok() {
     echo -e "  ${GREEN}✓ $1${NC}"
     RESULTS+=("${GREEN}✓${NC} $1")
-    ((PASS++))
+    PASS=$((PASS + 1))
 }
 
 log_fail() {
     echo -e "  ${RED}✗ $1${NC}"
     RESULTS+=("${RED}✗${NC} $1")
-    ((FAIL++))
+    FAIL=$((FAIL + 1))
 }
 
 log_skip() {
     echo -e "  ${YELLOW}⊘ $1 (skipped)${NC}"
     RESULTS+=("${YELLOW}⊘${NC} $1 (skipped)")
-    ((SKIP++))
+    SKIP=$((SKIP + 1))
 }
 
 # ---------------------------------------------------------------------------

@@ -16,16 +16,16 @@ Intra-process ping-pong latency measurement for 7 backend combinations:
 - 1 ms wall timer fires each ping with current `steady_clock` timestamp in payload
 - Pong subscriber echoes message back immediately
 - Ping subscriber receives echo and computes one-way latency = (t2 − t1) / 2
-- 200 warm-up samples discarded; 1000 samples collected
-- Results reported as median of 5 independent runs
+- 2000 warm-up samples discarded; 10000 samples collected
+- Results reported as the mean of the middle 5 out of 10 independent runs (trimmed mean)
 
 ## Files
 
 ```
 src/
-  lwrcl_latency.cpp   — lwrcl version (uses msg->data() accessor)
+  lwrcl_latency.cpp   — lwrcl version (uses ROS 2-style msg->data field)
   ros2_latency.cpp    — ROS 2 version (uses msg->data field)
-build_lwrcl.sh        — Build lwrcl binaries (CycloneDDS + FastDDS)
+build_lwrcl.sh        — Build lwrcl binaries (CycloneDDS + FastDDS + Adaptive AUTOSAR)
 build_ros2.sh         — Build ROS 2 binary (single binary, rmw selected at runtime)
 run_all.sh            — Run all 4 patterns and print summary table
 bin/                  — Built binaries (created by build scripts)
@@ -39,14 +39,14 @@ bin/                  — Built binaries (created by build scripts)
 # Build lwrcl binaries (requires lwrcl installed for each backend)
 ./benchmarks/latency/build_lwrcl.sh
 
-# Build ROS 2 binary (requires /opt/ros/humble)
+# Build ROS 2 binary (auto-detects /opt/ros/jazzy or /opt/ros/humble)
 ./benchmarks/latency/build_ros2.sh
 ```
 
 ### 2. Run
 
 ```bash
-# Run all 4 patterns (5 runs each, summary table at end)
+# Run all patterns (10 runs each, middle-5 mean summary table at end)
 ./benchmarks/latency/run_all.sh
 
 # Run with custom number of runs (e.g. 10)
@@ -92,6 +92,7 @@ RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
 
 ## Notes
 
+- On hybrid P-core/E-core CPUs (e.g. Intel 13th/14th gen), pinning to P-cores (`taskset -c 0-15 ./benchmarks/latency/run_all.sh 10`) eliminates OS core-migration jitter on light 1 ms timer workloads.
 - In Docker containers, **p99 is dominated by OS scheduler jitter** (~450–625 µs for all
   backends). p50 and p90 are more representative of typical middleware behavior.
 - The ROS 2 binary is a single executable; the backend is selected at runtime via

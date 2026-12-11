@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CYCLONEDDS_VERSION: "0.10.5"
-  ICEORYX_VERSION: "v2.0.6"
+  CYCLONEDDS_VERSION: "11.1.0"
+  ICEORYX_VERSION: "v2.0.8"
   DDS_PREFIX: /opt/cyclonedds
   ICEORYX_PREFIX: /opt/iceoryx
   LWRCL_PREFIX: /opt/cyclonedds-libs
@@ -34,7 +34,7 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/*microsoft* /etc/apt/sources.list.d/*azure-cli*
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake automake autoconf git \
+            build-essential cmake automake autoconf bison flex git \
             libasio-dev libssl-dev libyaml-cpp-dev \
             libboost-dev libopencv-dev \
             libacl1-dev
@@ -45,60 +45,41 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/iceoryx
-          key: iceoryx-${{ env.ICEORYX_VERSION }}-ubuntu2404-v2
+          key: iceoryx-${{ env.ICEORYX_VERSION }}-ubuntu2404-v3
 
       - name: Build & install iceoryx
         run: |
           set -euo pipefail
-          sudo mkdir -p $ICEORYX_PREFIX
-          sudo chmod 777 -R $ICEORYX_PREFIX
           if [ "${{ steps.cache-iceoryx.outputs.cache-hit }}" != "true" ] || [ ! -x "$ICEORYX_PREFIX/bin/iox-roudi" ]; then
-            INSTALL_PREFIX=$ICEORYX_PREFIX ./scripts/install_iceoryx.sh --skip-system-deps --force
+            ./scripts/install_iceoryx.sh \
+              --prefix "$ICEORYX_PREFIX" \
+              --tag "${ICEORYX_VERSION}" \
+              --skip-system-deps \
+              --force
           fi
           test -x "$ICEORYX_PREFIX/bin/iox-roudi"
 
-      # ── Cache Cyclone DDS install (SHM enabled) ──────────────────────
+      # ── Cache Cyclone DDS install (PSMX iceoryx enabled) ─────────────
       - name: Cache Cyclone DDS
         id: cache-cyclonedds
         uses: actions/cache@v4
         with:
           path: /opt/cyclonedds
-          key: cyclonedds-${{ env.CYCLONEDDS_VERSION }}-iceoryx-${{ env.ICEORYX_VERSION }}-ubuntu2404-v1
+          key: cyclonedds-${{ env.CYCLONEDDS_VERSION }}-iceoryx-${{ env.ICEORYX_VERSION }}-ubuntu2404-v3
 
       - name: Build & install Cyclone DDS
         if: steps.cache-cyclonedds.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          WORK="$RUNNER_TEMP/dds_build"
-          mkdir -p "$WORK" && cd "$WORK"
-
-          sudo mkdir -p $DDS_PREFIX
-
-          # Cyclone DDS core (SHM enabled via iceoryx)
-          git clone https://github.com/eclipse-cyclonedds/cyclonedds.git --depth 1
-          cd cyclonedds && git fetch --tags && git checkout ${CYCLONEDDS_VERSION}
-          cmake -S . -B build \
-            -DCMAKE_INSTALL_PREFIX=$DDS_PREFIX \
-            -DCMAKE_PREFIX_PATH=$ICEORYX_PREFIX \
-            -DBUILD_SHARED_LIBS=ON \
-            -DENABLE_SHM=ON
-          cmake --build build -j$(nproc)
-          sudo cmake --install build
-          cd "$WORK"
-
-          # Cyclone DDS C++ binding
-          git clone https://github.com/eclipse-cyclonedds/cyclonedds-cxx.git --depth 1
-          cd cyclonedds-cxx && git fetch --tags && git checkout ${CYCLONEDDS_VERSION}
-          cmake -B build \
-            -DCMAKE_PREFIX_PATH="$DDS_PREFIX;$ICEORYX_PREFIX" \
-            -DCMAKE_INSTALL_PREFIX=$DDS_PREFIX \
-            -DBUILD_IDLCPP_GENERATOR=ON \
-            -DCYCLONEDDS_CXX_BLD_IDLCPP=ON \
-            -DENABLE_TOPIC_DISCOVERY=OFF \
-            -DDDSCXX_NO_STD_OPTIONAL=ON \
-            -DBUILD_SHARED_LIBS=ON
-          cmake --build build -j$(nproc)
-          sudo cmake --install build
+          ./scripts/install_cyclonedds.sh \
+            --prefix "$DDS_PREFIX" \
+            --tag "${CYCLONEDDS_VERSION}" \
+            --cxx-tag "${CYCLONEDDS_VERSION}" \
+            --iceoryx-prefix "$ICEORYX_PREFIX" \
+            --build-dir "$RUNNER_TEMP/dds_build" \
+            --enable-shm \
+            --skip-system-deps \
+            --force
 
       # ── Set PATH / LD_LIBRARY_PATH ───────────────────────────────────
       - name: Configure environment
@@ -107,7 +88,7 @@ jobs:
           echo "LD_LIBRARY_PATH=$DDS_PREFIX/lib:$ICEORYX_PREFIX/lib:$LWRCL_PREFIX/lib" >> $GITHUB_ENV
           echo "ICEORYX_PREFIX=$ICEORYX_PREFIX" >> $GITHUB_ENV
 
-      # ── Build lwrcl (libraries → data_types → lwrcl) ─────────────────
+      # ── Build lwrcl (libraries → data_types → lwrcl → apps) ──────────
       - name: Build & install lwrcl (CycloneDDS)
         run: |
           sudo ldconfig
@@ -117,8 +98,8 @@ jobs:
         run: |
           set -euo pipefail
           test -f "$LWRCL_PREFIX/etc/cyclonedds-lwrcl.xml"
-          grep -q "<SharedMemory>" "$LWRCL_PREFIX/etc/cyclonedds-lwrcl.xml"
-          grep -q "<Enable>true</Enable>" "$LWRCL_PREFIX/etc/cyclonedds-lwrcl.xml"
+          grep -q "PubSubMessageExchange" "$LWRCL_PREFIX/etc/cyclonedds-lwrcl.xml"
+          grep -q "psmx_iox" "$LWRCL_PREFIX/etc/cyclonedds-lwrcl.xml"
 
       - name: Verify SHM tests use normal publish API
         run: |

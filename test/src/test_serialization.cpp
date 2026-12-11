@@ -31,9 +31,11 @@ TEST_F(SerializationTest, ReserveAndCapacity) {
 TEST_F(SerializationTest, CopyConstruct) {
   lwrcl::SerializedMessage sm(64);
   std::memset(sm.get_rcl_serialized_message().buffer, 0xAB, 64);
+  sm.get_rcl_serialized_message().length = 64;
 
   lwrcl::SerializedMessage sm2(sm);
-  EXPECT_EQ(sm2.size(), sm.size());
+  ASSERT_EQ(sm2.size(), 64u);
+  ASSERT_NE(sm2.get_rcl_serialized_message().buffer, nullptr);
   EXPECT_EQ(std::memcmp(
       sm.get_rcl_serialized_message().buffer,
       sm2.get_rcl_serialized_message().buffer, sm.size()), 0);
@@ -41,9 +43,13 @@ TEST_F(SerializationTest, CopyConstruct) {
 
 TEST_F(SerializationTest, MoveConstruct) {
   lwrcl::SerializedMessage sm(128);
+  std::memset(sm.get_rcl_serialized_message().buffer, 0xCD, 128);
+  sm.get_rcl_serialized_message().length = 128;
   size_t orig_size = sm.size();
   lwrcl::SerializedMessage sm2(std::move(sm));
   EXPECT_EQ(sm2.size(), orig_size);
+  ASSERT_NE(sm2.get_rcl_serialized_message().buffer, nullptr);
+  EXPECT_EQ(static_cast<unsigned char>(sm2.get_rcl_serialized_message().buffer[0]), 0xCDu);
   EXPECT_EQ(sm.size(), 0u); // moved-from
 }
 

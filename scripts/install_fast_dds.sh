@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-FAST_DDS_TAG="2.11.2"
-FOONATHAN_MEMORY_TAG="1.3.1"
-GOOGLETEST_TAG="1.13.0"
-FAST_DDS_GEN_TAG="3.3.1"
+FAST_DDS_TAG="3.6.3"
+FAST_CDR_TAG="2.4.0"
+FOONATHAN_MEMORY_TAG="1.4.1"
+GOOGLETEST_TAG="1.18.0"
 INSTALL_PREFIX="/opt/fast-dds"
 BUILD_DIR="${HOME}/build-fast-dds"
 if command -v nproc >/dev/null 2>&1; then
@@ -33,6 +33,7 @@ Usage: $(basename "$0") [OPTIONS]
 Options:
   --prefix <path>       Install prefix (default: ${INSTALL_PREFIX})
   --tag <version>       Fast-DDS version (default: ${FAST_DDS_TAG})
+  --cdr-tag <version>   Fast-CDR version (default: ${FAST_CDR_TAG})
   --build-dir <path>    Build directory (default: \${HOME}/build-fast-dds)
   --jobs <N>            Parallel build jobs (default: auto)
   --skip-system-deps    Skip installing system dependencies
@@ -50,6 +51,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --tag)
       FAST_DDS_TAG="$2"
+      shift 2
+      ;;
+    --cdr-tag)
+      FAST_CDR_TAG="$2"
       shift 2
       ;;
     --build-dir)
@@ -78,8 +83,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "${FORCE_REINSTALL}" != "ON" ]] && [[ -f "${INSTALL_PREFIX}/include/fastrtps/fastrtps_all.h" ]]; then
-  echo "[INFO] Fast-DDS already installed at ${INSTALL_PREFIX}. Skipping (use --force to reinstall)."
+if [[ "${FORCE_REINSTALL}" != "ON" ]] && [[ -f "${INSTALL_PREFIX}/include/fastdds/dds/domain/DomainParticipant.hpp" ]]; then
+  echo "[INFO] Fast-DDS v3 already installed at ${INSTALL_PREFIX}. Skipping (use --force to reinstall)."
   exit 0
 fi
 
@@ -95,17 +100,15 @@ fi
 
 if [[ "${SKIP_SYSTEM_DEPS}" != "ON" ]]; then
   if command -v apt-get >/dev/null 2>&1; then
-    wget -O - https://apt.kitware.com/keys/kitware-archive-latest.asc 2>/dev/null | gpg --dearmor - | ${SUDO} tee /etc/apt/trusted.gpg.d/kitware.gpg >/dev/null
-    ${SUDO} apt-add-repository -y "deb https://apt.kitware.com/ubuntu/ $(lsb_release -cs) main"
     ${SUDO} apt-get update -qq
-    ${SUDO} apt-get install -y --allow-downgrades gcc g++ make automake autoconf unzip git vim openssl gcc make cmake=3.31.11* cmake-data=3.31.11* curl tar wget p11-kit libasio-dev
-    ${SUDO} apt-mark hold cmake cmake-data
+    ${SUDO} apt-get install -y --no-install-recommends \
+      build-essential cmake make automake autoconf libtool unzip git \
+      openssl libssl-dev curl tar wget p11-kit libasio-dev libtinyxml2-dev
   elif command -v brew >/dev/null 2>&1; then
     brew update
-    brew install git automake autoconf libtool openssl@3 wget || true
-    "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/install_cmake_macos.sh"
+    brew install git cmake automake autoconf libtool openssl@3 asio tinyxml2 wget || true
   else
-    echo "[WARN] Unknown package manager. Ensure cmake, git, automake, autoconf, libtool, and OpenSSL are installed."
+    echo "[WARN] Unknown package manager. Ensure cmake, git, C++17 compiler, asio, tinyxml2, and OpenSSL are installed."
   fi
 fi
 
@@ -116,22 +119,10 @@ if [[ -n "${BREW_PREFIX}" ]] && [[ -d "${BREW_PREFIX}/opt/openssl@3" ]]; then
   export PKG_CONFIG_PATH="${OPENSSL_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 fi
 
-# CMake 4 removed compatibility with projects declaring cmake_minimum_required()
-# older than 3.5. Some Fast-DDS 2.11 third-party dependencies still do that.
 CMAKE_POLICY_ARG=""
 if cmake --version | awk 'NR==1 {split($3, v, "."); exit !(v[1] >= 4)}'; then
   CMAKE_POLICY_ARG="-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
 fi
-
-patch_cmake4_removed_old_policies() {
-  local cmake_file="$1"
-  [[ -f "${cmake_file}" ]] || return 0
-  if [[ "$(uname -s)" == "Darwin" ]]; then
-    sed -i '' -E 's/cmake_policy[[:space:]]*\([[:space:]]*SET[[:space:]]+(CMP0063)[[:space:]]+OLD[[:space:]]*\)/cmake_policy(SET \1 NEW)/g' "${cmake_file}"
-  else
-    sed -i -E 's/cmake_policy[[:space:]]*\([[:space:]]*SET[[:space:]]+(CMP0063)[[:space:]]+OLD[[:space:]]*\)/cmake_policy(SET \1 NEW)/g' "${cmake_file}"
-  fi
-}
 
 rm -rf "${BUILD_DIR}"
 mkdir -p "${BUILD_DIR}"
@@ -140,10 +131,17 @@ cd "${BUILD_DIR}"
 git clone https://github.com/eProsima/Fast-DDS.git -b "v${FAST_DDS_TAG}" --depth 1
 cd Fast-DDS
 WORKSPACE="$PWD"
-git submodule update --init "${WORKSPACE}/thirdparty/asio" "${WORKSPACE}/thirdparty/fastcdr" "${WORKSPACE}/thirdparty/tinyxml2"
+git submodule update --init --recursive || true
 
-git clone https://github.com/eProsima/foonathan_memory_vendor.git -b "v${FOONATHAN_MEMORY_TAG}" "${WORKSPACE}/foonathan_memory_vendor"
+git clone https://github.com/eProsima/foonathan_memory_vendor.git -b "v${FOONATHAN_MEMORY_TAG}" --depth 1 "${WORKSPACE}/foonathan_memory_vendor"
 git clone https://github.com/google/googletest.git -b "v${GOOGLETEST_TAG}" --depth 1 "${WORKSPACE}/googletest"
+
+if [[ ! -f "${WORKSPACE}/thirdparty/fastcdr/CMakeLists.txt" ]]; then
+  git clone https://github.com/eProsima/Fast-CDR.git -b "v${FAST_CDR_TAG}" --depth 1 "${WORKSPACE}/Fast-CDR"
+  FASTCDR_SRC="${WORKSPACE}/Fast-CDR"
+else
+  FASTCDR_SRC="${WORKSPACE}/thirdparty/fastcdr"
+fi
 
 ${SUDO} rm -rf "${INSTALL_PREFIX}"
 ${SUDO} mkdir -p "${INSTALL_PREFIX}"
@@ -152,7 +150,8 @@ ${SUDO} mkdir -p "${INSTALL_PREFIX}"
 cmake -S "${WORKSPACE}/foonathan_memory_vendor" -B "${WORKSPACE}/foonathan_memory_vendor/build" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
-  -DCMAKE_CXX_FLAGS="-O3" \
+  -DCMAKE_CXX_STANDARD=17 \
+  -DBUILD_SHARED_LIBS=ON \
   ${CMAKE_POLICY_ARG:+"${CMAKE_POLICY_ARG}"}
 cmake --build "${WORKSPACE}/foonathan_memory_vendor/build" -j"${JOBS}"
 ${SUDO} cmake --install "${WORKSPACE}/foonathan_memory_vendor/build"
@@ -161,41 +160,49 @@ ${SUDO} cmake --install "${WORKSPACE}/foonathan_memory_vendor/build"
 cmake -S "${WORKSPACE}/googletest" -B "${WORKSPACE}/googletest/build" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
-  -DCMAKE_CXX_FLAGS="-O3" \
+  -DCMAKE_CXX_STANDARD=17 \
   ${CMAKE_POLICY_ARG:+"${CMAKE_POLICY_ARG}"}
 cmake --build "${WORKSPACE}/googletest/build" -j"${JOBS}"
 ${SUDO} cmake --install "${WORKSPACE}/googletest/build"
 
-# Fast-CDR
-cmake -S "${WORKSPACE}/thirdparty/fastcdr" -B "${WORKSPACE}/thirdparty/fastcdr/build" \
+# Fast-CDR v2
+cmake -S "${FASTCDR_SRC}" -B "${FASTCDR_SRC}/build" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
-  -DCMAKE_CXX_FLAGS="-O3" \
+  -DCMAKE_CXX_STANDARD=17 \
+  -DBUILD_SHARED_LIBS=ON \
   ${CMAKE_POLICY_ARG:+"${CMAKE_POLICY_ARG}"}
-cmake --build "${WORKSPACE}/thirdparty/fastcdr/build" -j"${JOBS}"
-${SUDO} cmake --install "${WORKSPACE}/thirdparty/fastcdr/build"
+cmake --build "${FASTCDR_SRC}/build" -j"${JOBS}"
+${SUDO} cmake --install "${FASTCDR_SRC}/build"
 
-# TinyXML2
-patch_cmake4_removed_old_policies "${WORKSPACE}/thirdparty/tinyxml2/CMakeLists.txt"
-cmake -S "${WORKSPACE}/thirdparty/tinyxml2" -B "${WORKSPACE}/thirdparty/tinyxml2/build" \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
-  -DCMAKE_CXX_FLAGS="-O3 -fPIC" \
-  ${CMAKE_POLICY_ARG:+"${CMAKE_POLICY_ARG}"}
-cmake --build "${WORKSPACE}/thirdparty/tinyxml2/build" -j"${JOBS}"
-${SUDO} cmake --install "${WORKSPACE}/thirdparty/tinyxml2/build"
+# TinyXML2 (if bundled as submodule)
+if [[ -f "${WORKSPACE}/thirdparty/tinyxml2/CMakeLists.txt" ]]; then
+  cmake -S "${WORKSPACE}/thirdparty/tinyxml2" -B "${WORKSPACE}/thirdparty/tinyxml2/build" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    ${CMAKE_POLICY_ARG:+"${CMAKE_POLICY_ARG}"}
+  cmake --build "${WORKSPACE}/thirdparty/tinyxml2/build" -j"${JOBS}"
+  ${SUDO} cmake --install "${WORKSPACE}/thirdparty/tinyxml2/build"
+fi
 
-# ASIO
-cd "${WORKSPACE}/thirdparty/asio/asio"
-./autogen.sh
-./configure CXXFLAGS="-O3 -g -DASIO_HAS_PTHREADS -D_GLIBCXX_HAS_GTHREADS -std=c++11" --prefix="${INSTALL_PREFIX}"
-make -j"${JOBS}"
-${SUDO} make install
+# ASIO (if bundled as submodule)
+if [[ -f "${WORKSPACE}/thirdparty/asio/asio/autogen.sh" ]]; then
+  cd "${WORKSPACE}/thirdparty/asio/asio"
+  ./autogen.sh
+  ./configure CXXFLAGS="-O3 -DASIO_HAS_PTHREADS -D_GLIBCXX_HAS_GTHREADS -std=c++17" --prefix="${INSTALL_PREFIX}"
+  make -j"${JOBS}"
+  ${SUDO} make install
+  cd "${WORKSPACE}"
+fi
 
-# Fast-DDS
+# Fast-DDS v3
 cmake -S "${WORKSPACE}" -B "${WORKSPACE}/build" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
+  -DCMAKE_CXX_STANDARD=17 \
+  -DTHIRDPARTY_Asio=FORCE \
+  -DTHIRDPARTY_TinyXML2=AUTO \
   -Dfastcdr_DIR="${INSTALL_PREFIX}/lib/cmake/fastcdr/" \
   -Dfoonathan_memory_DIR="${INSTALL_PREFIX}/lib/foonathan_memory/cmake/" \
   -DCMAKE_SYSTEM_PREFIX_PATH="${INSTALL_PREFIX}" \
@@ -214,13 +221,13 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 else
   SHELL_RC="${HOME}/.bashrc"
   sed -i -e "/export PATH=.*fast-dds\/bin/d" "${SHELL_RC}" 2>/dev/null || true
-  echo "export PATH=\$PATH:${INSTALL_PREFIX}/bin" >> "${SHELL_RC}"
+  echo "export PATH=\"\$PATH:${INSTALL_PREFIX}/bin\"" >> "${SHELL_RC}"
   if ! grep -q "export LD_LIBRARY_PATH=${INSTALL_PREFIX}/lib" "${SHELL_RC}" 2>/dev/null; then
-    echo "export LD_LIBRARY_PATH=${INSTALL_PREFIX}/lib:\$LD_LIBRARY_PATH" >> "${SHELL_RC}"
+    echo "export LD_LIBRARY_PATH=\"${INSTALL_PREFIX}/lib:\$LD_LIBRARY_PATH\"" >> "${SHELL_RC}"
   fi
 fi
 if command -v ldconfig >/dev/null 2>&1; then
   ${SUDO} ldconfig
 fi
 
-echo "[OK] Installed Fast-DDS v${FAST_DDS_TAG} to ${INSTALL_PREFIX}"
+echo "[OK] Installed Fast-DDS v${FAST_DDS_TAG} (+ Fast-CDR v${FAST_CDR_TAG}) to ${INSTALL_PREFIX}"

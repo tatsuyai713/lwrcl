@@ -20,12 +20,9 @@ else
 fi
 ACTION="${1:-all}"
 CTEST_JOBS="${CTEST_JOBS:-1}"
+VSOMEIP_TEST_TIMEOUT="${VSOMEIP_TEST_TIMEOUT:-30}"
 ROUTING_MANAGER_PID=""
-if [ "$(uname -s)" = "Darwin" ]; then
-    VSOMEIP_RESTART_DELAY="${VSOMEIP_RESTART_DELAY:-0.2}"
-else
-    VSOMEIP_RESTART_DELAY="${VSOMEIP_RESTART_DELAY:-0.2}"
-fi
+VSOMEIP_RESTART_DELAY="${VSOMEIP_RESTART_DELAY:-0.2}"
 
 export LD_LIBRARY_PATH="${VSOMEIP_PREFIX}/lib:${DDS_PREFIX}/lib:${LWRCL_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
 export DYLD_LIBRARY_PATH="${VSOMEIP_PREFIX}/lib:${DDS_PREFIX}/lib:${LWRCL_PREFIX}/lib:${DYLD_LIBRARY_PATH:-}"
@@ -200,7 +197,7 @@ do_run() {
                 log="${log//\//_}"
 
                 echo "== RUN ${test_name} --gtest_filter=${filter}"
-                if start_routing_manager "${total}" && "./${test_name}" "--gtest_filter=${filter}" > "$log" 2>&1; then
+                if start_routing_manager "${total}" && timeout "${VSOMEIP_TEST_TIMEOUT}" "./${test_name}" "--gtest_filter=${filter}" > "$log" 2>&1; then
                     echo "[ OK ] ${filter}"
                 else
                     echo "[FAIL] ${filter}"

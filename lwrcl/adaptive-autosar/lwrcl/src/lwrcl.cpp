@@ -1,31 +1,16 @@
-#include "lwrcl.hpp" // The main header file for the lwrcl namespace
-
-#include <yaml-cpp/yaml.h>
+#include "lwrcl.hpp"
 
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
-#include <cctype>
-#include <cassert>
-#include <climits>
-#include <cmath>
-#include <condition_variable>
+#include <chrono>
 #include <csignal>
-#include <cstdarg>
-#include <cstdio>
 #include <cstdlib>
-#include <cstring>
-#include <functional>
-#include <iomanip>
 #include <iostream>
-#include <limits>
 #include <memory>
 #include <mutex>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -33,383 +18,144 @@
 
 namespace lwrcl
 {
-  namespace
-  {
-    Duration period_from_rate_hz(double rate_hz)
-    {
-      if (!std::isfinite(rate_hz) || rate_hz <= 0.0)
-      {
-        throw std::invalid_argument("rate_hz must be finite and greater than zero");
-      }
-      return Duration(std::chrono::duration<double>(1.0 / rate_hz));
-    }
-  }
-
-  std::condition_variable s_waiting_cv;
-  std::mutex s_waiting_mutex;
+  std::atomic_bool global_stop_flag{false};
   volatile std::sig_atomic_t s_signal_status = 0;
 
-  // Global flag to control the stopping of the application, e.g., in response to SIGINT
-  std::atomic_bool global_stop_flag{false};
+  namespace
+  {
+    std::mutex g_active_nodes_mutex;
+    std::vector<Node *> g_active_nodes;
 
-  // Function to handle SIGINT signals for graceful application termination
+    void register_active_node(Node *node)
+    {
+      std::lock_guard<std::mutex> lock(g_active_nodes_mutex);
+      g_active_nodes.push_back(node);
+    }
+
+    void unregister_active_node(Node *node)
+    {
+      std::lock_guard<std::mutex> lock(g_active_nodes_mutex);
+      g_active_nodes.erase(
+          std::remove(g_active_nodes.begin(), g_active_nodes.end(), node),
+          g_active_nodes.end());
+    }
+
+    void wake_all_active_nodes()
+    {
+      std::lock_guard<std::mutex> lock(g_active_nodes_mutex);
+      for (Node *node : g_active_nodes)
+      {
+        if (node != nullptr)
+        {
+          node->stop_spin();
+        }
+      }
+    }
+
+    std::chrono::nanoseconds timer_wait_timeout(const std::vector<std::shared_ptr<ITimerBase>> &timers)
+    {
+      const auto max_wait = std::chrono::milliseconds(100);
+      if (timers.empty())
+      {
+        return max_wait;
+      }
+
+      auto timeout = std::chrono::duration_cast<std::chrono::nanoseconds>(max_wait);
+      for (const auto &timer : timers)
+      {
+        const auto until_next = timer->time_until_next_call();
+        if (until_next <= std::chrono::nanoseconds::zero())
+        {
+          return std::chrono::nanoseconds::zero();
+        }
+        if (until_next == std::chrono::nanoseconds::max())
+        {
+          continue;
+        }
+        if (until_next < timeout)
+        {
+          timeout = until_next;
+        }
+      }
+      return timeout;
+    }
+
+    std::mutex g_ara_init_mutex;
+    std::atomic<bool> g_ara_runtime_initialized{false};
+
+    void deinitialize_ara_runtime()
+    {
+      std::lock_guard<std::mutex> lock(g_ara_init_mutex);
+      if (g_ara_runtime_initialized.exchange(false))
+      {
+        try
+        {
+          ara::core::Deinitialize();
+        }
+        catch (const std::exception &e)
+        {
+          std::cerr << "[WARN] ara::core::Deinitialize() failed: " << e.what() << std::endl;
+        }
+        catch (...)
+        {
+          std::cerr << "[WARN] ara::core::Deinitialize() failed with unknown exception." << std::endl;
+        }
+      }
+    }
+
+    template <typename T>
+    T declare_parameter_impl(
+        const std::string &node_name,
+        Parameters &node_params,
+        std::mutex &parameters_mutex,
+        const std::string &name,
+        const T &default_value)
+    {
+      std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
+      std::lock_guard<std::mutex> parameters_lock(parameters_mutex);
+
+      auto node_it = node_parameters.find(node_name);
+      if (node_it != node_parameters.end())
+      {
+        auto param_it = node_it->second.find(name);
+        if (param_it != node_it->second.end())
+        {
+          node_params[name] = param_it->second;
+          try
+          {
+            if constexpr (std::is_same_v<T, bool>) return param_it->second.as_bool();
+            else if constexpr (std::is_same_v<T, int>) return param_it->second.as_int();
+            else if constexpr (std::is_same_v<T, int64_t>) return param_it->second.as_int64();
+            else if constexpr (std::is_same_v<T, double>) return param_it->second.as_double();
+            else if constexpr (std::is_same_v<T, std::string>) return param_it->second.as_string();
+            else if constexpr (std::is_same_v<T, std::vector<bool>>) return param_it->second.as_bool_array();
+            else if constexpr (std::is_same_v<T, std::vector<int>>) return param_it->second.as_integer_array();
+            else if constexpr (std::is_same_v<T, std::vector<double>>) return param_it->second.as_double_array();
+            else if constexpr (std::is_same_v<T, std::vector<std::string>>) return param_it->second.as_string_array();
+            else if constexpr (std::is_same_v<T, std::vector<uint8_t>>) return param_it->second.as_byte_array();
+          }
+          catch (...)
+          {
+          }
+        }
+      }
+
+      Parameter p(name, default_value);
+      node_params[name] = p;
+      node_parameters[node_name][name] = p;
+      return default_value;
+    }
+  } // namespace
+
   void lwrcl_signal_handler(int signal)
   {
-    if ((signal == SIGINT || signal == SIGTERM))
+    if (signal == SIGINT || signal == SIGTERM)
     {
       static const char message[] = "SIGINT/SIGTERM received, shutting down...\n";
       (void)::write(STDERR_FILENO, message, sizeof(message) - 1);
       global_stop_flag.store(true);
       s_signal_status = signal;
     }
-  }
-
-  class Node;
-
-  NodeParameters node_parameters;
-  std::mutex node_parameters_mutex;
-
-  namespace
-  {
-    std::chrono::nanoseconds timer_wait_timeout(const std::vector<std::shared_ptr<ITimerBase>> &timers)
-    {
-      const auto max_wait = std::chrono::milliseconds(100);
-      if (timers.empty()) return max_wait;
-
-      auto timeout = std::chrono::duration_cast<std::chrono::nanoseconds>(max_wait);
-      for (const auto &timer : timers)
-      {
-        const auto until_next = timer->time_until_next_call();
-        if (until_next <= std::chrono::nanoseconds::zero()) return std::chrono::nanoseconds::zero();
-        if (until_next == std::chrono::nanoseconds::max()) continue;
-        if (until_next < timeout) timeout = until_next;
-      }
-      return timeout;
-    }
-
-    bool parse_parameter_int(const std::string &text, int &value)
-    {
-      if (text.empty()) return false;
-      char *end = nullptr;
-      errno = 0;
-      long parsed = std::strtol(text.c_str(), &end, 10);
-      if (end == text.c_str() || *end != '\0' || errno == ERANGE ||
-          parsed < INT_MIN || parsed > INT_MAX)
-      {
-        return false;
-      }
-      value = static_cast<int>(parsed);
-      return true;
-    }
-
-    bool parse_parameter_double(const std::string &text, double &value)
-    {
-      if (text.empty()) return false;
-      char *end = nullptr;
-      errno = 0;
-      double parsed = std::strtod(text.c_str(), &end);
-      if (end == text.c_str() || *end != '\0' || errno == ERANGE)
-      {
-        return false;
-      }
-      value = parsed;
-      return true;
-    }
-
-    bool parse_parameter_bool(const std::string &text, bool &value)
-    {
-      std::string lower = text;
-      std::transform(lower.begin(), lower.end(), lower.begin(),
-                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-      if (lower == "true" || lower == "yes" || lower == "on")
-      {
-        value = true;
-        return true;
-      }
-      if (lower == "false" || lower == "no" || lower == "off")
-      {
-        value = false;
-        return true;
-      }
-      return false;
-    }
-
-    Parameter make_parameter_from_yaml_scalar(const std::string &name, const YAML::Node &node)
-    {
-      const std::string text = node.as<std::string>();
-      int int_value{};
-      if (parse_parameter_int(text, int_value)) return Parameter(name, int_value);
-      double double_value{};
-      if (parse_parameter_double(text, double_value)) return Parameter(name, double_value);
-      bool bool_value{};
-      if (parse_parameter_bool(text, bool_value)) return Parameter(name, bool_value);
-      return Parameter(name, text);
-    }
-  }
-
-  Parameter::Parameter(const std::string &name, bool value)
-      : name_(name), string_value_(value ? "true" : "false"), type_(Type::BOOL)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, int value)
-      : name_(name), string_value_(int_to_string(value)), type_(Type::INT)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, double value)
-      : name_(name), string_value_(double_to_string(value)), type_(Type::DOUBLE)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, const std::string &value)
-      : name_(name), string_value_(value), type_(Type::STRING)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, const char *value)
-      : name_(name), string_value_(value), type_(Type::STRING)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, const std::vector<bool> &value)
-      : name_(name), string_value_(vector_to_string(value)), type_(Type::BOOL_ARRAY)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, const std::vector<int> &value)
-      : name_(name), string_value_(vector_to_string(value)), type_(Type::INT_ARRAY)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, const std::vector<double> &value)
-      : name_(name), string_value_(vector_to_string(value)), type_(Type::DOUBLE_ARRAY)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, const std::vector<std::string> &value)
-      : name_(name), string_value_(vector_to_string(value)), type_(Type::STRING_ARRAY)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, std::vector<const char *> &value)
-      : name_(name), string_value_(vector_to_string(value)), type_(Type::STRING_ARRAY)
-  {
-  }
-
-  Parameter::Parameter(const std::string &name, const std::vector<uint8_t> &value)
-      : name_(name), string_value_(vector_to_string(value)), type_(Type::BYTE_ARRAY)
-  {
-  }
-
-  Parameter::Parameter() : name_(), string_value_(), type_(Type::UNKNOWN) {}
-
-  const std::string &Parameter::get_name() const { return name_; }
-
-  bool Parameter::as_bool() const
-  {
-    if (type_ != Type::BOOL)
-    {
-      throw std::runtime_error("Parameter is not a bool");
-    }
-    return string_value_ == "true";
-  }
-
-  int Parameter::as_int() const
-  {
-    if (type_ != Type::INT)
-    {
-      throw std::runtime_error("Parameter is not an int");
-    }
-    int int_value{};
-    std::istringstream iss(string_value_);
-    iss >> int_value;
-    return int_value;
-  }
-
-  double Parameter::as_double() const
-  {
-    if (type_ != Type::DOUBLE)
-    {
-      throw std::runtime_error("Parameter is not a double");
-    }
-    double double_value{};
-    std::istringstream iss(string_value_);
-    iss >> double_value;
-    return double_value;
-  }
-
-  std::string Parameter::as_string() const { return string_value_; }
-
-  std::vector<bool> Parameter::as_bool_array() const
-  {
-    if (type_ != Type::BOOL_ARRAY)
-    {
-      throw std::runtime_error("Parameter is not a bool array");
-    }
-    return string_to_vector<bool>(string_value_);
-  }
-
-  std::vector<int> Parameter::as_integer_array() const
-  {
-    if (type_ != Type::INT_ARRAY)
-    {
-      throw std::runtime_error("Parameter is not an int array");
-    }
-    return string_to_vector<int>(string_value_);
-  }
-
-  std::vector<double> Parameter::as_double_array() const
-  {
-    if (type_ != Type::DOUBLE_ARRAY)
-    {
-      throw std::runtime_error("Parameter is not a double array");
-    }
-    return string_to_vector<double>(string_value_);
-  }
-
-  std::vector<std::string> Parameter::as_string_array() const
-  {
-    if (type_ != Type::STRING_ARRAY)
-    {
-      throw std::runtime_error("Parameter is not a string array");
-    }
-    return string_to_vector<std::string>(string_value_);
-  }
-
-  std::vector<uint8_t> Parameter::as_byte_array() const
-  {
-    if (type_ != Type::BYTE_ARRAY)
-    {
-      throw std::runtime_error("Parameter is not a byte array");
-    }
-    return string_to_vector<uint8_t>(string_value_);
-  }
-
-  std::string Parameter::int_to_string(int value)
-  {
-    std::ostringstream oss;
-    oss << value;
-    return oss.str();
-  }
-
-  std::string Parameter::double_to_string(double value)
-  {
-    std::ostringstream oss;
-    oss << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
-    return oss.str();
-  }
-
-  void log(LogLevel level, const char *format, ...)
-  {
-    va_list args;
-    va_start(args, format);
-
-    std::ostringstream msg;
-    auto now = std::chrono::system_clock::now();
-    auto now_sec = std::chrono::time_point_cast<std::chrono::seconds>(now);
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - now_sec);
-    auto timestamp = std::chrono::system_clock::to_time_t(now);
-    char timestamp_buf[80];
-    struct tm local_time_buf;
-    auto local_time = localtime_r(&timestamp, &local_time_buf);
-    if (local_time != nullptr)
-    {
-      std::strftime(timestamp_buf, sizeof(timestamp_buf), "%Y-%m-%d %H:%M:%S", local_time);
-    }
-    else
-    {
-      std::snprintf(timestamp_buf, sizeof(timestamp_buf), "0000-00-00 00:00:00");
-      ms = std::chrono::milliseconds(0);
-    }
-
-    switch (level)
-    {
-    case DEBUG:
-      msg << "\033[0;36m[DEBUG]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    case INFO:
-      msg << "\033[0;37m[INFO]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    case WARN:
-      msg << "\033[0;33m[WARN]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    case ERROR:
-      msg << "\033[0;31m[ERROR]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    default:
-      msg << "[Unknown log level] [" << timestamp_buf << "." << std::setfill('0') << std::setw(3)
-          << ms.count() << "] ";
-      break;
-    }
-
-    msg << ": ";
-    std::cout << msg.str();
-    vprintf(format, args);
-    std::cout << std::endl;
-
-    va_end(args);
-  }
-
-  Logger::Logger(const std::string &node_name) : node_name_(node_name) {}
-
-  void Logger::log(LogLevel level, const char *format, ...) const
-  {
-    va_list args;
-    va_start(args, format);
-
-    std::ostringstream msg;
-    auto now = std::chrono::system_clock::now();
-    auto now_sec = std::chrono::time_point_cast<std::chrono::seconds>(now);
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - now_sec);
-    auto timestamp = std::chrono::system_clock::to_time_t(now);
-    char timestamp_buf[80];
-    struct tm local_time_buf;
-    auto local_time = localtime_r(&timestamp, &local_time_buf);
-    if (local_time != nullptr)
-    {
-      std::strftime(timestamp_buf, sizeof(timestamp_buf), "%Y-%m-%d %H:%M:%S", local_time);
-    }
-    else
-    {
-      std::snprintf(timestamp_buf, sizeof(timestamp_buf), "0000-00-00 00:00:00");
-      ms = std::chrono::milliseconds(0);
-    }
-
-    switch (level)
-    {
-    case DEBUG:
-      msg << "\033[0;36m[DEBUG]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    case INFO:
-      msg << "\033[0;37m[INFO]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    case WARN:
-      msg << "\033[0;33m[WARN]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    case ERROR:
-      msg << "\033[0;31m[ERROR]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-          << std::setw(3) << ms.count() << "] ";
-      break;
-    default:
-      msg << "[Unknown log level] [" << timestamp_buf << "." << std::setfill('0') << std::setw(3)
-          << ms.count() << "] ";
-      break;
-    }
-
-    msg << "[" << node_name_ << "]: ";
-    std::cout << msg.str();
-    vprintf(format, args);
-    std::cout << std::endl;
-
-    va_end(args);
   }
 
   namespace executors
@@ -420,14 +166,14 @@ namespace lwrcl
 
     void SingleThreadedExecutor::add_node(Node::SharedPtr node)
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (node != nullptr)
-      {
-        nodes_.emplace_back(node);
-      }
-      else
+      if (node == nullptr)
       {
         throw std::runtime_error("Error: Node pointer is null, cannot add to executor.");
+      }
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (std::find(nodes_.begin(), nodes_.end(), node) == nodes_.end())
+      {
+        nodes_.emplace_back(std::move(node));
       }
     }
 
@@ -442,35 +188,32 @@ namespace lwrcl
 
     void SingleThreadedExecutor::clear()
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      for (auto &node : nodes_)
+      std::vector<Node::SharedPtr> nodes_to_clear;
       {
-        if (node != nullptr)
+        std::lock_guard<std::mutex> lock(mutex_);
+        nodes_to_clear.swap(nodes_);
+        stop_flag_.store(true);
+      }
+      for (auto &node : nodes_to_clear)
+      {
+        if (node != nullptr && !node->closed_.load())
         {
-          if (!node->closed_.load())
-          {
-            node->shutdown();
-          }
+          node->shutdown();
         }
       }
-      nodes_.clear();
-      stop_flag_ = true;
     }
 
     void SingleThreadedExecutor::cancel()
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      stop_flag_ = true;
+      stop_flag_.store(true);
     }
 
     void SingleThreadedExecutor::spin()
     {
-      stop_flag_ = false;
+      stop_flag_.store(false);
       while (!global_stop_flag.load() && !stop_flag_.load())
       {
         bool did_work = false;
-        // Snapshot the node list so callbacks run without holding mutex_;
-        // otherwise cancel()/add_node() from a callback would deadlock.
         std::vector<Node::SharedPtr> nodes_snapshot;
         {
           std::lock_guard<std::mutex> lock(mutex_);
@@ -478,12 +221,18 @@ namespace lwrcl
         }
         for (const auto &node : nodes_snapshot)
         {
+          if (stop_flag_.load() || global_stop_flag.load())
+          {
+            break;
+          }
           if (node != nullptr && !node->closed_.load())
           {
-            if (node->try_spin_some()) did_work = true;
+            if (node->try_spin_some())
+            {
+              did_work = true;
+            }
           }
         }
-        // Adaptive sleep: re-poll immediately if work was done, otherwise yield briefly.
         if (!did_work)
         {
           std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -498,15 +247,16 @@ namespace lwrcl
 
     void SingleThreadedExecutor::spin_some()
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      for (const auto& node : nodes_)
+      std::vector<Node::SharedPtr> nodes_snapshot;
       {
-        if (node != nullptr)
+        std::lock_guard<std::mutex> lock(mutex_);
+        nodes_snapshot = nodes_;
+      }
+      for (const auto &node : nodes_snapshot)
+      {
+        if (node != nullptr && !node->closed_.load())
         {
-          if (!node->closed_.load())
-          {
-            lwrcl::spin_some(node);
-          }
+          lwrcl::spin_some(node);
         }
       }
     }
@@ -517,14 +267,14 @@ namespace lwrcl
 
     void MultiThreadedExecutor::add_node(Node::SharedPtr node)
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (node != nullptr)
-      {
-        nodes_.emplace_back(node);
-      }
-      else
+      if (node == nullptr)
       {
         throw std::runtime_error("Error: Node pointer is null, cannot add to executor.");
+      }
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (std::find(nodes_.begin(), nodes_.end(), node) == nodes_.end())
+      {
+        nodes_.emplace_back(std::move(node));
       }
     }
 
@@ -539,39 +289,52 @@ namespace lwrcl
 
     void MultiThreadedExecutor::cancel()
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      for (const auto& node : nodes_)
+      std::vector<Node::SharedPtr> nodes_snapshot;
       {
-        if (node != nullptr)
+        std::lock_guard<std::mutex> lock(mutex_);
+        nodes_snapshot = nodes_;
+        stop_flag_.store(true);
+      }
+      for (const auto &node : nodes_snapshot)
+      {
+        if (node != nullptr && !node->closed_.load())
         {
-          if (!node->closed_.load())
-          {
-            node->stop_spin();
-          }
+          node->stop_spin();
         }
       }
-      stop_flag_ = true;
     }
 
     void MultiThreadedExecutor::clear()
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      for (auto &node : nodes_)
+      std::vector<Node::SharedPtr> nodes_to_clear;
+      std::vector<std::thread> threads_to_join;
       {
-        if (node != nullptr)
+        std::lock_guard<std::mutex> lock(mutex_);
+        nodes_to_clear.swap(nodes_);
+        threads_to_join.swap(threads_);
+        stop_flag_.store(true);
+      }
+      for (auto &node : nodes_to_clear)
+      {
+        if (node != nullptr && !node->closed_.load())
         {
-          if (!node->closed_.load())
-          {
-            node->shutdown();
-          }
-        }
-        else
-        {
-          std::cerr << "[WARN] Node pointer is null in executor clear." << std::endl;
+          node->stop_spin();
         }
       }
-      nodes_.clear();
-      stop_flag_ = true;
+      for (auto &t : threads_to_join)
+      {
+        if (t.joinable() && t.get_id() != std::this_thread::get_id())
+        {
+          t.join();
+        }
+      }
+      for (auto &node : nodes_to_clear)
+      {
+        if (node != nullptr && !node->closed_.load())
+        {
+          node->shutdown();
+        }
+      }
     }
 
     void MultiThreadedExecutor::spin()
@@ -579,17 +342,14 @@ namespace lwrcl
       {
         std::lock_guard<std::mutex> lock(mutex_);
         stop_flag_.store(false);
-        for (auto node : nodes_)
+        for (const auto &node : nodes_)
         {
-          threads_.emplace_back([node]()
-                                {
-        if (node != nullptr) {
-          if (!node->closed_.load()) {
-            lwrcl::spin(node);
-          }
-        } else {
-          std::cerr << "[WARN] Node pointer is null in executor spin." << std::endl;
-        } });
+          threads_.emplace_back([node]() {
+            if (node != nullptr && !node->closed_.load())
+            {
+              lwrcl::spin(node);
+            }
+          });
         }
       }
 
@@ -605,7 +365,6 @@ namespace lwrcl
           thread = std::move(threads_.back());
           threads_.pop_back();
         }
-
         if (thread.joinable())
         {
           thread.join();
@@ -620,8 +379,12 @@ namespace lwrcl
 
     void MultiThreadedExecutor::spin_some()
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      for (const auto& node : nodes_)
+      std::vector<Node::SharedPtr> nodes_snapshot;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        nodes_snapshot = nodes_;
+      }
+      for (const auto &node : nodes_snapshot)
       {
         if (node != nullptr && !node->closed_.load())
         {
@@ -637,489 +400,209 @@ namespace lwrcl
     }
   } // namespace executors
 
-  Time::Time() : nanoseconds_(0) {}
-  Time::Time(int64_t nanoseconds) : nanoseconds_(nanoseconds) {}
-  Time::Time(int32_t seconds, uint32_t nanoseconds)
-      : nanoseconds_(static_cast<int64_t>(seconds) * 1000000000 + nanoseconds)
-  {
-  }
-  int64_t Time::nanoseconds() const { return nanoseconds_; }
-  double Time::seconds() const { return static_cast<double>(nanoseconds_) / 1e9; }
-  Time Time::operator+(const Duration &rhs) const { return Time(nanoseconds_ + rhs.nanoseconds()); }
-  Time Time::operator-(const Duration &rhs) const { return Time(nanoseconds_ - rhs.nanoseconds()); }
-  Duration Time::operator-(const Time &rhs) const
-  {
-    return Duration(nanoseconds_ - rhs.nanoseconds_);
-  }
-  bool Time::operator==(const Time &rhs) const { return nanoseconds_ == rhs.nanoseconds_; }
-  bool Time::operator!=(const Time &rhs) const { return !(*this == rhs); }
-  bool Time::operator<(const Time &rhs) const { return nanoseconds_ < rhs.nanoseconds_; }
-  bool Time::operator<=(const Time &rhs) const { return nanoseconds_ <= rhs.nanoseconds_; }
-  bool Time::operator>(const Time &rhs) const { return nanoseconds_ > rhs.nanoseconds_; }
-  bool Time::operator>=(const Time &rhs) const { return nanoseconds_ >= rhs.nanoseconds_; }
-
-  Duration::Duration() : nanoseconds_(0) {}
-  Duration::Duration(int64_t nanoseconds) : nanoseconds_(nanoseconds) {}
-  Duration::Duration(int32_t seconds, uint32_t nanoseconds)
-      : nanoseconds_(static_cast<int64_t>(seconds) * 1000000000 + nanoseconds)
-  {
-  }
-  int64_t Duration::nanoseconds() const { return nanoseconds_; }
-  double Duration::seconds() const { return static_cast<double>(nanoseconds_) / 1e9; }
-  Duration Duration::operator+(const Duration &rhs) const
-  {
-    return Duration(nanoseconds_ + rhs.nanoseconds());
-  }
-  Duration Duration::operator-(const Duration &rhs) const
-  {
-    return Duration(nanoseconds_ - rhs.nanoseconds());
-  }
-  bool Duration::operator==(const Duration &rhs) const { return nanoseconds_ == rhs.nanoseconds_; }
-  bool Duration::operator!=(const Duration &rhs) const { return !(*this == rhs); }
-  bool Duration::operator<(const Duration &rhs) const { return nanoseconds_ < rhs.nanoseconds_; }
-  bool Duration::operator<=(const Duration &rhs) const { return nanoseconds_ <= rhs.nanoseconds_; }
-  bool Duration::operator>(const Duration &rhs) const { return nanoseconds_ > rhs.nanoseconds_; }
-  bool Duration::operator>=(const Duration &rhs) const { return nanoseconds_ >= rhs.nanoseconds_; }
-
-  // Clock implementation
-  Clock::Clock(ClockType type) : type_(type) {}
-  Time Clock::now()
-  {
-    switch (type_)
-    {
-    case ClockType::SYSTEM_TIME:
-      return Time(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                      std::chrono::system_clock::now().time_since_epoch())
-                      .count());
-    case ClockType::STEADY_TIME:
-      return Time(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                      std::chrono::steady_clock::now().time_since_epoch())
-                      .count());
-    default:
-      throw std::runtime_error("Unsupported clock type.");
-    }
-  }
-  Clock::ClockType Clock::get_clock_type() const { return type_; }
-
-  // Rate implementation
-  Rate::Rate(double rate_hz, Clock::SharedPtr clock)
-      : Rate(period_from_rate_hz(rate_hz), std::move(clock))
-  {
-  }
-
-  Rate::Rate(const Duration &period, Clock::SharedPtr clock)
-      : period_(period),
-        clock_(clock ? clock : std::make_shared<Clock>(Clock::ClockType::SYSTEM_TIME)),
-        next_time_(clock_->now())
-  {
-    if (period_.nanoseconds() <= 0)
-    {
-      throw std::invalid_argument("period must be greater than zero");
-    }
-  }
-
-  bool Rate::sleep()
-  {
-    auto now = clock_->now();
-    auto next_interval = next_time_ + period_;
-    if (now < next_time_)
-    {
-      next_interval = now + period_;
-    }
-    next_time_ = next_time_ + period_;
-
-    if (next_interval <= now)
-    {
-      if (now > next_interval + period_)
-      {
-        next_time_ = now + period_;
-      }
-      return false;
-    }
-
-    const int64_t sleep_ns = (next_interval - now).nanoseconds();
-    std::this_thread::sleep_for(std::chrono::nanoseconds(sleep_ns));
-    return true;
-  }
-
-  Clock::ClockType Rate::get_type() const { return clock_->get_clock_type(); }
-
-  void Rate::reset() { next_time_ = clock_->now(); }
-
-  std::chrono::nanoseconds Rate::period() const
-  {
-    return std::chrono::nanoseconds(period_.nanoseconds());
-  }
-
-  // WallRate implementation
-  WallRate::WallRate(double rate_hz)
-      : WallRate(period_from_rate_hz(rate_hz))
-  {
-  }
-
-  WallRate::WallRate(const Duration &period)
-      : period_(period),
-        clock_(std::make_shared<Clock>(Clock::ClockType::STEADY_TIME)),
-        next_time_(clock_->now())
-  {
-    if (period_.nanoseconds() <= 0)
-    {
-      throw std::invalid_argument("period must be greater than zero");
-    }
-  }
-
-  bool WallRate::sleep()
-  {
-    auto now = clock_->now();
-    auto next_interval = next_time_ + period_;
-    if (now < next_time_)
-    {
-      next_interval = now + period_;
-    }
-    next_time_ = next_time_ + period_;
-
-    if (next_interval <= now)
-    {
-      if (now > next_interval + period_)
-      {
-        next_time_ = now + period_;
-      }
-      return false;
-    }
-
-    const int64_t sleep_ns = (next_interval - now).nanoseconds();
-    std::this_thread::sleep_for(std::chrono::nanoseconds(sleep_ns));
-    return true;
-  }
-
-  Clock::ClockType WallRate::get_type() const { return clock_->get_clock_type(); }
-
-  void WallRate::reset() { next_time_ = clock_->now(); }
-
-  std::chrono::nanoseconds WallRate::period() const
-  {
-    return std::chrono::nanoseconds(period_.nanoseconds());
-  }
-
-  // Node constructors - Adaptive AUTOSAR backend uses AutosarDomainParticipant
   Node::Node(int domain_id)
-      : closed_(false)
-      , participant_(std::make_shared<AutosarDomainParticipant>(
-            static_cast<uint32_t>(domain_id)))
-      , callback_mutex_(std::make_shared<std::mutex>())
-      , node_cv_(std::make_shared<std::condition_variable>())
-      , node_cv_mutex_(std::make_shared<std::mutex>())
-      , node_data_pending_(std::make_shared<std::atomic<bool>>(false))
-      , clock_(std::make_unique<Clock>())
-      , name_("lwrcl_default_node")
-      , namespace_("")
-      , node_options_()
-      , stop_flag_(false)
-      , participant_owned_(true)
-      , parameters_()
-  {
-  }
+      : Node(domain_id, "lwrcl_default_node", "", NodeOptions()) {}
 
   Node::Node(int domain_id, const std::string &name)
-      : closed_(false)
-      , participant_(std::make_shared<AutosarDomainParticipant>(
-            static_cast<uint32_t>(domain_id)))
-      , callback_mutex_(std::make_shared<std::mutex>())
-      , node_cv_(std::make_shared<std::condition_variable>())
-      , node_cv_mutex_(std::make_shared<std::mutex>())
-      , node_data_pending_(std::make_shared<std::atomic<bool>>(false))
-      , clock_(std::make_unique<Clock>())
-      , name_(name)
-      , namespace_("")
-      , node_options_()
-      , stop_flag_(false)
-      , participant_owned_(true)
-      , parameters_()
-  {
-  }
+      : Node(domain_id, name, "", NodeOptions()) {}
 
   Node::Node(int domain_id, const std::string &name, const std::string &ns)
-      : closed_(false)
-      , participant_(std::make_shared<AutosarDomainParticipant>(
-            static_cast<uint32_t>(domain_id)))
-      , callback_mutex_(std::make_shared<std::mutex>())
-      , node_cv_(std::make_shared<std::condition_variable>())
-      , node_cv_mutex_(std::make_shared<std::mutex>())
-      , node_data_pending_(std::make_shared<std::atomic<bool>>(false))
-      , clock_(std::make_unique<Clock>())
-      , name_(name)
-      , namespace_(ns)
-      , node_options_()
-      , stop_flag_(false)
-      , participant_owned_(true)
-      , parameters_()
-  {
-  }
+      : Node(domain_id, name, ns, NodeOptions()) {}
 
   Node::Node(int domain_id, const std::string &name, const std::string &ns, const NodeOptions &options)
-      : closed_(false)
-      , participant_(std::make_shared<AutosarDomainParticipant>(
-            static_cast<uint32_t>(domain_id)))
-      , callback_mutex_(std::make_shared<std::mutex>())
-      , node_cv_(std::make_shared<std::condition_variable>())
-      , node_cv_mutex_(std::make_shared<std::mutex>())
-      , node_data_pending_(std::make_shared<std::atomic<bool>>(false))
-      , clock_(std::make_unique<Clock>())
-      , name_(name)
-      , namespace_(ns)
-      , node_options_(options)
-      , stop_flag_(false)
-      , participant_owned_(true)
-      , parameters_()
+      : closed_(false),
+        participant_(std::make_shared<AutosarDomainParticipant>(static_cast<uint32_t>(domain_id))),
+        callback_mutex_(std::make_shared<std::mutex>()),
+        node_cv_(std::make_shared<std::condition_variable>()),
+        node_cv_mutex_(std::make_shared<std::mutex>()),
+        node_data_pending_(std::make_shared<std::atomic<bool>>(false)),
+        clock_(std::make_shared<Clock>()),
+        name_(name),
+        namespace_(ns),
+        node_options_(options),
+        stop_flag_(false),
+        participant_owned_(true),
+        parameters_()
   {
+    register_active_node(this);
   }
 
   Node::Node(const std::string &name)
-      : closed_(false)
-      , participant_(std::make_shared<AutosarDomainParticipant>(0))
-      , callback_mutex_(std::make_shared<std::mutex>())
-      , node_cv_(std::make_shared<std::condition_variable>())
-      , node_cv_mutex_(std::make_shared<std::mutex>())
-      , node_data_pending_(std::make_shared<std::atomic<bool>>(false))
-      , clock_(std::make_unique<Clock>())
-      , name_(name)
-      , namespace_("")
-      , node_options_()
-      , stop_flag_(false)
-      , participant_owned_(true)
-      , parameters_()
-  {
-  }
+      : Node(get_default_domain_id(), name, "", NodeOptions()) {}
 
   Node::Node(const std::string &name, const std::string &ns)
-      : closed_(false)
-      , participant_(std::make_shared<AutosarDomainParticipant>(0))
-      , callback_mutex_(std::make_shared<std::mutex>())
-      , node_cv_(std::make_shared<std::condition_variable>())
-      , node_cv_mutex_(std::make_shared<std::mutex>())
-      , node_data_pending_(std::make_shared<std::atomic<bool>>(false))
-      , clock_(std::make_unique<Clock>())
-      , name_(name)
-      , namespace_(ns)
-      , node_options_()
-      , stop_flag_(false)
-      , participant_owned_(true)
-      , parameters_()
-  {
-  }
+      : Node(get_default_domain_id(), name, ns, NodeOptions()) {}
 
   Node::Node(const std::string &name, const std::string &ns, const NodeOptions &options)
-      : closed_(false)
-      , participant_(std::make_shared<AutosarDomainParticipant>(0))
-      , callback_mutex_(std::make_shared<std::mutex>())
-      , node_cv_(std::make_shared<std::condition_variable>())
-      , node_cv_mutex_(std::make_shared<std::mutex>())
-      , node_data_pending_(std::make_shared<std::atomic<bool>>(false))
-      , clock_(std::make_unique<Clock>())
-      , name_(name)
-      , namespace_(ns)
-      , node_options_(options)
-      , stop_flag_(false)
-      , participant_owned_(true)
-      , parameters_()
-  {
-  }
+      : Node(get_default_domain_id(), name, ns, options) {}
 
   Node::Node(std::shared_ptr<AutosarDomainParticipant> participant)
-      : closed_(false)
-      , participant_(participant)
-      , callback_mutex_(std::make_shared<std::mutex>())
-      , node_cv_(std::make_shared<std::condition_variable>())
-      , node_cv_mutex_(std::make_shared<std::mutex>())
-      , node_data_pending_(std::make_shared<std::atomic<bool>>(false))
-      , clock_(std::make_unique<Clock>())
-      , name_("lwrcl_default_node")
-      , namespace_("")
-      , node_options_()
-      , stop_flag_(false)
-      , participant_owned_(false)
-      , parameters_()
+      : Node(std::move(participant), "lwrcl_default_node", "") {}
+
+  Node::Node(std::shared_ptr<AutosarDomainParticipant> participant, const std::string &name)
+      : Node(std::move(participant), name, "") {}
+
+  Node::Node(std::shared_ptr<AutosarDomainParticipant> participant, const std::string &name, const std::string &ns)
+      : closed_(false),
+        participant_(std::move(participant)),
+        callback_mutex_(std::make_shared<std::mutex>()),
+        node_cv_(std::make_shared<std::condition_variable>()),
+        node_cv_mutex_(std::make_shared<std::mutex>()),
+        node_data_pending_(std::make_shared<std::atomic<bool>>(false)),
+        clock_(std::make_shared<Clock>()),
+        name_(name),
+        namespace_(ns),
+        node_options_(),
+        stop_flag_(false),
+        participant_owned_(false),
+        parameters_()
   {
     if (!participant_)
     {
       throw std::runtime_error("Domain participant pointer is null");
     }
+    register_active_node(this);
   }
 
-  Node::Node(
-      std::shared_ptr<AutosarDomainParticipant> participant, const std::string &name)
-      : closed_(false)
-      , participant_(participant)
-      , callback_mutex_(std::make_shared<std::mutex>())
-      , node_cv_(std::make_shared<std::condition_variable>())
-      , node_cv_mutex_(std::make_shared<std::mutex>())
-      , node_data_pending_(std::make_shared<std::atomic<bool>>(false))
-      , clock_(std::make_unique<Clock>())
-      , name_(name)
-      , namespace_("")
-      , node_options_()
-      , stop_flag_(false)
-      , participant_owned_(false)
-      , parameters_()
+  Node::~Node()
   {
-    if (!participant_)
-    {
-      throw std::runtime_error("Domain participant pointer is null");
-    }
+    unregister_active_node(this);
+    shutdown();
   }
-
-  Node::Node(
-      std::shared_ptr<AutosarDomainParticipant> participant, const std::string &name, const std::string &ns)
-      : closed_(false)
-      , participant_(participant)
-      , callback_mutex_(std::make_shared<std::mutex>())
-      , node_cv_(std::make_shared<std::condition_variable>())
-      , node_cv_mutex_(std::make_shared<std::mutex>())
-      , node_data_pending_(std::make_shared<std::atomic<bool>>(false))
-      , clock_(std::make_unique<Clock>())
-      , name_(name)
-      , namespace_(ns)
-      , node_options_()
-      , stop_flag_(false)
-      , participant_owned_(false)
-      , parameters_()
-  {
-    if (!participant_)
-    {
-      throw std::runtime_error("Domain participant pointer is null");
-    }
-  }
-
-  Node::~Node() { shutdown(); }
 
   std::shared_ptr<Node> Node::make_shared(int domain_id)
   {
-    auto node = std::shared_ptr<Node>(new Node(domain_id), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(domain_id);
   }
 
   std::shared_ptr<Node> Node::make_shared(int domain_id, const std::string &name)
   {
-    auto node = std::shared_ptr<Node>(new Node(domain_id, name), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(domain_id, name);
   }
 
   std::shared_ptr<Node> Node::make_shared(const std::string &name)
   {
-    auto node = std::shared_ptr<Node>(new Node(name), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(name);
   }
 
-  std::shared_ptr<Node> Node::make_shared(
-      std::shared_ptr<AutosarDomainParticipant> participant)
+  std::shared_ptr<Node> Node::make_shared(std::shared_ptr<AutosarDomainParticipant> participant)
   {
-    auto node = std::shared_ptr<Node>(new Node(participant), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(std::move(participant));
   }
 
   std::shared_ptr<Node> Node::make_shared(
       std::shared_ptr<AutosarDomainParticipant> participant, const std::string &name)
   {
-    auto node = std::shared_ptr<Node>(new Node(participant, name), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(std::move(participant), name);
   }
 
   std::shared_ptr<Node> Node::make_shared(int domain_id, const std::string &name, const std::string &ns)
   {
-    auto node = std::shared_ptr<Node>(new Node(domain_id, name, ns), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(domain_id, name, ns);
   }
 
-  std::shared_ptr<Node> Node::make_shared(int domain_id, const std::string &name, const std::string &ns, const NodeOptions &options)
+  std::shared_ptr<Node> Node::make_shared(
+      int domain_id, const std::string &name, const std::string &ns, const NodeOptions &options)
   {
-    auto node = std::shared_ptr<Node>(new Node(domain_id, name, ns, options), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(domain_id, name, ns, options);
   }
 
   std::shared_ptr<Node> Node::make_shared(const std::string &name, const std::string &ns)
   {
-    auto node = std::shared_ptr<Node>(new Node(name, ns), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(name, ns);
   }
 
-  std::shared_ptr<Node> Node::make_shared(const std::string &name, const std::string &ns, const NodeOptions &options)
+  std::shared_ptr<Node> Node::make_shared(
+      const std::string &name, const std::string &ns, const NodeOptions &options)
   {
-    auto node = std::shared_ptr<Node>(new Node(name, ns, options), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(name, ns, options);
   }
 
   std::shared_ptr<Node> Node::make_shared(
       std::shared_ptr<AutosarDomainParticipant> participant, const std::string &name, const std::string &ns)
   {
-    auto node = std::shared_ptr<Node>(new Node(participant, name, ns), [](Node *node)
-                                      { delete node; });
-    return node;
+    return std::make_shared<Node>(std::move(participant), name, ns);
   }
 
-  std::shared_ptr<AutosarDomainParticipant> Node::get_participant() const
-  {
-    return participant_;
-  }
-
+  std::shared_ptr<AutosarDomainParticipant> Node::get_participant() const { return participant_; }
   const std::string &Node::get_name() const { return name_; }
-
   const std::string &Node::get_namespace() const { return namespace_; }
 
-  std::string Node::get_fully_qualified_name() const {
-    if (namespace_.empty()) {
+  std::string Node::get_fully_qualified_name() const
+  {
+    if (namespace_.empty() || namespace_ == "/")
+    {
       return "/" + name_;
     }
     std::string ns = namespace_;
-    if (ns.front() != '/') {
+    if (ns.front() != '/')
+    {
       ns = "/" + ns;
     }
-    if (ns.back() == '/') {
+    if (ns.back() == '/')
+    {
       ns.pop_back();
     }
     return ns + "/" + name_;
   }
 
   const Node::NodeOptions &Node::get_node_options() const { return node_options_; }
-
   Logger Node::get_logger() const { return Logger(name_); }
 
   void Node::spin()
   {
-    stop_flag_ = false;
+    stop_flag_.store(false);
 
-    std::vector<std::shared_ptr<ISubscription>> subs;
-    for (auto &sub : subscription_list_) subs.push_back(sub);
+    std::vector<std::shared_ptr<ISubscription>> attached_subs;
+    auto sync_subscriptions = [&]() {
+      std::vector<std::shared_ptr<ISubscription>> current_subs;
+      {
+        std::lock_guard<std::mutex> lock(entity_list_mutex_);
+        for (const auto &sub : subscription_list_)
+        {
+          current_subs.push_back(sub);
+        }
+      }
+      for (const auto &sub : current_subs)
+      {
+        if (std::find(attached_subs.begin(), attached_subs.end(), sub) == attached_subs.end())
+        {
+          sub->add_to_waitset(node_cv_, node_cv_mutex_, node_data_pending_);
+          attached_subs.push_back(sub);
+        }
+      }
+    };
 
-    // Register shared wakeup condition variable with all subscriptions.
-    // Stops per-subscription threads; callbacks are invoked directly.
-    for (auto &sub : subs) sub->add_to_waitset(node_cv_, node_cv_mutex_, node_data_pending_);
+    sync_subscriptions();
 
     while (!closed_.load() && !global_stop_flag.load() && !stop_flag_.load())
     {
+      sync_subscriptions();
+
       std::vector<std::shared_ptr<ITimerBase>> timers;
       {
         std::lock_guard<std::mutex> lock(timer_list_mutex_);
-        for (auto &timer : timer_list_) timers.push_back(timer);
+        for (const auto &timer : timer_list_)
+        {
+          timers.push_back(timer);
+        }
       }
       {
         std::unique_lock<std::mutex> lk(*node_cv_mutex_);
         node_cv_->wait_for(lk, timer_wait_timeout(timers),
-            [this]() { return node_data_pending_->load() || closed_.load()
-                        || global_stop_flag.load() || stop_flag_.load(); });
+                           [this]() {
+                             return node_data_pending_->load() || closed_.load() ||
+                                    global_stop_flag.load() || stop_flag_.load();
+                           });
       }
-      if (stop_flag_.load() || global_stop_flag.load()) break;
+      if (stop_flag_.load() || global_stop_flag.load() || closed_.load())
+      {
+        break;
+      }
+
       if (node_data_pending_->exchange(false))
       {
-        for (auto &sub : subs)
+        for (const auto &sub : attached_subs)
         {
           try
           {
@@ -1135,7 +618,7 @@ namespace lwrcl
           }
         }
       }
-      for (auto &timer : timers)
+      for (const auto &timer : timers)
       {
         try
         {
@@ -1160,15 +643,28 @@ namespace lwrcl
 
   void Node::stop_spin()
   {
-    stop_flag_ = true;
-    // Wake the spin() cv so it exits immediately.
-    if (node_cv_) node_cv_->notify_all();
+    {
+      std::lock_guard<std::mutex> lk(*node_cv_mutex_);
+      stop_flag_.store(true);
+    }
+    if (node_cv_)
+    {
+      node_cv_->notify_all();
+    }
   }
 
   bool Node::try_spin_some()
   {
     bool did_work = false;
-    for (auto &sub : subscription_list_)
+    std::vector<std::shared_ptr<ISubscription>> subs;
+    {
+      std::lock_guard<std::mutex> lock(entity_list_mutex_);
+      for (const auto &sub : subscription_list_)
+      {
+        subs.push_back(sub);
+      }
+    }
+    for (const auto &sub : subs)
     {
       if (sub->invoke_if_data())
       {
@@ -1178,9 +674,12 @@ namespace lwrcl
     std::vector<std::shared_ptr<ITimerBase>> timers;
     {
       std::lock_guard<std::mutex> lock(timer_list_mutex_);
-      for (auto &timer : timer_list_) timers.push_back(timer);
+      for (const auto &timer : timer_list_)
+      {
+        timers.push_back(timer);
+      }
     }
-    for (auto &timer : timers)
+    for (const auto &timer : timers)
     {
       if (timer->execute_if_ready())
       {
@@ -1197,33 +696,50 @@ namespace lwrcl
 
   void Node::shutdown()
   {
-    if (closed_.exchange(true)) return;
+    if (closed_.exchange(true))
+    {
+      return;
+    }
     stop_spin();
-    publisher_list_.clear();
-    for (auto &subscriber : subscription_list_)
+
+    std::forward_list<std::shared_ptr<IPublisher>> pubs;
+    std::forward_list<std::shared_ptr<ISubscription>> subs;
+    std::forward_list<std::shared_ptr<IService>> srvs;
+    std::forward_list<std::shared_ptr<IClient>> clis;
+    {
+      std::lock_guard<std::mutex> lock(entity_list_mutex_);
+      pubs.swap(publisher_list_);
+      subs.swap(subscription_list_);
+      srvs.swap(service_list_);
+      clis.swap(client_list_);
+    }
+
+    pubs.clear();
+    for (auto &subscriber : subs)
     {
       subscriber->stop();
     }
-    subscription_list_.clear();
+    subs.clear();
+
     {
       std::lock_guard<std::mutex> lock(timer_list_mutex_);
       for (auto &timer : timer_list_)
       {
-        std::static_pointer_cast<TimerBase>(timer)->stop();
+        timer->stop();
       }
       timer_list_.clear();
     }
 
-    for (auto &service : service_list_)
+    for (auto &service : srvs)
     {
       service->stop();
     }
-    service_list_.clear();
-    for (auto &client : client_list_)
+    srvs.clear();
+    for (auto &client : clis)
     {
       client->stop();
     }
-    client_list_.clear();
+    clis.clear();
   }
 
   Clock::SharedPtr Node::get_clock() { return clock_; }
@@ -1232,9 +748,6 @@ namespace lwrcl
   {
     for (const auto &param : parameters)
     {
-      std::string node_name = this->get_name();
-      std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-      std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
       if (!param)
       {
         throw std::runtime_error("Parameter pointer is null");
@@ -1244,29 +757,20 @@ namespace lwrcl
       {
         throw std::runtime_error("Parameter type is invalid");
       }
-      std::string param_name = parameter->get_name();
+      const std::string node_name = this->get_name();
+      const std::string param_name = parameter->get_name();
 
-      auto node_it = node_parameters.find(node_name);
-      if (node_it != node_parameters.end())
+      std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
+      std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
+
+      if (parameters_.find(param_name) == parameters_.end() &&
+          !node_options_.allow_undeclared_parameters())
       {
-        Parameters &params = node_it->second;
-
-        if (params.find(param_name) != params.end())
-        {
-          params[param_name] = *parameter;
-          parameters_[param_name] = *parameter;
-
-          std::cout << "Parameter updated: " << param_name << std::endl;
-        }
-        else
-        {
-          throw std::runtime_error("Parameter not found");
-        }
+        throw std::runtime_error("Parameter not found: " + param_name);
       }
-      else
-      {
-        throw std::runtime_error("Node not found");
-      }
+
+      parameters_[param_name] = *parameter;
+      node_parameters[node_name][param_name] = *parameter;
     }
   }
 
@@ -1281,244 +785,59 @@ namespace lwrcl
     set_parameters(base_params);
   }
 
-  void Node::declare_parameter(const std::string &name, const bool &default_value)
+  bool Node::declare_parameter(const std::string &name, const bool &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(get_name(), parameters_, parameters_mutex_, name, default_value);
   }
 
-  void Node::declare_parameter(const std::string &name, const int &default_value)
+  int Node::declare_parameter(const std::string &name, const int &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(get_name(), parameters_, parameters_mutex_, name, default_value);
   }
 
-  void Node::declare_parameter(const std::string &name, const double &default_value)
+  int64_t Node::declare_parameter(const std::string &name, const int64_t &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(get_name(), parameters_, parameters_mutex_, name, default_value);
   }
 
-  void Node::declare_parameter(const std::string &name, const std::string &default_value)
+  double Node::declare_parameter(const std::string &name, const double &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(get_name(), parameters_, parameters_mutex_, name, default_value);
   }
 
-  void Node::declare_parameter(const std::string &name, const char *default_value)
+  std::string Node::declare_parameter(const std::string &name, const std::string &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(get_name(), parameters_, parameters_mutex_, name, default_value);
   }
 
-  void Node::declare_parameter(const std::string &name, const std::vector<bool> default_value)
+  std::string Node::declare_parameter(const std::string &name, const char *default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter(name, std::string(default_value ? default_value : ""));
   }
 
-  void Node::declare_parameter(const std::string &name, const std::vector<int> default_value)
+  std::vector<bool> Node::declare_parameter(const std::string &name, const std::vector<bool> &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(get_name(), parameters_, parameters_mutex_, name, default_value);
   }
 
-  void Node::declare_parameter(const std::string &name, const std::vector<double> default_value)
+  std::vector<int> Node::declare_parameter(const std::string &name, const std::vector<int> &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(get_name(), parameters_, parameters_mutex_, name, default_value);
   }
 
-  void Node::declare_parameter(const std::string &name, const std::vector<std::string> default_value)
+  std::vector<double> Node::declare_parameter(const std::string &name, const std::vector<double> &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
-
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+    return declare_parameter_impl(get_name(), parameters_, parameters_mutex_, name, default_value);
   }
 
-  void Node::declare_parameter(const std::string &name, const std::vector<uint8_t> default_value)
+  std::vector<std::string> Node::declare_parameter(const std::string &name, const std::vector<std::string> &default_value)
   {
-    std::string node_name = this->get_name();
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
+    return declare_parameter_impl(get_name(), parameters_, parameters_mutex_, name, default_value);
+  }
 
-    auto node_it = node_parameters.find(node_name);
-    if (node_it != node_parameters.end())
-    {
-      const Parameters &params = node_it->second;
-      auto param_it = params.find(name);
-      if (param_it != params.end())
-      {
-        Parameter param_value = param_it->second;
-        parameters_[name] = param_value;
-        node_parameters[node_name][name] = param_value;
-        return;
-      }
-    }
-
-    parameters_[name] = Parameter(name, default_value);
-    node_parameters[node_name][name] = Parameter(name, default_value);
+  std::vector<uint8_t> Node::declare_parameter(const std::string &name, const std::vector<uint8_t> &default_value)
+  {
+    return declare_parameter_impl(get_name(), parameters_, parameters_mutex_, name, default_value);
   }
 
   Parameter Node::get_parameter(const std::string &name) const
@@ -1529,99 +848,79 @@ namespace lwrcl
     {
       return it->second;
     }
-    else
-    {
-      throw std::runtime_error("Parameter not found");
-    }
+    throw std::runtime_error("Parameter not found: " + name);
   }
 
-  void Node::get_parameter(const std::string &name, bool &bool_data) const
+  bool Node::get_parameter(const std::string &name, bool &bool_data) const
   {
     std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
     auto it = parameters_.find(name);
-    if (it != parameters_.end())
+    if (it == parameters_.end())
     {
-      Parameter param = it->second;
-      bool_data = param.as_bool();
+      throw std::runtime_error("Parameter not found: " + name);
     }
-    else
-    {
-      throw std::runtime_error("Parameter not found");
-    }
+    bool_data = it->second.as_bool();
+    return true;
   }
 
-  void Node::get_parameter(const std::string &name, int &int_data) const
+  bool Node::get_parameter(const std::string &name, int &int_data) const
   {
     std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
     auto it = parameters_.find(name);
-    if (it != parameters_.end())
+    if (it == parameters_.end())
     {
-      Parameter param = it->second;
-      int_data = param.as_int();
+      throw std::runtime_error("Parameter not found: " + name);
     }
-    else
-    {
-      throw std::runtime_error("Parameter not found");
-    }
+    int_data = it->second.as_int();
+    return true;
   }
 
-  void Node::get_parameter(const std::string &name, double &double_data) const
+  bool Node::get_parameter(const std::string &name, int64_t &int_data) const
   {
     std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
     auto it = parameters_.find(name);
-    if (it != parameters_.end())
+    if (it == parameters_.end())
     {
-      Parameter param = it->second;
-      double_data = param.as_double();
+      throw std::runtime_error("Parameter not found: " + name);
     }
-    else
-    {
-      throw std::runtime_error("Parameter not found");
-    }
+    int_data = it->second.as_int64();
+    return true;
   }
 
-  void Node::get_parameter(const std::string &name, std::string &string_data) const
+  bool Node::get_parameter(const std::string &name, double &double_data) const
   {
     std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
     auto it = parameters_.find(name);
-    if (it != parameters_.end())
+    if (it == parameters_.end())
     {
-      Parameter param = it->second;
-      string_data = param.as_string();
+      throw std::runtime_error("Parameter not found: " + name);
     }
-    else
-    {
-      throw std::runtime_error("Parameter not found");
-    }
+    double_data = it->second.as_double();
+    return true;
   }
 
-  namespace
+  bool Node::get_parameter(const std::string &name, std::string &string_data) const
   {
-    std::atomic<bool> ara_runtime_initialized{false};
-
-    // ara::core::Deinitialize() must run only after every ara::com object
-    // (proxies/skeletons held by nodes, publishers, subscriptions) has been
-    // destroyed. lwrcl::shutdown() is called while nodes are still alive
-    // (rclcpp idiom: shutdown() stops spinning, objects are destroyed later),
-    // so deinitialization is deferred to process exit and runs exactly once.
-    void deinitialize_ara_runtime()
+    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
+    auto it = parameters_.find(name);
+    if (it == parameters_.end())
     {
-      if (ara_runtime_initialized.exchange(false))
-      {
-        try
-        {
-          ara::core::Deinitialize();
-        }
-        catch (const std::exception &e)
-        {
-          std::cerr << "[WARN] ara::core::Deinitialize() failed: " << e.what() << std::endl;
-        }
-        catch (...)
-        {
-          std::cerr << "[WARN] ara::core::Deinitialize() failed with unknown exception." << std::endl;
-        }
-      }
+      throw std::runtime_error("Parameter not found: " + name);
     }
+    string_data = it->second.as_string();
+    return true;
+  }
+
+  bool Node::get_parameter(const std::string &name, Parameter &param) const
+  {
+    std::lock_guard<std::mutex> parameters_lock(parameters_mutex_);
+    auto it = parameters_.find(name);
+    if (it == parameters_.end())
+    {
+      return false;
+    }
+    param = it->second;
+    return true;
   }
 
   void init(int argc, char *argv[])
@@ -1632,48 +931,39 @@ namespace lwrcl
     const bool should_skip_ara_core_init =
         skip_ara_core_init != nullptr && std::string(skip_ara_core_init) == "1";
 
-    // Initialize Adaptive AUTOSAR runtime (once per process). Unit tests can
-    // skip ara::core lifecycle setup to avoid platform-runtime shutdown hooks
-    // while still exercising the lwrcl/ara::com communication path.
-    if (!should_skip_ara_core_init && !ara_runtime_initialized.load())
+    if (!should_skip_ara_core_init)
     {
-      auto ara_result = ara::core::Initialize();
-      if (!ara_result.HasValue()) {
-        std::cerr << "[WARN] ara::core::Initialize() failed, continuing without AUTOSAR runtime." << std::endl;
-      }
-      else
+      std::lock_guard<std::mutex> lock(g_ara_init_mutex);
+      if (!g_ara_runtime_initialized.load())
       {
-        ara_runtime_initialized.store(true);
-        std::atexit(deinitialize_ara_runtime);
+        auto ara_result = ara::core::Initialize();
+        if (!ara_result.HasValue())
+        {
+          std::cerr << "[WARN] ara::core::Initialize() failed, continuing without AUTOSAR runtime."
+                    << std::endl;
+        }
+        else
+        {
+          g_ara_runtime_initialized.store(true);
+          std::atexit(deinitialize_ara_runtime);
+        }
       }
     }
 
-    if (std::signal(SIGINT, lwrcl_signal_handler) == SIG_ERR)
+    struct sigaction sa{};
+    sa.sa_handler = lwrcl_signal_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    if (sigaction(SIGINT, &sa, nullptr) != 0 || sigaction(SIGTERM, &sa, nullptr) != 0)
     {
       throw std::runtime_error("Failed to set signal handler.");
     }
-    if (std::signal(SIGTERM, lwrcl_signal_handler) == SIG_ERR)
-    {
-      throw std::runtime_error("Failed to set signal handler.");
-    }
 
-    try
+    std::string params_file_path = get_params_file_path(argc, argv);
+    if (!params_file_path.empty())
     {
-      std::string params_file_path = get_params_file_path(argc, argv);
-
-      if (!params_file_path.empty())
-      {
-        std::cout << "Loading parameters from file: " << params_file_path << std::endl;
-        load_parameters(params_file_path);
-      }
-    }
-    catch (const YAML::Exception &)
-    {
-      throw std::runtime_error("Error parsing YAML file");
-    }
-    catch (const std::exception &e)
-    {
-      throw std::runtime_error(e.what());
+      std::cout << "Loading parameters from file: " << params_file_path << std::endl;
+      load_parameters(params_file_path);
     }
   }
 
@@ -1681,128 +971,40 @@ namespace lwrcl
 
   void spin(std::shared_ptr<Node> node)
   {
-    if (node != nullptr)
-    {
-      if (!node->closed_.load())
-      {
-        node->spin();
-      }
-    }
-    else
+    if (node == nullptr)
     {
       throw std::runtime_error("Node pointer is invalid!");
+    }
+    if (!node->closed_.load())
+    {
+      node->spin();
     }
   }
 
-  void stop_spin() { global_stop_flag.store(true); }
+  void stop_spin()
+  {
+    global_stop_flag.store(true);
+    wake_all_active_nodes();
+  }
 
   void spin_some(std::shared_ptr<Node> node)
   {
-    if (node != nullptr)
-    {
-      if (!node->closed_.load())
-      {
-        node->spin_some();
-      }
-    }
-    else
+    if (node == nullptr)
     {
       throw std::runtime_error("Node pointer is invalid!");
+    }
+    if (!node->closed_.load())
+    {
+      node->spin_some();
     }
   }
 
   void shutdown()
   {
     global_stop_flag.store(true);
-    // Note: ara::core::Deinitialize() is intentionally NOT called here.
-    // Nodes (and their ara::com proxies/skeletons) are typically still alive
-    // when shutdown() is invoked; deinitialization happens at process exit
-    // (registered via std::atexit in init()).
+    wake_all_active_nodes();
+    // ara::core::Deinitialize() is deferred via std::atexit() so nodes still alive
+    // at lwrcl::shutdown() can cleanly release ara::com proxies/skeletons first.
   }
-
-  std::string get_params_file_path(int argc, char *argv[])
-  {
-    if (argc < 2)
-    {
-      return "";
-    }
-
-    bool found_ros_args = false;
-
-    for (int i = 1; i < argc; ++i)
-    {
-      if (std::string(argv[i]) == "--ros-args")
-      {
-        found_ros_args = true;
-      }
-      else if (
-          found_ros_args &&
-          (std::string(argv[i]) == "--params-file" || std::string(argv[i]) == "--param-file"))
-      {
-        if (i + 1 < argc)
-        {
-          return std::string(argv[i + 1]);
-        }
-        else
-        {
-          return "";
-        }
-      }
-    }
-
-    return "";
-  }
-
-  void load_parameters(const std::string &file_path)
-  {
-    YAML::Node config = YAML::LoadFile(file_path);
-    std::lock_guard<std::mutex> node_parameters_lock(node_parameters_mutex);
-
-    for (YAML::const_iterator it = config.begin(); it != config.end(); ++it)
-    {
-      std::string node_name = it->first.as<std::string>();
-      YAML::Node parameters = it->second["ros__parameters"];
-
-      Parameters params;
-      for (YAML::const_iterator param_it = parameters.begin(); param_it != parameters.end();
-           ++param_it)
-      {
-        std::string param_name = param_it->first.as<std::string>();
-        params[param_name] = make_parameter_from_yaml_scalar(param_name, param_it->second);
-      }
-      node_parameters[node_name] = params;
-    }
-  }
-
-  void sleep_for(const lwrcl::Duration &duration)
-  {
-    std::this_thread::sleep_for(std::chrono::nanoseconds(duration.nanoseconds()));
-  }
-
-  // Default QoS profile
-  const RMWQoSProfile rmw_qos_profile_default = {
-      10, // depth
-      RMWQoSHistoryPolicy::KEEP_LAST, RMWQoSReliabilityPolicy::RELIABLE,
-      RMWQoSDurabilityPolicy::VOLATILE};
-
-  const RMWQoSProfile rmw_qos_profile_sensor_data = {
-      5, // depth
-      RMWQoSHistoryPolicy::KEEP_LAST, RMWQoSReliabilityPolicy::BEST_EFFORT,
-      RMWQoSDurabilityPolicy::VOLATILE};
-
-  const RMWQoSProfile rmw_qos_profile_parameters = {
-      1000, // depth
-      RMWQoSHistoryPolicy::KEEP_LAST, RMWQoSReliabilityPolicy::RELIABLE,
-      RMWQoSDurabilityPolicy::VOLATILE};
-
-  const RMWQoSProfile rmw_qos_profile_services_default = {
-      10, // depth
-      RMWQoSHistoryPolicy::KEEP_LAST, RMWQoSReliabilityPolicy::RELIABLE,
-      RMWQoSDurabilityPolicy::VOLATILE};
-
-  const RMWQoSProfile rmw_qos_profile_parameter_events = {
-      1000, // depth
-      RMWQoSHistoryPolicy::KEEP_LAST, RMWQoSReliabilityPolicy::RELIABLE,
-      RMWQoSDurabilityPolicy::VOLATILE};
 
 } // namespace lwrcl

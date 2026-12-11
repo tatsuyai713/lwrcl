@@ -108,9 +108,9 @@ install_adaptive_autosar_artifacts_qnx() {
         sudo cp "${output_dir}/lwrcl_autosar_manifest.yaml" "${install_dir}/"
     fi
     if [ -f "${output_dir}/generated/lwrcl_autosar_proxy_skeleton.hpp" ]; then
-        sudo mkdir -p "${LWRCL_PREFIX}/include"
+        sudo mkdir -p "${install_dir}/generated"
         sudo cp "${output_dir}/generated/lwrcl_autosar_proxy_skeleton.hpp" \
-          "${LWRCL_PREFIX}/include/lwrcl_autosar_proxy_skeleton.hpp"
+          "${install_dir}/generated/lwrcl_autosar_proxy_skeleton.hpp"
     fi
 }
 
@@ -219,7 +219,7 @@ if [ "$BACKEND" = "fastdds" ]; then
         -DOPENSSL_ROOT_DIR="${QNX_TARGET}/aarch64le/usr"
         -DOPENSSL_INCLUDE_DIR="${QNX_TARGET}/usr/include"
         -Dfastcdr_DIR="${DDS_PREFIX}/lib/cmake/fastcdr/"
-        -Dfastrtps_DIR="${DDS_PREFIX}/share/fastrtps/cmake/"
+        -Dfastdds_DIR="${DDS_PREFIX}/share/fastdds/cmake/"
         -Dfoonathan_memory_DIR="${DDS_PREFIX}/lib/foonathan_memory/cmake/"
         -Dtinyxml2_DIR="${DDS_PREFIX}/lib/cmake/tinyxml2/"
         -DCMAKE_SYSTEM_PREFIX_PATH="${QNX_TARGET}/aarch64le/usr/"

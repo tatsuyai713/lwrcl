@@ -1,0 +1,6 @@
+#ifndef RCLCPP_SERIALIZED_MESSAGE_HPP_
+#define RCLCPP_SERIALIZED_MESSAGE_HPP_
+
+#include "rclcpp/rclcpp.hpp"
+
+#endif // RCLCPP_SERIALIZED_MESSAGE_HPP_

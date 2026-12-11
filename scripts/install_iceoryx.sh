@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ICEORYX_TAG="v2.0.6"
+ICEORYX_TAG="v2.0.8"
 INSTALL_PREFIX="/opt/iceoryx"
 BUILD_DIR="${HOME}/build-iceoryx"
 if command -v nproc >/dev/null 2>&1; then

@@ -27,12 +27,10 @@ elif [ "$BACKEND" = "cyclonedds" ]; then
     LWRCL_PREFIX="/opt/qnx/cyclonedds-libs"
     TOOLCHAIN_FILE="${SCRIPT_DIR}/scripts/cmake/qnx_toolchain.cmake"
 elif [ "$BACKEND" = "adaptive-autosar" ]; then
-    # libraries/CMakeLists.txt has no adaptive-autosar backend.
-    # Build yaml-cpp with CycloneDDS settings and install it into autosar-ap-libs.
     DDS_PREFIX="/opt/qnx/cyclonedds"
     LWRCL_PREFIX="/opt/qnx/autosar-ap-libs"
     TOOLCHAIN_FILE="${SCRIPT_DIR}/scripts/cmake/qnx_toolchain.cmake"
-    CMAKE_DDS_BACKEND="cyclonedds"
+    CMAKE_DDS_BACKEND="adaptive-autosar"
 elif [ "$BACKEND" = "vsomeip" ]; then
     VSOMEIP_PREFIX="/opt/qnx/vsomeip"
     LWRCL_PREFIX="/opt/qnx/vsomeip-libs"
@@ -80,7 +78,7 @@ if [ "$BACKEND" = "fastdds" ]; then
         -DOPENSSL_ROOT_DIR="${QNX_TARGET}/aarch64le/usr"
         -DOPENSSL_INCLUDE_DIR="${QNX_TARGET}/usr/include"
         -Dfastcdr_DIR="${DDS_PREFIX}/lib/cmake/fastcdr/"
-        -Dfastrtps_DIR="${DDS_PREFIX}/share/fastrtps/cmake/"
+        -Dfastdds_DIR="${DDS_PREFIX}/share/fastdds/cmake/"
         -Dfoonathan_memory_DIR="${DDS_PREFIX}/lib/foonathan_memory/cmake/"
         -Dtinyxml2_DIR="${DDS_PREFIX}/lib/cmake/tinyxml2/"
         -DCMAKE_SYSTEM_PREFIX_PATH="${QNX_TARGET}/aarch64le/usr/"

@@ -2,9 +2,10 @@
 set -euo pipefail
 
 QNX_PATH="qnx800"
-FAST_DDS_TAG="2.11.2"
-FOONATHAN_MEMORY_TAG="1.3.1"
-GOOGLETEST_TAG="1.13.0"
+FAST_DDS_TAG="3.6.3"
+FAST_CDR_TAG="2.4.0"
+FOONATHAN_MEMORY_TAG="1.4.1"
+GOOGLETEST_TAG="1.18.0"
 INSTALL_PREFIX="/opt/qnx/fast-dds"
 BUILD_DIR="${HOME}/build-fast-dds-qnx"
 _nproc="$(nproc 2>/dev/null || echo 4)"
@@ -103,8 +104,8 @@ case "${TARGET_VARIANT}" in
     ;;
 esac
 
-if [[ "${FORCE_REINSTALL}" != "ON" ]] && [[ -f "${INSTALL_PREFIX}/include/fastrtps/fastrtps_all.h" ]]; then
-  echo "[INFO] Fast-DDS already installed at ${INSTALL_PREFIX}. Skipping (use --force to reinstall)."
+if [[ "${FORCE_REINSTALL}" != "ON" ]] && { [[ -f "${INSTALL_PREFIX}/include/fastdds/dds/domain/DomainParticipant.hpp" ]] || [[ -f "${INSTALL_PREFIX}/${TARGET_VARIANT}/usr/include/fastdds/dds/domain/DomainParticipant.hpp" ]]; }; then
+  echo "[INFO] Fast-DDS v3 already installed at ${INSTALL_PREFIX}. Skipping (use --force to reinstall)."
   exit 0
 fi
 
@@ -126,7 +127,8 @@ if [[ "${SKIP_SYSTEM_DEPS}" != "ON" ]] && command -v apt-get >/dev/null 2>&1; th
 fi
 
 ${SUDO} mkdir -p "${INSTALL_PREFIX}"
-${SUDO} chmod -R 777 "${INSTALL_PREFIX}"
+${SUDO} chown -R "$(id -u):$(id -g)" "${INSTALL_PREFIX}"
+${SUDO} chmod -R u+rwX,go+rX "${INSTALL_PREFIX}"
 
 # shellcheck disable=SC1090
 source ~/"${QNX_PATH}/qnxsdp-env.sh"

@@ -18,7 +18,7 @@ fi
 
 ARCH="aarch64le"
 OUT_ROOT="/opt/qnx"
-ICEORYX_TAG="v2.0.6"
+ICEORYX_TAG="v2.0.8"
 QNX_PATH="qnx800"
 QNX_ENV_FILE=""
 TOOLCHAIN_FILE="${DEFAULT_TOOLCHAIN_FILE}"
@@ -183,8 +183,11 @@ fi
 SOURCE_DIR="${BUILD_DIR}/iceoryx"
 BUILD_QNX_DIR="${BUILD_DIR}/build-qnx"
 
-mkdir -p "${INSTALL_PREFIX}"
-chmod 777 "${INSTALL_PREFIX}"
+if ! mkdir -p "${INSTALL_PREFIX}" 2>/dev/null; then
+  sudo mkdir -p "${INSTALL_PREFIX}"
+  sudo chown -R "$(id -u):$(id -g)" "${INSTALL_PREFIX}"
+fi
+chmod 755 "${INSTALL_PREFIX}"
 rm -rf "${BUILD_DIR}"
 mkdir -p "${BUILD_DIR}"
 

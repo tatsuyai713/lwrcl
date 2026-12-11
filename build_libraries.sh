@@ -42,16 +42,17 @@ elif [ "$BACKEND" = "cyclonedds" ]; then
 elif [ "$BACKEND" = "rtidds" ]; then
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/rtidds-libs}"
 elif [ "$BACKEND" = "adaptive-autosar" ]; then
-    # libraries/CMakeLists.txt has no adaptive-autosar backend.
-    # Build yaml-cpp with CycloneDDS settings and install it into autosar-ap-libs.
     DDS_PREFIX="${DDS_PREFIX:-/opt/cyclonedds}"
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/autosar-ap-libs}"
-    CMAKE_DDS_BACKEND="cyclonedds"
+    CMAKE_DDS_BACKEND="adaptive-autosar"
 elif [ "$BACKEND" = "vsomeip" ]; then
     VSOMEIP_PREFIX="${VSOMEIP_PREFIX:-/opt/vsomeip}"
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/vsomeip-libs}"
+elif [ "$BACKEND" = "zenoh" ]; then
+    ZENOH_PREFIX="${ZENOH_PREFIX:-/opt/zenoh}"
+    LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/zenoh-libs}"
 else
-    echo "Usage: $0 <fastdds|cyclonedds|rtidds|adaptive-autosar|vsomeip> [install|clean]"
+    echo "Usage: $0 <fastdds|cyclonedds|rtidds|adaptive-autosar|vsomeip|zenoh> [install|clean]"
     exit 1
 fi
 
@@ -100,7 +101,7 @@ if [ "$BACKEND" = "fastdds" ]; then
         -DCMAKE_SYSTEM_PREFIX_PATH="$DDS_PREFIX"
         -DCMAKE_PREFIX_PATH="$DDS_PREFIX"
         -Dfastcdr_DIR="${DDS_PREFIX}/lib/cmake/fastcdr/"
-        -Dfastrtps_DIR="${DDS_PREFIX}/share/fastrtps/cmake/"
+        -Dfastdds_DIR="${DDS_PREFIX}/share/fastdds/cmake/"
         -Dfoonathan_memory_DIR="${DDS_PREFIX}/lib/foonathan_memory/cmake/"
         -Dtinyxml2_DIR="${DDS_PREFIX}/lib/cmake/tinyxml2/"
     )
@@ -112,6 +113,10 @@ elif [ "$BACKEND" = "cyclonedds" ] || [ "$BACKEND" = "adaptive-autosar" ]; then
 elif [ "$BACKEND" = "vsomeip" ]; then
     CMAKE_ARGS+=(
         -DVSOMEIP_PREFIX="${VSOMEIP_PREFIX}"
+    )
+elif [ "$BACKEND" = "zenoh" ]; then
+    CMAKE_ARGS+=(
+        -DZENOH_PREFIX="${ZENOH_PREFIX}"
     )
 fi
 

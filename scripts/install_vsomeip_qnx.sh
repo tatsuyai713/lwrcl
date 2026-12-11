@@ -29,8 +29,8 @@ if [[ $# -gt 0 ]] && [[ "$1" != --* ]]; then
   shift
 fi
 
-VSOMEIP_TAG="3.4.10"
-CYCLONEDDS_CXX_TAG="0.10.5"
+VSOMEIP_TAG="3.8.0"
+CYCLONEDDS_CXX_TAG="11.1.0"
 ARCH="aarch64le"
 OUT_ROOT="/opt/qnx"
 QNX_PATH="qnx800"
@@ -148,7 +148,7 @@ if [[ "${ACTION}" == "clean" ]]; then
 fi
 
 if [[ "${FORCE_REINSTALL}" != "ON" ]] \
-  && [[ -f "${INSTALL_PREFIX}/lib/libvsomeip3.so" ]] \
+  && { [[ -f "${INSTALL_PREFIX}/lib/libvsomeip3.so" ]] || [[ -f "${INSTALL_PREFIX}/lib/libvsomeip3.a" ]]; } \
   && [[ -f "${INSTALL_PREFIX}/lib/liblwrcl_cdr.a" ]]; then
   log_info "vsomeip + CDR already installed at ${INSTALL_PREFIX}. Skipping (use --force to reinstall)."
   exit 0
@@ -211,8 +211,11 @@ if [[ "${SKIP_SYSTEM_DEPS}" != "ON" ]] && command -v apt-get >/dev/null 2>&1; th
   fi
 fi
 
-mkdir -p "${INSTALL_PREFIX}"
-chmod 777 "${INSTALL_PREFIX}"
+if ! mkdir -p "${INSTALL_PREFIX}" 2>/dev/null; then
+  sudo mkdir -p "${INSTALL_PREFIX}"
+  sudo chown -R "$(id -u):$(id -g)" "${INSTALL_PREFIX}"
+fi
+chmod 755 "${INSTALL_PREFIX}"
 rm -rf "${BUILD_DIR}"
 mkdir -p "${BUILD_DIR}"
 
@@ -261,8 +264,8 @@ cmake -S "${SOURCE_DIR}" -B "${BUILD_QNX_DIR}" \
   -DBOOST_LIBRARYDIR="${BOOST_LIBDIR}" \
   -DBoost_VERSION="${BOOST_VERSION_INT}" \
   -DCONFIG_DIR="${SOURCE_DIR}" \
+  -DCMAKE_CXX_STANDARD=17 \
   -DBUILD_SHARED_LIBS=OFF \
-  -DENABLE_SIGNAL_HANDLING=OFF \
   -DDISABLE_DLT=ON \
   -DCMAKE_EXE_LINKER_FLAGS="-lsocket" \
   -DCMAKE_SHARED_LINKER_FLAGS="-lsocket" \
@@ -324,19 +327,11 @@ CDR_CPP_ABS="${CXX_SOURCE_DIR}/${CDR_SRC_BASE}/src/org/eclipse/cyclonedds/core/c
 
 # --- 2a. Install CDR headers ---
 log_info "Installing CDR headers"
-for HDR in \
-    "org/eclipse/cyclonedds/core/cdr/cdr_enums.hpp" \
-    "org/eclipse/cyclonedds/core/cdr/entity_properties.hpp" \
-    "org/eclipse/cyclonedds/core/cdr/cdr_stream.hpp" \
-    "org/eclipse/cyclonedds/core/cdr/basic_cdr_ser.hpp" \
-    "org/eclipse/cyclonedds/core/cdr/extended_cdr_v1_ser.hpp" \
-    "org/eclipse/cyclonedds/core/cdr/extended_cdr_v2_ser.hpp" \
-    "org/eclipse/cyclonedds/core/type_helpers.hpp"
-do
-    HDR_DIR=$(dirname "${HDR}")
-    mkdir -p "${INSTALL_PREFIX}/include/${HDR_DIR}"
-    cp "${CDR_INC}/${HDR}" "${INSTALL_PREFIX}/include/${HDR}"
-done
+mkdir -p "${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/core/cdr"
+cp "${CDR_INC}"/org/eclipse/cyclonedds/core/cdr/*.hpp "${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/core/cdr/"
+if [[ -f "${CDR_INC}/org/eclipse/cyclonedds/core/type_helpers.hpp" ]]; then
+    cp "${CDR_INC}/org/eclipse/cyclonedds/core/type_helpers.hpp" "${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/core/type_helpers.hpp"
+fi
 
 # Patch cdr_stream.hpp: add missing #include <cstring> for memcpy
 CDR_STREAM_HDR="${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/core/cdr/cdr_stream.hpp"
@@ -488,24 +483,16 @@ cat > "${CDR_BUILD_QNX_DIR}/CMakeLists.txt" <<CDR_CMAKE
 cmake_minimum_required(VERSION 3.14)
 project(lwrcl_cdr LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 14)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_library(lwrcl_cdr STATIC
-    ${CDR_CPP_ABS}/entity_properties.cpp
-    ${CDR_CPP_ABS}/cdr_stream.cpp
-    ${CDR_CPP_ABS}/basic_cdr_ser.cpp
-    ${CDR_CPP_ABS}/extended_cdr_v1_ser.cpp
-    ${CDR_CPP_ABS}/extended_cdr_v2_ser.cpp
-)
+file(GLOB CDR_SOURCES "${CDR_CPP_ABS}/*.cpp")
+list(FILTER CDR_SOURCES EXCLUDE REGEX "fragchain\\.cpp")
+add_library(lwrcl_cdr STATIC \${CDR_SOURCES})
 
 target_include_directories(lwrcl_cdr PUBLIC
     ${INSTALL_PREFIX}/include
-)
-
-target_compile_definitions(lwrcl_cdr PUBLIC
-    DDSCXX_NO_STD_OPTIONAL
 )
 
 install(TARGETS lwrcl_cdr
@@ -552,8 +539,8 @@ set(CycloneDDS_FOUND TRUE)
 unset(_CDR_PREFIX)
 CYCLONE_CFG
 
-cat > "${INSTALL_PREFIX}/lib/cmake/CycloneDDS/CycloneDDSConfigVersion.cmake" <<'CYCLONE_VER'
-set(PACKAGE_VERSION "0.10.5")
+cat > "${INSTALL_PREFIX}/lib/cmake/CycloneDDS/CycloneDDSConfigVersion.cmake" <<CYCLONE_VER
+set(PACKAGE_VERSION "${CYCLONEDDS_CXX_TAG}")
 set(PACKAGE_VERSION_COMPATIBLE TRUE)
 set(PACKAGE_VERSION_EXACT FALSE)
 CYCLONE_VER
@@ -577,8 +564,8 @@ set(CycloneDDS-CXX_FOUND TRUE)
 unset(_CDR_PREFIX)
 CYCLONECXX_CFG
 
-cat > "${INSTALL_PREFIX}/lib/cmake/CycloneDDS-CXX/CycloneDDS-CXXConfigVersion.cmake" <<'CYCLONECXX_VER'
-set(PACKAGE_VERSION "0.10.5")
+cat > "${INSTALL_PREFIX}/lib/cmake/CycloneDDS-CXX/CycloneDDS-CXXConfigVersion.cmake" <<CYCLONECXX_VER
+set(PACKAGE_VERSION "${CYCLONEDDS_CXX_TAG}")
 set(PACKAGE_VERSION_COMPATIBLE TRUE)
 set(PACKAGE_VERSION_EXACT FALSE)
 CYCLONECXX_VER

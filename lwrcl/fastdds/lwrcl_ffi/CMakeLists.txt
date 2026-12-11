@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16.3)
-project(lwrcl_ffi)
+project(lwrcl_ffi LANGUAGES CXX)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
@@ -11,6 +11,8 @@ set(LWRCL_FFI_GEN_HEADER ${LWRCL_FFI_GEN_DIR}/lwrcl_ffi_generated.h)
 set(LWRCL_FFI_GEN_SOURCE ${LWRCL_FFI_GEN_DIR}/lwrcl_ffi_generated.cpp)
 set(LWRCL_DART_GEN ${LWRCL_REPO_ROOT}/packages/lwrcl_dart/lib/src/generated/messages.dart)
 
+file(GLOB_RECURSE LWRCL_IDL_FILES CONFIGURE_DEPENDS "${LWRCL_IDL_ROOT}/*.idl")
+
 add_custom_command(
     OUTPUT ${LWRCL_FFI_GEN_HEADER} ${LWRCL_FFI_GEN_SOURCE} ${LWRCL_DART_GEN}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${LWRCL_FFI_GEN_DIR}
@@ -20,7 +22,7 @@ add_custom_command(
             --out-h ${LWRCL_FFI_GEN_HEADER}
             --out-cpp ${LWRCL_FFI_GEN_SOURCE}
             --out-dart ${LWRCL_DART_GEN}
-    DEPENDS ${LWRCL_FFI_GEN_SCRIPT}
+    DEPENDS ${LWRCL_FFI_GEN_SCRIPT} ${LWRCL_IDL_FILES}
     COMMENT "Generating lwrcl FFI bindings"
 )
 
@@ -28,11 +30,33 @@ add_custom_target(lwrcl_ffi_generated
     DEPENDS ${LWRCL_FFI_GEN_HEADER} ${LWRCL_FFI_GEN_SOURCE}
 )
 
-file(GLOB LWRCL_MSG_PACKAGE_DIRS LIST_DIRECTORIES true ${LWRCL_IDL_ROOT}/*)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Only link actual compiled message libraries (skip header-only / non-CMake / unbuilt dirs)
 set(LWRCL_MSG_LIBS "")
-foreach(pkg_dir ${LWRCL_MSG_PACKAGE_DIRS})
-    if(IS_DIRECTORY ${pkg_dir})
-        get_filename_component(pkg_name ${pkg_dir} NAME)
+foreach(pkg_name
+    diagnostic_msgs
+    fixedsized_msgs
+    gazebo_msgs
+    geometry_msgs
+    lifecycle_msgs
+    nav_msgs
+    sensor_msgs
+    shape_msgs
+    builtin_interfaces
+    std_msgs
+    std_srvs
+    stereo_msgs
+    test_msgs
+    tf2_msgs
+    trajectory_msgs
+    visualization_msgs
+    rcl_interfaces
+    unique_identifier_msgs
+    action_msgs
+    example_interfaces)
+    if(IS_DIRECTORY "${LWRCL_IDL_ROOT}/${pkg_name}" AND EXISTS "${LWRCL_IDL_ROOT}/${pkg_name}/CMakeLists.txt")
         list(APPEND LWRCL_MSG_LIBS ${pkg_name})
     endif()
 endforeach()
@@ -53,8 +77,9 @@ target_include_directories(${PROJECT_NAME}
 )
 
 target_link_libraries(${PROJECT_NAME}
-    lwrcl
-    ${LWRCL_MSG_LIBS}
+    PUBLIC
+        lwrcl
+        ${LWRCL_MSG_LIBS}
 )
 
 if(WIN32)
@@ -69,5 +94,5 @@ install(TARGETS ${PROJECT_NAME}
 install(FILES
     include/lwrcl_ffi.h
     ${LWRCL_FFI_GEN_HEADER}
-    DESTINATION include/
+    DESTINATION include
 )

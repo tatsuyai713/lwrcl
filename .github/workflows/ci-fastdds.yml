@@ -11,11 +11,11 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  FAST_DDS_VERSION: "2.11.2"
-  FOONATHAN_MEMORY_VERSION: "1.3.1"
-  GOOGLETEST_VERSION: "1.13.0"
-  FAST_DDS_GEN_VERSION: "2.5.2"
-  GRADLE_VERSION: "7.6.3"
+  FAST_DDS_VERSION: "3.6.3"
+  FAST_CDR_VERSION: "2.4.0"
+  FOONATHAN_MEMORY_VERSION: "1.4.1"
+  GOOGLETEST_VERSION: "1.18.0"
+  FAST_DDS_GEN_VERSION: "4.3.1"
   DDS_PREFIX: /opt/fast-dds
   LWRCL_PREFIX: /opt/fast-dds-libs
 
@@ -36,10 +36,10 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/*microsoft* /etc/apt/sources.list.d/*azure-cli*
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake automake autoconf unzip git curl tar wget \
-            libasio-dev libssl-dev libyaml-cpp-dev \
+            build-essential cmake automake autoconf libtool unzip git curl tar wget \
+            libasio-dev libtinyxml2-dev libssl-dev libyaml-cpp-dev \
             libboost-dev libopencv-dev \
-            openjdk-11-jdk
+            openjdk-17-jdk-headless
 
       # ── Cache Fast DDS install ───────────────────────────────────────
       - name: Cache Fast DDS
@@ -47,54 +47,19 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/fast-dds
-          key: fastdds-${{ env.FAST_DDS_VERSION }}-ubuntu2404-v2
+          key: fastdds-${{ env.FAST_DDS_VERSION }}-cdr${{ env.FAST_CDR_VERSION }}-ubuntu2404-v3
 
       - name: Build & install Fast DDS
         if: steps.cache-fastdds.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          WORK="$RUNNER_TEMP/dds_build"
-          mkdir -p "$WORK" && cd "$WORK"
-
-          git clone https://github.com/eProsima/Fast-DDS.git -b v${FAST_DDS_VERSION} --depth 1
-          cd Fast-DDS
-          WORKSPACE="$PWD"
-          git submodule update --init thirdparty/asio thirdparty/fastcdr thirdparty/tinyxml2
-          git clone https://github.com/eProsima/foonathan_memory_vendor.git -b v${FOONATHAN_MEMORY_VERSION} --depth 1
-          git clone https://github.com/google/googletest.git -b v${GOOGLETEST_VERSION} --depth 1
-
-          sudo mkdir -p $DDS_PREFIX
-
-          # foonathan_memory
-          cd "$WORKSPACE/foonathan_memory_vendor"
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$DDS_PREFIX
-          cmake --build build -j$(nproc) && sudo cmake --install build
-
-          # googletest
-          cd "$WORKSPACE/googletest"
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$DDS_PREFIX
-          cmake --build build -j$(nproc) && sudo cmake --install build
-
-          # fastcdr
-          cd "$WORKSPACE/thirdparty/fastcdr"
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$DDS_PREFIX
-          cmake --build build -j$(nproc) && sudo cmake --install build
-
-          # tinyxml2
-          cd "$WORKSPACE/thirdparty/tinyxml2"
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$DDS_PREFIX -DCMAKE_CXX_FLAGS="-fPIC"
-          cmake --build build -j$(nproc) && sudo cmake --install build
-
-          # Fast DDS
-          cd "$WORKSPACE"
-          cmake -B build -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX=$DDS_PREFIX \
-            -Dfastcdr_DIR=$DDS_PREFIX/lib/cmake/fastcdr/ \
-            -Dfoonathan_memory_DIR=$DDS_PREFIX/lib/foonathan_memory/cmake/ \
-            -DCMAKE_SYSTEM_PREFIX_PATH=$DDS_PREFIX \
-            -DCMAKE_PREFIX_PATH=$DDS_PREFIX \
-            -DCMAKE_CXX_FLAGS="-DASIO_HAS_PTHREADS=1"
-          cmake --build build -j$(nproc) && sudo cmake --install build
+          ./scripts/install_fast_dds.sh \
+            --prefix "$DDS_PREFIX" \
+            --tag "${FAST_DDS_VERSION}" \
+            --cdr-tag "${FAST_CDR_VERSION}" \
+            --build-dir "$RUNNER_TEMP/dds_build" \
+            --skip-system-deps \
+            --force
 
       # ── Cache Fast DDS Gen ───────────────────────────────────────────
       - name: Cache Fast DDS Gen
@@ -102,29 +67,18 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/fast-dds-gen
-          key: fastddsgen-${{ env.FAST_DDS_GEN_VERSION }}-gradle${{ env.GRADLE_VERSION }}-v2
+          key: fastddsgen-${{ env.FAST_DDS_GEN_VERSION }}-ubuntu2404-v3
 
       - name: Build & install Fast DDS Gen
         if: steps.cache-fastddsgen.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          WORK="$RUNNER_TEMP/fastddsgen_build"
-          mkdir -p "$WORK" && cd "$WORK"
-
-          # Gradle
-          wget -q https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip
-          sudo mkdir -p /opt/gradle
-          sudo unzip -qo gradle-${GRADLE_VERSION}-bin.zip -d /opt/gradle
-
-          export JAVA_HOME=$(readlink -f /usr/bin/java | sed "s:bin/java::")
-          export PATH="/opt/gradle/gradle-${GRADLE_VERSION}/bin:$PATH"
-
-          # Fast DDS Gen
-          git clone --recursive -b v${FAST_DDS_GEN_VERSION} https://github.com/eProsima/Fast-DDS-Gen.git
-          cd Fast-DDS-Gen
-          gradle assemble
-          sudo mkdir -p /opt/fast-dds-gen
-          sudo /opt/gradle/gradle-${GRADLE_VERSION}/bin/gradle install --install_path=/opt/fast-dds-gen
+          ./scripts/install_fast_dds_gen.sh \
+            --prefix /opt/fast-dds-gen \
+            --tag "${FAST_DDS_GEN_VERSION}" \
+            --build-dir "$RUNNER_TEMP/fastddsgen_build" \
+            --skip-system-deps \
+            --force
 
       # ── Set PATH / LD_LIBRARY_PATH ───────────────────────────────────
       - name: Configure environment
@@ -133,7 +87,7 @@ jobs:
           echo "/opt/fast-dds-gen/bin" >> $GITHUB_PATH
           echo "LD_LIBRARY_PATH=$DDS_PREFIX/lib:$LWRCL_PREFIX/lib" >> $GITHUB_ENV
 
-      # ── Build lwrcl (libraries → data_types → lwrcl) ─────────────────
+      # ── Build lwrcl (libraries → data_types → lwrcl → apps) ──────────
       - name: Build & install lwrcl (FastDDS)
         run: |
           sudo ldconfig

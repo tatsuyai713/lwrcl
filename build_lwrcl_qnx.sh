@@ -75,6 +75,7 @@ CMAKE_ARGS=(
     -DDDS_BACKEND="$BACKEND"
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE"
     -DCMAKE_INSTALL_PREFIX="$LWRCL_PREFIX"
+    -DLWRCL_INSTALL_PREFIX="$LWRCL_PREFIX"
 )
 
 if [ "$BACKEND" = "fastdds" ]; then
@@ -82,7 +83,7 @@ if [ "$BACKEND" = "fastdds" ]; then
         -DOPENSSL_ROOT_DIR="${QNX_TARGET}/aarch64le/usr"
         -DOPENSSL_INCLUDE_DIR="${QNX_TARGET}/usr/include"
         -Dfastcdr_DIR="${DDS_PREFIX}/lib/cmake/fastcdr/"
-        -Dfastrtps_DIR="${DDS_PREFIX}/share/fastrtps/cmake/"
+        -Dfastdds_DIR="${DDS_PREFIX}/share/fastdds/cmake/"
         -Dfoonathan_memory_DIR="${DDS_PREFIX}/lib/foonathan_memory/cmake/"
         -Dtinyxml2_DIR="${DDS_PREFIX}/lib/cmake/tinyxml2/"
         -DCMAKE_SYSTEM_PREFIX_PATH="${QNX_TARGET}/aarch64le/usr/"

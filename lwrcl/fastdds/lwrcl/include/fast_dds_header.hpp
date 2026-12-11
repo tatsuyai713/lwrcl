@@ -1,17 +1,21 @@
 #ifndef LWRCL_FAST_DDS_HEADER_HPP_
 #define LWRCL_FAST_DDS_HEADER_HPP_
-#include <unordered_map>
-#include <iostream>
-#include <vector>
-#include <functional>
+
 #include <atomic>
 #include <cstddef>
+#include <functional>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <vector>
 
-// Fast DDS includes
+// Fast DDS v3 includes
 #include <fastdds/dds/core/LoanableSequence.hpp>
+#include <fastdds/dds/core/ReturnCode.hpp>
+#include <fastdds/dds/core/Time_t.hpp>
+#include <fastdds/dds/core/condition/GuardCondition.hpp>
 #include <fastdds/dds/core/condition/StatusCondition.hpp>
 #include <fastdds/dds/core/condition/WaitSet.hpp>
 #include <fastdds/dds/core/policy/QosPolicies.hpp>
@@ -20,7 +24,9 @@
 #include <fastdds/dds/core/status/SubscriptionMatchedStatus.hpp>
 #include <fastdds/dds/domain/DomainParticipant.hpp>
 #include <fastdds/dds/domain/DomainParticipantFactory.hpp>
+#include <fastdds/dds/domain/DomainParticipantListener.hpp>
 #include <fastdds/dds/domain/qos/DomainParticipantQos.hpp>
+#include <fastdds/dds/log/Log.hpp>
 #include <fastdds/dds/publisher/DataWriter.hpp>
 #include <fastdds/dds/publisher/DataWriterListener.hpp>
 #include <fastdds/dds/publisher/Publisher.hpp>
@@ -37,17 +43,21 @@
 #include <fastdds/dds/topic/TopicDescription.hpp>
 #include <fastdds/dds/topic/TypeSupport.hpp>
 #include <fastdds/dds/topic/qos/TopicQos.hpp>
-#include <fastrtps/rtps/attributes/WriterAttributes.h>
-#include <fastrtps/rtps/common/Guid.h>
-#include <fastrtps/rtps/common/Time_t.h>
-#include <fastrtps/transport/UDPv4TransportDescriptor.h>
-#include <fastrtps/transport/UDPv6TransportDescriptor.h>
-#include <fastdds/rtps/transport/shared_mem/SharedMemTransportDescriptor.h>
-#include <fastrtps/types/TypesBase.h>
-#include <fastdds/dds/core/condition/GuardCondition.hpp>
+#include <fastdds/rtps/attributes/WriterAttributes.hpp>
+#include <fastdds/rtps/common/Guid.hpp>
+#if __has_include(<fastdds/rtps/attributes/ResourceManagement.hpp>)
+#include <fastdds/rtps/attributes/ResourceManagement.hpp>
+#else
+#include <fastdds/rtps/resources/ResourceManagement.hpp>
+#endif
+#include <fastdds/rtps/transport/UDPv4TransportDescriptor.hpp>
+#include <fastdds/rtps/transport/UDPv6TransportDescriptor.hpp>
+#include <fastdds/rtps/transport/shared_mem/SharedMemTransportDescriptor.hpp>
 
 namespace lwrcl
 {
+  bool ok(void);
+
   namespace dds
   {
     using DomainParticipant = eprosima::fastdds::dds::DomainParticipant;
@@ -103,7 +113,8 @@ namespace lwrcl
 
     using TypeSupport = eprosima::fastdds::dds::TypeSupport;
     using Topic = eprosima::fastdds::dds::Topic;
-    using RegisterdTopics = std::unordered_map<std::string, eprosima::fastdds::dds::Topic *>;
+    using RegisteredTopics = std::unordered_map<std::string, eprosima::fastdds::dds::Topic *>;
+    using RegisterdTopics = RegisteredTopics; // legacy typo alias preserved
     using TopicDataType = eprosima::fastdds::dds::TopicDataType;
     using TopicDescription = eprosima::fastdds::dds::TopicDescription;
     using TopicQos = eprosima::fastdds::dds::TopicQos;
@@ -114,7 +125,10 @@ namespace lwrcl
     }
 
     using DomainId_t = eprosima::fastdds::dds::DomainId_t;
-    using ReturnCode_t = eprosima::fastrtps::types::ReturnCode_t;
+    using ReturnCode_t = eprosima::fastdds::dds::ReturnCode_t;
+    using Duration_t = eprosima::fastdds::dds::Duration_t;
+    inline constexpr ReturnCode_t RETCODE_OK = eprosima::fastdds::dds::RETCODE_OK;
+    inline constexpr ReturnCode_t RETCODE_ERROR = eprosima::fastdds::dds::RETCODE_ERROR;
 
     using DurabilityQosPolicyKind_t = eprosima::fastdds::dds::DurabilityQosPolicyKind_t;
     inline DurabilityQosPolicyKind_t VOLATILE_DURABILITY_QOS()
@@ -142,14 +156,15 @@ namespace lwrcl
     {
       return eprosima::fastdds::dds::RELIABLE_RELIABILITY_QOS;
     }
-  }
+  } // namespace dds
 
   namespace rtps
   {
-    using MemoryManagementPolicy_t = eprosima::fastrtps::rtps::MemoryManagementPolicy_t;
-    using DiscoveryProtocol_t = eprosima::fastrtps::rtps::DiscoveryProtocol_t;
-    static const MemoryManagementPolicy_t PREALLOCATED_WITH_REALLOC_MEMORY_MODE =
-        eprosima::fastrtps::rtps::PREALLOCATED_WITH_REALLOC_MEMORY_MODE;
+    using MemoryManagementPolicy_t = eprosima::fastdds::rtps::MemoryManagementPolicy_t;
+    using DiscoveryProtocol = eprosima::fastdds::rtps::DiscoveryProtocol;
+    using DiscoveryProtocol_t = eprosima::fastdds::rtps::DiscoveryProtocol;
+    inline constexpr MemoryManagementPolicy_t PREALLOCATED_WITH_REALLOC_MEMORY_MODE =
+        eprosima::fastdds::rtps::PREALLOCATED_WITH_REALLOC_MEMORY_MODE;
   } // namespace rtps
 
   class MessageType : public std::enable_shared_from_this<MessageType>
@@ -175,7 +190,7 @@ namespace lwrcl
     }
 
   private:
-    dds::TypeSupport type_support_; //
+    dds::TypeSupport type_support_;
   };
 
 } // namespace lwrcl

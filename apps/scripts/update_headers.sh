@@ -4,7 +4,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 camel_to_snake() {
     local input="$1"
-    echo "$input" | sed -E 's/([A-Z]+)([A-Z][a-z])/\1_\2/g' | sed -E 's/([a-z\d])([A-Z])/\1_\2/g' | tr '[:upper:]' '[:lower:]'
+    echo "$input" | sed -E 's/([A-Z]+)([A-Z][a-z])/\1_\2/g' | sed -E 's/([a-z0-9])([A-Z])/\1_\2/g' | tr '[:upper:]' '[:lower:]'
 }
 
 snake_to_camel() {
@@ -122,21 +122,14 @@ find "$folder_path" -type f -name "*.hpp" | while read -r file_path; do
     file_content=$(cat "$temp_file")
     rm -f "$temp_file"
 
-    # class定義にstd::enable_shared_from_thisを追加（より柔軟なパターンマッチング）
-    modified_content=$(echo "$file_content" | sed -E "s/^([[:space:]]*)class[[:space:]]+$class_name([[:space:]]*$|[[:space:]]*\{)/\1class $class_name : public std::enable_shared_from_this<$class_name>\2/")
-    
-    # 変更が実際に行われたかチェック
-    if [ "$file_content" = "$modified_content" ]; then
-        echo "Failed to modify class definition for $class_name. Trying alternative pattern..."
-        # 代替パターン: クラス名の後に何らかの文字がある場合
-        modified_content=$(echo "$file_content" | sed "s/class $class_name/class $class_name : public std::enable_shared_from_this<$class_name>/")
-    fi
+    # Do NOT inject std::enable_shared_from_this so fixed-size types remain
+    # trivially copyable for iceoryx / SHM zero-copy transport.
+    modified_content="$file_content"
 
-    # public:セクションの直後にSharedPtr型定義を追加
-    # まずSharedPtrを追加
+    # public:セクションの直後にSharedPtr/ConstSharedPtr/UniquePtr型定義を追加
     modified_content_with_insert1=$(echo "$modified_content" | awk -v class_name="$class_name" -v insert_code="    using SharedPtr = std::shared_ptr<${class_name}>;" '
-    /^class '"$class_name"'/ {in_class=1}
-    in_class && /^public:/ && !shared_ptr_added {
+    /^[[:space:]]*class[[:space:]]+'"$class_name"'([^[:alnum:]_]|$)/ {in_class=1}
+    in_class && /^[[:space:]]*public:/ && !shared_ptr_added {
         print
         print insert_code
         shared_ptr_added=1
@@ -145,12 +138,11 @@ find "$folder_path" -type f -name "*.hpp" | while read -r file_path; do
     {print}
     ')
 
-    # 次にConstSharedPtrを追加
-    modified_content_with_insert2=$(echo "$modified_content_with_insert1" | awk -v class_name="$class_name" -v insert_code="    using ConstSharedPtr = std::shared_ptr<const ${class_name}>;" '
-    /^class '"$class_name"'/ {in_class=1}
+    modified_content_with_insert2=$(echo "$modified_content_with_insert1" | awk -v class_name="$class_name" -v insert_code="    using ConstSharedPtr = std::shared_ptr<const ${class_name}>;\n    using UniquePtr = std::unique_ptr<${class_name}>;" '
+    /^[[:space:]]*class[[:space:]]+'"$class_name"'([^[:alnum:]_]|$)/ {in_class=1}
     in_class && /using SharedPtr/ && !const_shared_ptr_added {
         print
-        print insert_code
+        printf "%s\n", insert_code
         const_shared_ptr_added=1
         next
     }

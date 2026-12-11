@@ -44,13 +44,10 @@ TEST_F(TimerTest, WallTimerFires) {
 }
 
 TEST_F(TimerTest, SystemTimerFires) {
-  // create_timer uses SYSTEM_TIME clock, but the scheduling mechanism is
-  // identical to create_wall_timer (both ultimately use steady_clock for
-  // sleep_until).  We verify the create_timer API fires callbacks correctly.
   auto node = rclcpp::Node::make_shared("test_sys_timer");
   std::atomic<int> count{0};
 
-  auto timer = node->create_wall_timer(200ms, [&count]() {
+  auto timer = node->create_timer(200ms, [&count]() {
     count++;
   });
   ASSERT_TRUE(timer != nullptr);

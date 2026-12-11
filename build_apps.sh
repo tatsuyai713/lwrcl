@@ -87,6 +87,10 @@ elif [ "$BACKEND" = "vsomeip" ]; then
     DDS_PREFIX="${DDS_PREFIX:-/opt/cyclonedds}"
     VSOMEIP_PREFIX="${VSOMEIP_PREFIX:-/opt/vsomeip}"
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/vsomeip-libs}"
+elif [ "$BACKEND" = "zenoh" ]; then
+    DDS_PREFIX="${DDS_PREFIX:-/opt/cyclonedds}"
+    ZENOH_PREFIX="${ZENOH_PREFIX:-/opt/zenoh}"
+    LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/zenoh-libs}"
 elif [ "$BACKEND" = "adaptive-autosar" ]; then
     AUTOSAR_AP_PREFIX="${AUTOSAR_AP_PREFIX:-/opt/autosar-ap}"
     DDS_PREFIX="${DDS_PREFIX:-/opt/cyclonedds}"
@@ -94,7 +98,7 @@ elif [ "$BACKEND" = "adaptive-autosar" ]; then
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/autosar-ap-libs}"
     AUTOSAR_APP_SOURCE_ROOT="${AUTOSAR_APP_SOURCE_ROOT:-${SCRIPT_DIR}/apps}"
 else
-    echo "Usage: $0 <fastdds|cyclonedds|rtidds|vsomeip|adaptive-autosar> [install|clean]"
+    echo "Usage: $0 <fastdds|cyclonedds|rtidds|vsomeip|zenoh|adaptive-autosar> [install|clean]"
     exit 1
 fi
 
@@ -168,7 +172,7 @@ if [ "$BACKEND" = "fastdds" ]; then
         -DCMAKE_PREFIX_PATH="$LWRCL_PREFIX${EXTRA_CMAKE_PREFIX_PATH:+;${EXTRA_CMAKE_PREFIX_PATH}}"
         -DDDS_PREFIX="$DDS_PREFIX"
         -Dfastcdr_DIR="${DDS_PREFIX}/lib/cmake/fastcdr/"
-        -Dfastrtps_DIR="${DDS_PREFIX}/share/fastrtps/cmake/"
+        -Dfastdds_DIR="${DDS_PREFIX}/share/fastdds/cmake/"
         -Dfoonathan_memory_DIR="${DDS_PREFIX}/lib/foonathan_memory/cmake/"
         -Dtinyxml2_DIR="${DDS_PREFIX}/lib/cmake/tinyxml2/"
         -Dyaml-cpp_DIR="${LWRCL_PREFIX}/lib/cmake/yaml-cpp/"
@@ -194,6 +198,15 @@ elif [ "$BACKEND" = "vsomeip" ]; then
         -DDDS_PREFIX="$DDS_PREFIX"
         -DCMAKE_PREFIX_PATH="${DDS_PREFIX}/lib/cmake${EXTRA_CMAKE_PREFIX_PATH:+;${EXTRA_CMAKE_PREFIX_PATH}}"
         -DVSOMEIP_PREFIX="${VSOMEIP_PREFIX}"
+    )
+elif [ "$BACKEND" = "zenoh" ]; then
+    export PATH="${DDS_PREFIX}/bin:${PATH}"
+    export LD_LIBRARY_PATH="${ZENOH_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
+    export DYLD_LIBRARY_PATH="${ZENOH_PREFIX}/lib:${DYLD_LIBRARY_PATH:-}"
+    CMAKE_ARGS+=(
+        -DDDS_PREFIX="$DDS_PREFIX"
+        -DCMAKE_PREFIX_PATH="${ZENOH_PREFIX}/lib/cmake;${DDS_PREFIX}/lib/cmake${EXTRA_CMAKE_PREFIX_PATH:+;${EXTRA_CMAKE_PREFIX_PATH}}"
+        -DZENOH_PREFIX="${ZENOH_PREFIX}"
     )
 elif [ "$BACKEND" = "adaptive-autosar" ]; then
     export PATH="${AUTOSAR_AP_PREFIX}/bin:${DDS_PREFIX}/bin:${PATH}"
@@ -236,13 +249,13 @@ elif [ "$BACKEND" = "adaptive-autosar" ]; then
               "${AUTOSAR_GEN_MANIFEST_VSOMEIP_YAML}"
         "${AUTOSAR_MAPPING_GENERATOR_CMD}" \
           --apps-root "${AUTOSAR_APP_SOURCE_ROOT}" \
-          --output-mapping "${AUTOSAR_GEN_MAPPING}" \
+          --output-mapping "${AUTOSAR_GEN_DIR}/lwrcl_autosar_topic_mapping_dds.yaml" \
           --output-manifest "${AUTOSAR_GEN_MANIFEST_DDS_YAML}" \
           --event-binding "dds"
         if [ "${AUTOSAR_SUPPORTS_ICEORYX_BINDING}" = "1" ]; then
             "${AUTOSAR_MAPPING_GENERATOR_CMD}" \
               --apps-root "${AUTOSAR_APP_SOURCE_ROOT}" \
-              --output-mapping "${AUTOSAR_GEN_MAPPING}" \
+              --output-mapping "${AUTOSAR_GEN_DIR}/lwrcl_autosar_topic_mapping_iceoryx.yaml" \
               --output-manifest "${AUTOSAR_GEN_MANIFEST_ICEORYX_YAML}" \
               --event-binding "iceoryx"
         else
@@ -252,7 +265,7 @@ elif [ "$BACKEND" = "adaptive-autosar" ]; then
         fi
         "${AUTOSAR_MAPPING_GENERATOR_CMD}" \
           --apps-root "${AUTOSAR_APP_SOURCE_ROOT}" \
-          --output-mapping "${AUTOSAR_GEN_MAPPING}" \
+          --output-mapping "${AUTOSAR_GEN_DIR}/lwrcl_autosar_topic_mapping_vsomeip.yaml" \
           --output-manifest "${AUTOSAR_GEN_MANIFEST_VSOMEIP_YAML}" \
           --event-binding "vsomeip"
     fi
@@ -315,6 +328,10 @@ if [ "$ACTION" = "install" ]; then
         fi
         if [ -f "${AUTOSAR_GEN_ARXML}" ]; then
             copy_file "${AUTOSAR_GEN_ARXML}" "${AUTOSAR_INSTALL_DIR}/lwrcl_autosar_manifest.arxml"
+        fi
+        if [ -f "${AUTOSAR_GEN_PROXY_SKELETON_HEADER}" ]; then
+            ensure_dir "${AUTOSAR_INSTALL_DIR}/generated"
+            copy_file "${AUTOSAR_GEN_PROXY_SKELETON_HEADER}" "${AUTOSAR_INSTALL_DIR}/generated/lwrcl_autosar_proxy_skeleton.hpp"
         fi
     fi
 fi

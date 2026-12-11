@@ -55,6 +55,9 @@ elif [ "$BACKEND" = "rtidds" ]; then
 elif [ "$BACKEND" = "vsomeip" ]; then
     VSOMEIP_PREFIX="${VSOMEIP_PREFIX:-/opt/vsomeip}"
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/vsomeip-libs}"
+elif [ "$BACKEND" = "zenoh" ]; then
+    ZENOH_PREFIX="${ZENOH_PREFIX:-/opt/zenoh}"
+    LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/zenoh-libs}"
 elif [ "$BACKEND" = "adaptive-autosar" ]; then
     AUTOSAR_AP_PREFIX="${AUTOSAR_AP_PREFIX:-/opt/autosar-ap}"
     DDS_PREFIX="${DDS_PREFIX:-/opt/cyclonedds}"
@@ -92,7 +95,7 @@ fi
 CMAKE_ARGS=(
     -S "${SCRIPT_DIR}/lwrcl"
     -B "$BUILD_DIR"
-    -DCMAKE_BUILD_TYPE=Debug
+    -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE:-Release}
     -DDDS_BACKEND="$BACKEND"
     -DCMAKE_INSTALL_PREFIX="$LWRCL_PREFIX"
     -DLWRCL_INSTALL_PREFIX="$LWRCL_PREFIX"
@@ -112,7 +115,7 @@ if [ "$BACKEND" = "fastdds" ]; then
         -DCMAKE_PREFIX_PATH="$DDS_PREFIX"
         -DDDS_PREFIX="$DDS_PREFIX"
         -Dfastcdr_DIR="${DDS_PREFIX}/lib/cmake/fastcdr/"
-        -Dfastrtps_DIR="${DDS_PREFIX}/share/fastrtps/cmake/"
+        -Dfastdds_DIR="${DDS_PREFIX}/share/fastdds/cmake/"
         -Dfoonathan_memory_DIR="${DDS_PREFIX}/lib/foonathan_memory/cmake/"
         -Dtinyxml2_DIR="${DDS_PREFIX}/lib/cmake/tinyxml2/"
     )
@@ -129,6 +132,13 @@ elif [ "$BACKEND" = "vsomeip" ]; then
     CMAKE_ARGS+=(
         -DDDS_PREFIX="${DDS_PREFIX:-/opt/cyclonedds}"
         -DVSOMEIP_PREFIX="${VSOMEIP_PREFIX}"
+    )
+elif [ "$BACKEND" = "zenoh" ]; then
+    export LD_LIBRARY_PATH="${ZENOH_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
+    export DYLD_LIBRARY_PATH="${ZENOH_PREFIX}/lib:${DYLD_LIBRARY_PATH:-}"
+    CMAKE_ARGS+=(
+        -DZENOH_PREFIX="${ZENOH_PREFIX}"
+        -DCMAKE_PREFIX_PATH="${ZENOH_PREFIX}/lib/cmake"
     )
 elif [ "$BACKEND" = "adaptive-autosar" ]; then
     export LD_LIBRARY_PATH="${AUTOSAR_AP_PREFIX}/lib:${DDS_PREFIX}/lib:${LD_LIBRARY_PATH:-}"

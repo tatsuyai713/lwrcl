@@ -1,0 +1,30 @@
+cmake_minimum_required(VERSION 3.16.3)
+project(lwrcl)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+add_library(${PROJECT_NAME} SHARED
+  src/${PROJECT_NAME}.cpp
+  ../../common/src/common_runtime.cpp
+)
+target_include_directories(${PROJECT_NAME} BEFORE PUBLIC
+  include
+  ../../common/include
+)
+
+target_link_libraries(${PROJECT_NAME} PUBLIC ${DDS_LIBRARIES} yaml-cpp)
+
+install(TARGETS ${PROJECT_NAME}
+        LIBRARY DESTINATION lib
+        RUNTIME DESTINATION bin)
+
+install(FILES
+  include/lwrcl.hpp
+  include/zenoh_header.hpp
+  include/zenoh_type_hashes.hpp
+  include/publisher.hpp
+  include/subscription.hpp
+  DESTINATION include)
+
+install(DIRECTORY ../../common/include/ DESTINATION include)

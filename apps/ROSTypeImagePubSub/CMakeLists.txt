@@ -27,22 +27,25 @@ file(GLOB_RECURSE Original_IDL_Files
   "${CMAKE_CURRENT_SOURCE_DIR}/*/*.idl"
 )
 
-if (NOT Original_I${Original_IDL_Files}DL_Files)
-    #create an initial version of these files
+if (Original_IDL_Files)
     foreach(idl_file ${Original_IDL_Files})
         get_filename_component(idl ${idl_file} NAME_WE)
         get_filename_component(idl_dir "${idl_file}" PATH)
         set(workingdir ${CMAKE_CURRENT_BINARY_DIR})
         configure_file(${idl_file} ${workingdir}/${idl}.idl COPYONLY)
         execute_process(COMMAND fastddsgen ${idl}.idl -I ${ROS_DATA_TYPES_INCLUDE_PATH} -I ${idl_dir} -typeros2 -replace -cs
-        WORKING_DIRECTORY ${workingdir}
-        INPUT_FILE ${idl}.idl)
+            WORKING_DIRECTORY ${workingdir}
+            RESULT_VARIABLE _gen_rc)
+        if(NOT _gen_rc EQUAL 0)
+            message(FATAL_ERROR "fastddsgen failed on ${idl_file}")
+        endif()
     endforeach(idl_file)
 endif()
 
 file(GLOB_RECURSE in1_files
   "${CMAKE_CURRENT_BINARY_DIR}/*.cxx"
   "${CMAKE_CURRENT_BINARY_DIR}/*.h"
+  "${CMAKE_CURRENT_BINARY_DIR}/*.hpp"
 )
 
 message(STATUS "Configuring ROSTypeImagePubSub...")
@@ -59,7 +62,7 @@ include_directories(
     ${ROS_DATA_TYPES_INCLUDE_PATH})
 add_executable(ROSTypeImagePubSub ${ROS_TYPE_DATA_PUBLISHER_SOURCES_CXX} ${ROS_TYPE_DATA_PUBLISHER_SOURCES_CPP} ${in1_files})
 
-target_link_libraries(ROSTypeImagePubSub fastrtps fastcdr lwrcl geometry_msgs sensor_msgs yaml-cpp)
+target_link_libraries(ROSTypeImagePubSub ${DDS_LIBRARIES} lwrcl geometry_msgs sensor_msgs yaml-cpp)
 install(TARGETS ROSTypeImagePubSub
     RUNTIME DESTINATION bin/ROSTypeImagePubSub/${BIN_INSTALL_DIR})
 install(FILES config/config.yaml DESTINATION bin/ROSTypeImagePubSub/${BIN_INSTALL_DIR}/config PERMISSIONS OWNER_READ GROUP_READ WORLD_READ)

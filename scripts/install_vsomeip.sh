@@ -11,8 +11,8 @@
 # ===========================================================================
 set -euo pipefail
 
-VSOMEIP_TAG="3.4.10"
-CYCLONEDDS_CXX_TAG="0.10.5"
+VSOMEIP_TAG="3.8.0"
+CYCLONEDDS_CXX_TAG="11.1.0"
 INSTALL_PREFIX="/opt/vsomeip"
 BUILD_DIR="${HOME}/build-vsomeip"
 if command -v nproc >/dev/null 2>&1; then
@@ -108,11 +108,11 @@ if [[ "${EUID}" -ne 0 ]]; then
   fi
 fi
 
-chmod_install_prefix() {
+fix_install_permissions() {
   if [[ -n "${SUDO}" ]]; then
-    ${SUDO} chmod -R 777 "${INSTALL_PREFIX}"
+    ${SUDO} chmod -R a+rX "${INSTALL_PREFIX}"
   else
-    chmod -R 777 "${INSTALL_PREFIX}" 2>/dev/null || true
+    chmod -R a+rX "${INSTALL_PREFIX}" 2>/dev/null || true
   fi
 }
 
@@ -155,7 +155,9 @@ fi
 # 2. Create install directory
 # ---------------------------------------------------------------------------
 ${SUDO} mkdir -p "${INSTALL_PREFIX}"
-chmod_install_prefix
+if [[ -n "${SUDO}" ]]; then
+  ${SUDO} chown -R "$(id -u):$(id -g)" "${INSTALL_PREFIX}"
+fi
 
 # ---------------------------------------------------------------------------
 # 3. Clone and build vsomeip
@@ -230,9 +232,8 @@ fi
 cmake .. \
     -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DENABLE_SIGNAL_HANDLING=1 \
+    -DCMAKE_CXX_STANDARD=17 \
     -DBUILD_SHARED_LIBS=ON \
-    -DENABLE_MULTIPLE_ROUTING_MANAGERS=1 \
     -DVSOMEIP_INSTALL_ROUTINGMANAGERD=ON \
     -DCMAKE_INSTALL_RPATH="${INSTALL_PREFIX}/lib" \
     -DCMAKE_CXX_FLAGS="${CMAKE_CXX_FLAGS_EXTRA}" \
@@ -242,18 +243,19 @@ make -j"${JOBS}" || make -j1
 ${SUDO} make install
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-    for lib in libvsomeip3 libvsomeip3-sd libvsomeip3-e2e; do
-        if [[ -f "${INSTALL_PREFIX}/lib/${lib}.3.dylib" ]]; then
-            ${SUDO} ln -sf "${lib}.3.dylib" "${INSTALL_PREFIX}/lib/${lib}.so.3"
-        fi
-        if [[ -f "${INSTALL_PREFIX}/lib/${lib}.dylib" ]]; then
-            ${SUDO} ln -sf "${lib}.dylib" "${INSTALL_PREFIX}/lib/${lib}.so"
-        fi
-    done
+    if [[ -f "${INSTALL_PREFIX}/lib/libvsomeip3.3.dylib" ]]; then
+        ${SUDO} ln -sf "libvsomeip3.3.dylib" "${INSTALL_PREFIX}/lib/libvsomeip3.so.3"
+    fi
+    if [[ -f "${INSTALL_PREFIX}/lib/libvsomeip3.dylib" ]]; then
+        ${SUDO} ln -sf "libvsomeip3.dylib" "${INSTALL_PREFIX}/lib/libvsomeip3.so"
+    fi
 fi
 
-# Re-apply permissions after ${SUDO} make install (which creates root-owned dirs)
-chmod_install_prefix
+# Ensure user-owned install tree for subsequent CDR stub installation
+if [[ -n "${SUDO}" ]]; then
+  ${SUDO} chown -R "$(id -u):$(id -g)" "${INSTALL_PREFIX}"
+fi
+fix_install_permissions
 
 # ---------------------------------------------------------------------------
 # 4. Create default vsomeip configuration
@@ -281,7 +283,10 @@ cat <<'VSOMEIP_CFG' | ${SUDO} tee "${INSTALL_PREFIX}/etc/vsomeip-lwrcl.json" > /
             "port": "31490"
         },
         "guests": {
-            "unicast": "127.0.0.1"
+            "unicast": "127.0.0.1",
+            "ports": [
+                { "first": "31500", "last": "31599" }
+            ]
         }
     },
     "service-discovery": {
@@ -316,19 +321,15 @@ CDR_CPP="${CDR_SRC_BASE}/src/org/eclipse/cyclonedds/core/cdr"
 
 # --- 5a. Install CDR headers from cyclonedds-cxx ---
 echo "--- Installing CDR headers ---"
-for HDR in \
-    "org/eclipse/cyclonedds/core/cdr/cdr_enums.hpp" \
-    "org/eclipse/cyclonedds/core/cdr/entity_properties.hpp" \
-    "org/eclipse/cyclonedds/core/cdr/cdr_stream.hpp" \
-    "org/eclipse/cyclonedds/core/cdr/basic_cdr_ser.hpp" \
-    "org/eclipse/cyclonedds/core/cdr/extended_cdr_v1_ser.hpp" \
-    "org/eclipse/cyclonedds/core/cdr/extended_cdr_v2_ser.hpp" \
-    "org/eclipse/cyclonedds/core/type_helpers.hpp"
-do
-    HDR_DIR=$(dirname "${HDR}")
-    mkdir -p "${INSTALL_PREFIX}/include/${HDR_DIR}"
-    cp "${CDR_INC}/${HDR}" "${INSTALL_PREFIX}/include/${HDR}"
-done
+mkdir -p "${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/core/cdr"
+cp "${CDR_INC}"/org/eclipse/cyclonedds/core/cdr/*.hpp "${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/core/cdr/"
+if [[ -f "${CDR_INC}/org/eclipse/cyclonedds/core/type_helpers.hpp" ]]; then
+    cp "${CDR_INC}/org/eclipse/cyclonedds/core/type_helpers.hpp" "${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/core/type_helpers.hpp"
+fi
+if [[ -f "${CDR_INC}/org/eclipse/cyclonedds/util/ostream_operators.hpp" ]]; then
+    mkdir -p "${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/util"
+    cp "${CDR_INC}/org/eclipse/cyclonedds/util/ostream_operators.hpp" "${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/util/ostream_operators.hpp"
+fi
 
 # Patch cdr_stream.hpp: add missing #include <cstring> for memcpy
 CDR_STREAM_HDR="${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/core/cdr/cdr_stream.hpp"
@@ -344,6 +345,19 @@ fi
 
 # --- 5b. Create stub headers for external CycloneDDS dependencies ---
 echo "--- Creating stub headers ---"
+
+# dds/features.hpp – Minimal feature flags for standalone CDR headers
+cat > "${INSTALL_PREFIX}/include/dds/features.hpp" << 'FEATURES_HPP'
+#ifndef __OMG_DDS_DDSCXX_FEATURES_HPP__
+#define __OMG_DDS_DDSCXX_FEATURES_HPP__
+
+#define DDSCXX_HAS_TYPELIB 1
+#define DDSCXX_HAS_TOPIC_DISCOVERY 1
+/* #undef DDSCXX_USE_BOOST */
+#define DDSCXX_HAS_QOS_PROVIDER 1
+
+#endif /* __OMG_DDS_DDSCXX_FEATURES_HPP__ */
+FEATURES_HPP
 
 # dds/ddsrt/endian.h – Platform endianness detection (pure preprocessor)
 mkdir -p "${INSTALL_PREFIX}/include/dds/ddsrt"
@@ -423,6 +437,7 @@ public:
     static constexpr const char* getTypeName() { return ""; }
     static constexpr size_t getSampleSize() { return sizeof(TOPIC); }
     static constexpr bool isSelfContained() { return true; }
+    static constexpr bool isConstantSerializedSize() { return false; }
     static constexpr allowable_encodings_t allowableEncodings() { return 0xFFFFFFFFu; }
     static constexpr extensibility getExtensibility() { return extensibility::ext_final; }
 };
@@ -506,27 +521,19 @@ cat > "${CDR_BUILD_DIR}/CMakeLists.txt" << CDR_CMAKE
 cmake_minimum_required(VERSION 3.14)
 project(lwrcl_cdr LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 14)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # The CDR source files from cyclonedds-cxx
 set(CDR_SRC_DIR "${BUILD_DIR}/cyclonedds-cxx/${CDR_CPP}")
 
-add_library(lwrcl_cdr STATIC
-    \${CDR_SRC_DIR}/entity_properties.cpp
-    \${CDR_SRC_DIR}/cdr_stream.cpp
-    \${CDR_SRC_DIR}/basic_cdr_ser.cpp
-    \${CDR_SRC_DIR}/extended_cdr_v1_ser.cpp
-    \${CDR_SRC_DIR}/extended_cdr_v2_ser.cpp
-)
+file(GLOB CDR_SOURCES "\${CDR_SRC_DIR}/*.cpp")
+list(FILTER CDR_SOURCES EXCLUDE REGEX "fragchain\\.cpp")
+add_library(lwrcl_cdr STATIC \${CDR_SOURCES})
 
 target_include_directories(lwrcl_cdr PUBLIC
     ${INSTALL_PREFIX}/include
-)
-
-target_compile_definitions(lwrcl_cdr PUBLIC
-    DDSCXX_NO_STD_OPTIONAL
 )
 
 install(TARGETS lwrcl_cdr
@@ -576,8 +583,8 @@ set(CycloneDDS_FOUND TRUE)
 unset(_CDR_PREFIX)
 CYCLONE_CFG
 
-cat > "${INSTALL_PREFIX}/lib/cmake/CycloneDDS/CycloneDDSConfigVersion.cmake" << 'CYCLONE_VER'
-set(PACKAGE_VERSION "0.10.5")
+cat > "${INSTALL_PREFIX}/lib/cmake/CycloneDDS/CycloneDDSConfigVersion.cmake" << CYCLONE_VER
+set(PACKAGE_VERSION "${CYCLONEDDS_CXX_TAG}")
 set(PACKAGE_VERSION_COMPATIBLE TRUE)
 set(PACKAGE_VERSION_EXACT FALSE)
 CYCLONE_VER
@@ -603,8 +610,8 @@ set(CycloneDDS-CXX_FOUND TRUE)
 unset(_CDR_PREFIX)
 CYCLONECXX_CFG
 
-cat > "${INSTALL_PREFIX}/lib/cmake/CycloneDDS-CXX/CycloneDDS-CXXConfigVersion.cmake" << 'CYCLONECXX_VER'
-set(PACKAGE_VERSION "0.10.5")
+cat > "${INSTALL_PREFIX}/lib/cmake/CycloneDDS-CXX/CycloneDDS-CXXConfigVersion.cmake" << CYCLONECXX_VER
+set(PACKAGE_VERSION "${CYCLONEDDS_CXX_TAG}")
 set(PACKAGE_VERSION_COMPATIBLE TRUE)
 set(PACKAGE_VERSION_EXACT FALSE)
 CYCLONECXX_VER

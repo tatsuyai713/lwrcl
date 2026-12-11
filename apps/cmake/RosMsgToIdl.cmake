@@ -79,7 +79,7 @@ function(ros_msg_to_idl_convert)
     OUTPUT_VARIABLE _out
     ERROR_VARIABLE  _err)
   if(NOT _rc EQUAL 0)
-    message(WARNING
+    message(FATAL_ERROR
       "[ros_msg_to_idl_convert] msg_to_idl.py exited ${_rc}\n"
       "stdout: ${_out}\nstderr: ${_err}")
   elseif(_out)

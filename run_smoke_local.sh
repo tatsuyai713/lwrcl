@@ -146,11 +146,11 @@ start_bg_with_timeout() {
 
 wait_bg() {
   local pid="$1" wdpid="$2"
-  wait "$pid" 2>/dev/null || true
-  local rc=$?
+  local rc=0
+  wait "$pid" 2>/dev/null || rc=$?
   kill -TERM "$wdpid" 2>/dev/null || true
   wait "$wdpid" 2>/dev/null || true
-  return $rc
+  return "$rc"
 }
 
 run_test() {

@@ -3,15 +3,10 @@
 """
 expose_idl_members.py
 
-Post-process IDL-generated C++ code (FastDDS / CycloneDDS) so that struct
-members are exposed as plain public members rather than via "()" accessors.
+Post-process IDL-generated C++ code (Fast-DDS v2/v3+Gen v4, CycloneDDS) so that
+struct members are exposed as plain public members rather than via "()" accessors.
 
-After this patcher runs, code that used to be written as
-
-    msg->header().stamp().sec() = 1;
-    msg->header().frame_id()   = "x";
-
-can be written ROS 2-style:
+After this patcher runs, standard ROS 2 C++ code works directly:
 
     msg->header.stamp.sec = 1;
     msg->header.frame_id  = "x";
@@ -22,22 +17,19 @@ Usage:
     expose_idl_members.py --mode {fastdds,cyclonedds} <directory> [<directory> ...]
 
   --mode fastdds      Patch fastddsgen output:
-                        *.h            (skips *PubSubTypes.h)
-                        and matching   *.cxx
+                        v4: *_fastdds.hpp / *.hpp + *CdrAux.ipp / *PubSubTypes.* / *TypeObjectSupport.*
+                        v2: *.h (skips *PubSubTypes.h) + matching *.cxx
   --mode cyclonedds   Patch cyclonedds idlc -l cxx output:
                         *_cyclone.hpp
-
-The script walks each given directory recursively.
 """
 
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Set, Tuple
 
 
 # ---------------------------------------------------------------------------
@@ -50,8 +42,57 @@ def _find_matching_brace(text: str, open_pos: int) -> int:
     depth = 0
     i = open_pos
     n = len(text)
+    in_string = False
+    in_char = False
+    in_line_comment = False
+    in_block_comment = False
     while i < n:
         c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ''
+        if in_line_comment:
+            if c == '\n':
+                in_line_comment = False
+            i += 1
+            continue
+        if in_block_comment:
+            if c == '*' and nxt == '/':
+                in_block_comment = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if in_string:
+            if c == '\\':
+                i += 2
+                continue
+            if c == '"':
+                in_string = False
+            i += 1
+            continue
+        if in_char:
+            if c == '\\':
+                i += 2
+                continue
+            if c == "'":
+                in_char = False
+            i += 1
+            continue
+        if c == '/' and nxt == '/':
+            in_line_comment = True
+            i += 2
+            continue
+        if c == '/' and nxt == '*':
+            in_block_comment = True
+            i += 2
+            continue
+        if c == '"':
+            in_string = True
+            i += 1
+            continue
+        if c == "'":
+            in_char = True
+            i += 1
+            continue
         if c == '{':
             depth += 1
         elif c == '}':
@@ -64,86 +105,82 @@ def _find_matching_brace(text: str, open_pos: int) -> int:
 
 def _strip_doc_comment_before(text: str, pos: int) -> int:
     """If a /*! ... */ block (with surrounding whitespace) ends just before
-    pos, return the index where it starts; otherwise return pos.
-
-    The regex uses [^/]*? (rather than .*?) so the lazy body cannot leak
-    across multiple comments — C/C++ doc comments contain no '/' character.
-    """
-    m = re.search(r'/\*![^/]*?\*/\s*\Z', text[:pos], re.DOTALL)
+    pos, return the index where it starts; otherwise return pos."""
+    m = re.search(r'/\*!(?:(?!\*/).)*\*/\s*\Z', text[:pos], re.DOTALL)
     if m:
         return m.start()
     return pos
 
 
 def _strip_comments(text: str) -> str:
-    """Remove C/C++ comments. Used only for tokenisation/scanning, never for
-    rewriting the file itself."""
+    """Remove C/C++ comments. Used only for scanning, never for rewriting."""
     text = re.sub(r'/\*.*?\*/', '', text, flags=re.DOTALL)
     text = re.sub(r'//[^\n]*', '', text)
     return text
 
 
 # ---------------------------------------------------------------------------
-# FastDDS
+# Fast-DDS (supports both Fast-DDS-Gen v2 *.h/*.cxx and v4 *.hpp/*CdrAux.ipp)
 # ---------------------------------------------------------------------------
 
 # Field declaration inside the trailing private: block of a fastddsgen header.
-# Examples:
-#   builtin_interfaces::msg::Time m_stamp;
-#   std::string m_frame_id;
-#   std::vector<uint8_t> m_data;
-#   std::array<double, 9> m_K;
+# Handles v2 (`int32_t m_sec;`) and v4 (`int32_t m_sec{0};` / `std::array<double, 9> m_K{0.0};`).
 _FASTDDS_FIELD_RE = re.compile(
-    r'^\s*([\w:<>,\s\*]+?)\s+m_(\w+)\s*;\s*$',
+    r'^\s*((?:::)?[\w:<>,\s\*]+?)\s+m_(\w+)\s*(?:\{[^;]*\}|=\s*[^;]*)?;\s*$',
     re.MULTILINE,
 )
 
 
-def _patch_fastdds_header(path: Path) -> List[Tuple[str, List[str]]]:
-    """Patch all classes in a fastddsgen *.h file. Returns a list of
-    (class_name, field_names) tuples for each class that was successfully
-    patched. Returns [] if the file was not a candidate."""
-    text = path.read_text()
-    results: List[Tuple[str, List[str]]] = []
-
-    pos = 0
-    while True:
-        # Search for next class on a comment-stripped view to avoid matching
-        # `class` inside doc comments, then map back to the original text.
-        stripped_tail = _strip_comments(text[pos:])
-        cm = re.search(r'\bclass\s+(\w+)\b[^{;]*\{', stripped_tail)
-        if not cm:
-            break
-        class_name = cm.group(1)
-        cm_orig = re.search(
-            r'\bclass\s+' + re.escape(class_name) + r'\b[^{;]*\{', text[pos:]
+def _remove_fastdds_accessors(body: str, field_names: List[str]) -> str:
+    """Remove both declaration-only (v2, ending in ';') and inline (v4, ending
+    in '{ ... }') eProsima_user_DllExport accessor methods for each field."""
+    for name in field_names:
+        sig_re = re.compile(
+            r'eProsima_user_DllExport\s+[^;{}]*?\b' + re.escape(name) +
+            r'\s*\([^;{}]*?\)\s*(?:const\s*)?(?:noexcept\s*)?',
+            re.DOTALL,
         )
-        if not cm_orig:
-            break
-        body_open = pos + cm_orig.end() - 1  # position of '{'
-        body_close = _find_matching_brace(text, body_open)
-        if body_close < 0:
-            break
-
-        body = text[body_open + 1: body_close]
-        new_body, field_names = _patch_fastdds_class_body(body)
-        if field_names:
-            text = text[:body_open + 1] + new_body + text[body_close:]
-            # body length may have changed; recompute close
-            body_close = body_open + 1 + len(new_body)
-            results.append((class_name, field_names))
-        pos = body_close + 1
-
-    if results:
-        path.write_text(text)
-    return results
+        out: List[str] = []
+        pos = 0
+        n = len(body)
+        while True:
+            m = sig_re.search(body, pos)
+            if not m:
+                break
+            after_sig = m.end()
+            while after_sig < n and body[after_sig] in ' \t\r\n':
+                after_sig += 1
+            if after_sig >= n:
+                break
+            if body[after_sig] == ';':
+                end_pos = after_sig + 1
+            elif body[after_sig] == '{':
+                brace_close = _find_matching_brace(body, after_sig)
+                if brace_close < 0:
+                    break
+                end_pos = brace_close + 1
+            else:
+                out.append(body[pos:m.end()])
+                pos = m.end()
+                continue
+            start_pos = _strip_doc_comment_before(body, m.start())
+            out.append(body[pos:start_pos])
+            while end_pos < n and body[end_pos] in ' \t':
+                end_pos += 1
+            if end_pos < n and body[end_pos] == '\r':
+                end_pos += 1
+            if end_pos < n and body[end_pos] == '\n':
+                end_pos += 1
+            pos = end_pos
+        out.append(body[pos:])
+        body = ''.join(out)
+    return body
 
 
 def _patch_fastdds_class_body(body: str) -> Tuple[str, List[str]]:
     """Patch a single class body. Returns (new_body, field_names)."""
-
-    # Locate the LAST `private:` label inside the class body — that is the
-    # one that contains the data members in fastddsgen output.
+    # Locate the LAST `private:` label inside the class body — that is where
+    # fastddsgen places the data members.
     priv_match = None
     for m in re.finditer(r'(?m)^\s*private\s*:\s*$', body):
         priv_match = m
@@ -156,42 +193,74 @@ def _patch_fastdds_class_body(body: str) -> Tuple[str, List[str]]:
     if not field_names:
         return body, []
 
-    new_body = body
+    # 1) Remove accessor declarations/definitions (v2 ';' and v4 '{ ... }').
+    new_body = _remove_fastdds_accessors(body, field_names)
 
-    # 1) Remove accessor declarations (4 forms × N fields) along with their
-    #    optional /*! ... */ doc comment.
-    for name in field_names:
-        decl_re = re.compile(
-            r'(?:/\*![^/]*?\*/\s*)?'
-            r'eProsima_user_DllExport\s+[^;{}]*?\b' + re.escape(name) +
-            r'\s*\([^;{}]*?\)\s*(?:const\s*)?;\s*\n',
-            re.DOTALL,
-        )
-        new_body = decl_re.sub('', new_body)
-
-    # 2) Convert the LAST `private:` label to `public:`.
+    # 2) Locate the LAST `private:` label again (offsets shifted after step 1).
     last_priv = list(re.finditer(r'(?m)^(\s*)private(\s*:\s*)$', new_body))
-    if last_priv:
-        m = last_priv[-1]
-        new_body = new_body[:m.start()] + m.group(1) + 'public' + m.group(2) + new_body[m.end():]
+    if not last_priv:
+        return body, []
+    m = last_priv[-1]
+    methods_part = new_body[:m.start()]
+    members_part = new_body[m.end():]
 
-    # 3) Rename m_<name> -> <name>.
+    # 3) In methods_part (inline v4 ctors/operators), qualify bare `m_<name>`
+    #    with `this-><name>` so parameter `x` never shadows field `x`, while
+    #    qualified `x.m_<name>` becomes `x.<name>`.
     for name in field_names:
-        new_body = re.sub(r'\bm_' + re.escape(name) + r'\b', name, new_body)
+        methods_part = re.sub(r'(\.|->)m_' + re.escape(name) + r'\b', r'\1' + name, methods_part)
+        methods_part = re.sub(r'\bm_' + re.escape(name) + r'\b', 'this->' + name, methods_part)
 
+    # 4) In members_part (member declarations), rename `m_<name>` -> `<name>`.
+    for name in field_names:
+        members_part = re.sub(r'\bm_' + re.escape(name) + r'\b', name, members_part)
+
+    new_body = methods_part + m.group(1) + 'public' + m.group(2) + members_part
     return new_body, field_names
 
 
+def _patch_fastdds_header(path: Path) -> List[Tuple[str, List[str]]]:
+    """Patch all classes in a fastddsgen *.h / *_fastdds.hpp / *.hpp file."""
+    text = path.read_text()
+    results: List[Tuple[str, List[str]]] = []
+
+    pos = 0
+    while True:
+        stripped_tail = _strip_comments(text[pos:])
+        cm = re.search(r'\bclass\s+(\w+)\b[^{;]*\{', stripped_tail)
+        if not cm:
+            break
+        class_name = cm.group(1)
+        cm_orig = re.search(
+            r'\bclass\s+' + re.escape(class_name) + r'\b[^{;]*\{', text[pos:]
+        )
+        if not cm_orig:
+            break
+        body_open = pos + cm_orig.end() - 1
+        body_close = _find_matching_brace(text, body_open)
+        if body_close < 0:
+            break
+
+        body = text[body_open + 1: body_close]
+        new_body, field_names = _patch_fastdds_class_body(body)
+        if field_names:
+            text = text[:body_open + 1] + new_body + text[body_close:]
+            body_close = body_open + 1 + len(new_body)
+            results.append((class_name, field_names))
+        pos = body_close + 1
+
+    if results:
+        path.write_text(text)
+    return results
+
+
 def _patch_fastdds_cxx(path: Path, class_name: str, field_names: List[str]) -> None:
-    """Patch the matching *.cxx file."""
+    """Patch a matching Fast-DDS-Gen v2 *.cxx file."""
     if not path.exists():
         return
     text = path.read_text()
     original = text
 
-    # 1) Remove accessor function definitions:
-    #       <returnType> <ns>...::<class_name>::<field>( ... ) [const] { ... }
-    #    plus optional preceding /*! ... */ doc comment.
     for name in field_names:
         sig_re = re.compile(
             r'(?:[\w:<>,\s\*&]+?)\s+'
@@ -204,7 +273,6 @@ def _patch_fastdds_cxx(path: Path, class_name: str, field_names: List[str]) -> N
             m = sig_re.search(text, pos)
             if not m:
                 break
-            # Find the corresponding '{' after the signature.
             paren_close = text.find(')', m.end())
             if paren_close < 0:
                 break
@@ -223,19 +291,10 @@ def _patch_fastdds_cxx(path: Path, class_name: str, field_names: List[str]) -> N
         out.append(text[pos:])
         text = ''.join(out)
 
-    # 2) Rename m_<name> -> <name>.
-    #    First handle qualified accesses (`x.m_foo` -> `x.foo`), then any
-    #    remaining unqualified `m_foo` (implicit `this->`) — qualify with
-    #    `this->` to avoid name collisions with parameters that have the
-    #    same name as the field (fastddsgen typically names copy/move
-    #    parameters `x` even when the message has a field `x`).
     for name in field_names:
         text = re.sub(r'(\.|->)m_' + re.escape(name) + r'\b', r'\1' + name, text)
         text = re.sub(r'\bm_' + re.escape(name) + r'\b', 'this->' + name, text)
 
-    # 3) Replace `data.<name>()` and `data-><name>()` with member access.
-    #    Restricted to `data` (the fastddsgen serialization parameter name)
-    #    so we don't strip parens from unrelated calls like `s.size()`.
     for name in field_names:
         text = re.sub(r'(\bdata(?:\.|->))' + re.escape(name) + r'\(\)', r'\g<1>' + name, text)
 
@@ -243,20 +302,36 @@ def _patch_fastdds_cxx(path: Path, class_name: str, field_names: List[str]) -> N
         path.write_text(text)
 
 
-def _scan_class_name(header_path: Path) -> str:
-    text = _strip_comments(header_path.read_text())
-    m = re.search(r'\bclass\s+(\w+)\b[^{;]*\{', text)
-    return m.group(1) if m else ''
+def _is_fastdds_candidate_header(h: Path) -> bool:
+    name = h.name
+    if name.endswith(('PubSubTypes.h', 'PubSubTypes.hpp',
+                      'CdrAux.hpp', 'TypeObjectSupport.hpp',
+                      '_cyclone.hpp')):
+        return False
+    if h.suffix == '.h':
+        return True
+    if h.suffix == '.hpp':
+        # Fast-DDS-Gen v4 headers (either renamed *_fastdds.hpp or raw PascalCase *.hpp)
+        if name.endswith('_fastdds.hpp'):
+            return True
+        stem = h.stem
+        if any(c.isupper() for c in stem):
+            return True
+    return False
 
 
 def patch_fastdds_dir(root: Path) -> int:
     n_patched = 0
-    # Map of class_name -> set of field names (for cross-file rewrites).
-    class_to_fields: Dict[str, set] = {}
-    patched_headers: List[Path] = []
-    for h in root.rglob('*.h'):
-        if h.name.endswith('PubSubTypes.h'):
-            continue
+    class_to_fields: Dict[str, Set[str]] = {}
+    all_fields: Set[str] = set()
+
+    candidates: List[Path] = []
+    for ext in ('*.h', '*.hpp'):
+        for h in root.rglob(ext):
+            if _is_fastdds_candidate_header(h):
+                candidates.append(h)
+
+    for h in sorted(set(candidates)):
         try:
             class_results = _patch_fastdds_header(h)
             if not class_results:
@@ -265,20 +340,18 @@ def patch_fastdds_dir(root: Path) -> int:
             for class_name, field_names in class_results:
                 _patch_fastdds_cxx(cxx, class_name, field_names)
                 class_to_fields.setdefault(class_name, set()).update(field_names)
+                all_fields.update(field_names)
             n_patched += 1
-            patched_headers.append(h)
             print(f"[expose_idl_members] FastDDS patched: {h}")
         except Exception as e:  # noqa: BLE001
             print(f"[expose_idl_members] WARN: failed on {h}: {e}", file=sys.stderr)
 
-    # Second pass: rewrite `<Class>::m_<field>` and `data.m_<field>` /
-    # `data->m_<field>` in companion files (PubSubTypes.h/.cxx, etc.) so
-    # references to renamed members keep compiling.
+    # Second pass: rewrite companion files (PubSubTypes, CdrAux.ipp, TypeObjectSupport, etc.)
     if class_to_fields:
         targets: List[Path] = []
-        for ext in ('*.h', '*.cxx', '*.hpp', '*.cpp'):
+        for ext in ('*.h', '*.hpp', '*.ipp', '*.cxx', '*.cpp'):
             targets.extend(root.rglob(ext))
-        for t in targets:
+        for t in sorted(set(targets)):
             try:
                 txt = t.read_text()
             except Exception:
@@ -291,13 +364,43 @@ def patch_fastdds_dir(root: Path) -> int:
                         cname + '::' + f,
                         new,
                     )
-                    new = re.sub(
-                        r'(\bdata(?:->|\.))m_' + re.escape(f) + r'\b',
-                        r'\g<1>' + f,
-                        new,
-                    )
+            for f in all_fields:
+                new = re.sub(
+                    r'(\bdata(?:->|\.))m_' + re.escape(f) + r'\b',
+                    r'\g<1>' + f,
+                    new,
+                )
+                # Fast-DDS-Gen v4 *CdrAux.ipp serializes via `data.<field>()`
+                # and default-initializes in deserialize() via `data.<field>(expr);`
+                new = re.sub(
+                    r'(\bdata(?:->|\.))' + re.escape(f) + r'\(\)',
+                    r'\g<1>' + f,
+                    new,
+                )
+                new = re.sub(
+                    r'^([ \t]*\bdata(?:->|\.))' + re.escape(f) + r'\(([^\n;]+)\);\s*$',
+                    r'\g<1>' + f + r' = \2;',
+                    new,
+                    flags=re.MULTILINE,
+                )
             if new != txt:
                 t.write_text(new)
+
+    # Ensure *CdrAux.ipp default-initialization setter calls (`data.field(expr);`)
+    # are also patched even if headers were already patched in a prior run.
+    for t in sorted(set(root.rglob('*CdrAux.ipp'))):
+        try:
+            txt = t.read_text()
+        except Exception:
+            continue
+        new = re.sub(
+            r'^([ \t]*\bdata(?:->|\.))([A-Za-z_]\w*)\(([^\n;]+)\);\s*$',
+            r'\g<1>\2 = \3;',
+            txt,
+            flags=re.MULTILINE,
+        )
+        if new != txt:
+            t.write_text(new)
     return n_patched
 
 
@@ -305,9 +408,6 @@ def patch_fastdds_dir(root: Path) -> int:
 # CycloneDDS (idlc -l cxx)
 # ---------------------------------------------------------------------------
 
-# Cyclone field declarations inside the leading private: block of the class:
-#    ::builtin_interfaces::msg::Time stamp_;
-#    std::string frame_id_;
 _CYCLONE_FIELD_RE = re.compile(
     r'^\s*((?:::)?[\w:<>,\s\*]+?)\s+(\w+)_\s*(?:=[^;]*)?;\s*$',
     re.MULTILINE,
@@ -318,15 +418,12 @@ def _patch_cyclonedds_file(path: Path) -> List[str]:
     text = path.read_text()
     original = text
 
-    # Walk every class in the file (cyclone idlc emits multiple classes when
-    # multiple structs are defined in one IDL).
     all_field_names: List[str] = []
     pos = 0
     while True:
         cm_orig = re.search(r'\bclass\s+(\w+)\b[^{;]*\{', text[pos:])
         if not cm_orig:
             break
-        class_name = cm_orig.group(1)
         body_open = pos + cm_orig.end() - 1
         body_close = _find_matching_brace(text, body_open)
         if body_close < 0:
@@ -336,16 +433,9 @@ def _patch_cyclonedds_file(path: Path) -> List[str]:
         new_body, field_names = _patch_cyclonedds_class_body(body)
         all_field_names.extend(field_names)
         text = text[:body_open + 1] + new_body + text[body_close:]
-        # Recompute body_close because new_body may differ in length.
         body_close = body_open + 1 + len(new_body)
         pos = body_close + 1
 
-    # Outside the class (read/write/move/max template helpers, operator==),
-    # rewrite `<receiver>.<name>()` -> `<receiver>.<name>` ONLY when the
-    # receiver is one of the known idlc-generated variable names
-    # (`instance`, `_other`, `_val_`). This avoids accidentally stripping
-    # parens from unrelated calls like `props.data()` where `props` is a
-    # cyclonedds CDR `entity_properties_t` whose `data()` is a method.
     _RECEIVERS = r'(?:instance|_other|_val_)'
     for name in all_field_names:
         text = re.sub(
@@ -353,8 +443,6 @@ def _patch_cyclonedds_file(path: Path) -> List[str]:
             r'\g<1>' + name,
             text,
         )
-        # Rename any remaining `<receiver>.<name>_` (e.g. operator== uses
-        # `_other.stamp_`).
         text = re.sub(
             r'(\b' + _RECEIVERS + r'(?:->|\.))' + re.escape(name) + r'_\b',
             r'\g<1>' + name,
@@ -367,14 +455,11 @@ def _patch_cyclonedds_file(path: Path) -> List[str]:
 
 
 def _patch_cyclonedds_class_body(body: str) -> Tuple[str, List[str]]:
-
-    # Find the FIRST private: section (where members live).
     priv_iter = list(re.finditer(r'(?m)^(\s*)private(\s*:\s*)$', body))
     if not priv_iter:
         return body, []
     priv_match = priv_iter[0]
     after_priv = body[priv_match.end():]
-    # Truncate at the next access-specifier label.
     nxt = re.search(r'(?m)^\s*(public|protected|private)\s*:\s*$', after_priv)
     section = after_priv[: nxt.start()] if nxt else after_priv
 
@@ -385,31 +470,21 @@ def _patch_cyclonedds_class_body(body: str) -> Tuple[str, List[str]]:
 
     new_body = body
 
-    # 1) Remove inline accessor definitions inside the class body.
-    #    Patterns produced by idlc -l cxx (single-line):
-    #      const T& stamp() const { return this->stamp_; }
-    #      T& stamp() { return this->stamp_; }
-    #      void stamp(const T& _val_) { this->stamp_ = _val_; }
-    #      void stamp(T&& _val_) { this->stamp_ = _val_; }
     for name in field_names:
         accessor_re = re.compile(
             r'^[ \t]*(?:'
-            # Getter: any return type (by value, by reference, by const reference)
             r'[\w:<>\*&][\w:<>\s\*&,]*\s+' + re.escape(name) + r'\s*\(\s*\)\s*(?:const\s*)?'
             r'|'
-            # void setter (copy / move)
             r'void\s+' + re.escape(name) + r'\s*\([^)]*\)\s*'
             r')\{[^}]*\}\s*\n',
             re.MULTILINE,
         )
         new_body = accessor_re.sub('', new_body)
 
-    # 2) Convert the FIRST private: -> public:
     m2 = re.search(r'(?m)^(\s*)private(\s*:\s*)$', new_body)
     if m2:
         new_body = new_body[:m2.start()] + m2.group(1) + 'public' + m2.group(2) + new_body[m2.end():]
 
-    # 3) Rename <name>_ -> <name> within the class body.
     for name in field_names:
         new_body = re.sub(r'\b' + re.escape(name) + r'_\b', name, new_body)
 
@@ -418,14 +493,39 @@ def _patch_cyclonedds_class_body(body: str) -> Tuple[str, List[str]]:
 
 def patch_cyclonedds_dir(root: Path) -> int:
     n_patched = 0
+    all_field_names: Set[str] = set()
     for h in root.rglob('*_cyclone.hpp'):
         try:
             names = _patch_cyclonedds_file(h)
             if names:
+                all_field_names.update(names)
                 n_patched += 1
                 print(f"[expose_idl_members] CycloneDDS patched: {h}")
         except Exception as e:  # noqa: BLE001
             print(f"[expose_idl_members] WARN: failed on {h}: {e}", file=sys.stderr)
+
+    # Patch companion .cpp files (CycloneDDS v11+ operator<< calls rhs.<field>())
+    for cpp in root.rglob('*.cpp'):
+        try:
+            txt = cpp.read_text()
+        except Exception:
+            continue
+        new = txt
+        if all_field_names:
+            for name in all_field_names:
+                new = re.sub(
+                    r'(\brhs\.)' + re.escape(name) + r'\(\)',
+                    r'\g<1>' + name,
+                    new,
+                )
+        else:
+            new = re.sub(
+                r'(\brhs\.)([A-Za-z_]\w*)\(\)',
+                r'\g<1>\2',
+                new,
+            )
+        if new != txt:
+            cpp.write_text(new)
     return n_patched
 
 

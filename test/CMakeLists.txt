@@ -2,11 +2,14 @@ cmake_minimum_required(VERSION 3.16.3)
 project(lwrcl_tests)
 
 set(DDS_BACKEND "fastdds" CACHE STRING "DDS backend to use")
-set_property(CACHE DDS_BACKEND PROPERTY STRINGS "fastdds" "cyclonedds" "rtidds" "vsomeip" "adaptive-autosar")
+set_property(CACHE DDS_BACKEND PROPERTY STRINGS "fastdds" "cyclonedds" "rtidds" "vsomeip" "zenoh" "adaptive-autosar")
 
-set(CMAKE_CXX_STANDARD 14)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+find_package(Threads REQUIRED)
+link_libraries(Threads::Threads)
 
 if(APPLE)
     set(CMAKE_MACOSX_RPATH ON)
@@ -18,9 +21,9 @@ if(APPLE)
         /opt/cyclonedds-libs/lib
         /opt/vsomeip/lib
         /opt/vsomeip-libs/lib)
-elseif(NOT ${CMAKE_SYSTEM_PROCESSOR} STREQUAL "aarch64")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread")
 endif()
+
+include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/../lwrcl/common/include)
 
 # --- Google Test ------------------------------------------------------------
 # Prefer the repository-local copy used by yaml-cpp tests. CI runners can lose
@@ -29,7 +32,14 @@ endif()
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 set(LWRCL_LOCAL_GOOGLETEST_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/../libraries/src/yaml-cpp/test/googletest-1.13.0")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  set(CMAKE_INCLUDE_SYSTEM_FLAG_CXX "-I")
+endif()
+
 if(EXISTS "${LWRCL_LOCAL_GOOGLETEST_DIR}/CMakeLists.txt")
+  include_directories(BEFORE
+    "${LWRCL_LOCAL_GOOGLETEST_DIR}/googletest/include"
+    "${LWRCL_LOCAL_GOOGLETEST_DIR}/googlemock/include")
   add_subdirectory("${LWRCL_LOCAL_GOOGLETEST_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/googletest")
 else()
   find_package(GTest QUIET)
@@ -45,7 +55,7 @@ else()
     FetchContent_Declare(
       googletest
       GIT_REPOSITORY https://github.com/google/googletest.git
-      GIT_TAG        v1.13.0
+      GIT_TAG        v1.18.0
     )
     FetchContent_MakeAvailable(googletest)
   endif()
@@ -58,11 +68,13 @@ if(DDS_BACKEND STREQUAL "fastdds")
     find_package(OpenSSL REQUIRED)
     find_package(fastcdr REQUIRED)
     find_package(foonathan_memory REQUIRED)
-    find_package(fastrtps REQUIRED)
+    find_package(fastdds REQUIRED)
     find_package(tinyxml2 REQUIRED)
 
     set(LWRCL_INSTALL_PREFIX_DEFAULT /opt/fast-dds-libs)
+    set(DDS_PREFIX_DEFAULT /opt/fast-dds)
     set(LWRCL_INSTALL_PREFIX "${LWRCL_INSTALL_PREFIX_DEFAULT}" CACHE PATH "LWRCL install prefix")
+    set(DDS_PREFIX "${DDS_PREFIX_DEFAULT}" CACHE PATH "DDS install prefix")
 
     # Prefer source headers over stale installed copies so that fixes
     # take effect without requiring a reinstall of the library.
@@ -75,7 +87,7 @@ if(DDS_BACKEND STREQUAL "fastdds")
         list(APPEND CMAKE_INSTALL_RPATH "${DDS_PREFIX}/lib" "${LWRCL_INSTALL_PREFIX}/lib")
     endif()
 
-    set(DDS_LIBRARIES fastrtps fastcdr OpenSSL::SSL OpenSSL::Crypto)
+    set(DDS_LIBRARIES fastdds fastcdr OpenSSL::SSL OpenSSL::Crypto)
 
 elseif(DDS_BACKEND STREQUAL "cyclonedds")
     set(LWRCL_INSTALL_PREFIX_DEFAULT /opt/cyclonedds-libs)
@@ -150,33 +162,53 @@ elseif(DDS_BACKEND STREQUAL "rtidds")
     endif()
     include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/../lwrcl/rtidds/lwrcl/include)
     include_directories(${NDDSHOME}/include ${NDDSHOME}/include/ndds ${NDDSHOME}/include/ndds/hpp ${LWRCL_INSTALL_PREFIX}/include)
-    add_compile_definitions(RTI_UNIX RTI_LINUX)
+    add_compile_definitions(RTI_UNIX)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      add_compile_definitions(RTI_LINUX)
+    endif()
     link_directories(${NDDSHOME}/lib/${CONNEXTDDS_ARCH} ${LWRCL_INSTALL_PREFIX}/lib)
     set(DDS_LIBRARIES nddsmetp nddscpp2 nddsc nddscore dl m pthread rt)
 
 elseif(DDS_BACKEND STREQUAL "vsomeip")
     set(LWRCL_INSTALL_PREFIX_DEFAULT /opt/vsomeip-libs)
     set(VSOMEIP_PREFIX_DEFAULT /opt/vsomeip)
-    set(DDS_PREFIX_DEFAULT /opt/cyclonedds)
     set(LWRCL_INSTALL_PREFIX "${LWRCL_INSTALL_PREFIX_DEFAULT}" CACHE PATH "LWRCL install prefix")
     set(VSOMEIP_PREFIX "${VSOMEIP_PREFIX_DEFAULT}" CACHE PATH "vsomeip install prefix")
-    set(DDS_PREFIX "${DDS_PREFIX_DEFAULT}" CACHE PATH "DDS install prefix (for CDR)")
 
     # Prefer source headers over stale installed copies.
+    # Standalone CDR headers and liblwrcl_cdr live under VSOMEIP_PREFIX (no CycloneDDS runtime).
     include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/../lwrcl/vsomeip/lwrcl/include)
     include_directories(${VSOMEIP_PREFIX}/include)
-    include_directories(${DDS_PREFIX}/include)
-    include_directories(${DDS_PREFIX}/include/ddscxx)
     include_directories(${LWRCL_INSTALL_PREFIX}/include)
     link_directories(${LWRCL_INSTALL_PREFIX}/lib)
     link_directories(${VSOMEIP_PREFIX}/lib)
-    link_directories(${DDS_PREFIX}/lib)
 
     if(APPLE)
-        list(APPEND CMAKE_INSTALL_RPATH "${VSOMEIP_PREFIX}/lib" "${DDS_PREFIX}/lib" "${LWRCL_INSTALL_PREFIX}/lib")
+        list(APPEND CMAKE_INSTALL_RPATH "${VSOMEIP_PREFIX}/lib" "${LWRCL_INSTALL_PREFIX}/lib")
     endif()
 
     set(DDS_LIBRARIES vsomeip3 lwrcl_cdr)
+elseif(DDS_BACKEND STREQUAL "zenoh")
+    set(LWRCL_INSTALL_PREFIX_DEFAULT /opt/zenoh-libs)
+    set(ZENOH_PREFIX_DEFAULT /opt/zenoh)
+    set(LWRCL_INSTALL_PREFIX "${LWRCL_INSTALL_PREFIX_DEFAULT}" CACHE PATH "LWRCL install prefix")
+    set(ZENOH_PREFIX "${ZENOH_PREFIX_DEFAULT}" CACHE PATH "zenoh install prefix")
+
+    list(APPEND CMAKE_PREFIX_PATH "${ZENOH_PREFIX}/lib/cmake")
+    find_package(zenohc REQUIRED)
+    find_package(zenohcxx REQUIRED)
+
+    include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/../lwrcl/zenoh/lwrcl/include)
+    include_directories(${ZENOH_PREFIX}/include)
+    include_directories(${LWRCL_INSTALL_PREFIX}/include)
+    link_directories(${LWRCL_INSTALL_PREFIX}/lib)
+    link_directories(${ZENOH_PREFIX}/lib)
+
+    if(APPLE)
+        list(APPEND CMAKE_INSTALL_RPATH "${ZENOH_PREFIX}/lib" "${LWRCL_INSTALL_PREFIX}/lib")
+    endif()
+
+    set(DDS_LIBRARIES zenohcxx::zenohc lwrcl_cdr)
 elseif(DDS_BACKEND STREQUAL "adaptive-autosar")
     set(LWRCL_INSTALL_PREFIX_DEFAULT /opt/autosar-ap-libs)
     set(AUTOSAR_AP_PREFIX_DEFAULT /opt/autosar-ap)
@@ -240,7 +272,7 @@ else()
 endif()
 
 # --- Common link libraries ---------------------------------------------------
-set(COMMON_MESSAGE_LIBS std_msgs sensor_msgs)
+set(COMMON_MESSAGE_LIBS std_msgs sensor_msgs builtin_interfaces)
 if(DDS_BACKEND STREQUAL "fastdds" OR DDS_BACKEND STREQUAL "cyclonedds" OR DDS_BACKEND STREQUAL "rtidds")
     list(APPEND COMMON_MESSAGE_LIBS fixedsized_msgs)
 endif()
@@ -261,6 +293,8 @@ macro(add_lwrcl_test TEST_NAME TEST_SOURCE)
       target_compile_definitions(${TEST_NAME} PRIVATE LWRCL_BACKEND_RTIDDS=1)
     elseif(DDS_BACKEND STREQUAL "vsomeip")
       target_compile_definitions(${TEST_NAME} PRIVATE LWRCL_BACKEND_VSOMEIP=1)
+    elseif(DDS_BACKEND STREQUAL "zenoh")
+      target_compile_definitions(${TEST_NAME} PRIVATE LWRCL_BACKEND_ZENOH=1)
     elseif(DDS_BACKEND STREQUAL "adaptive-autosar")
       target_compile_definitions(${TEST_NAME} PRIVATE LWRCL_BACKEND_ADAPTIVE_AUTOSAR=1)
       target_include_directories(${TEST_NAME} BEFORE PRIVATE ${AUTOSAR_GENERATED_PROXY_SKELETON_DIR})
@@ -342,4 +376,7 @@ if(DDS_BACKEND STREQUAL "cyclonedds")
 elseif(DDS_BACKEND STREQUAL "fastdds")
     # 20. FastDDS SHM/DataSharing path with fixed-size messages and normal API
     add_lwrcl_test(test_shm_zero_copy     src/test_shm_zero_copy.cpp)
+elseif(DDS_BACKEND STREQUAL "zenoh")
+    # 20. rmw_zenoh_cpp wire-protocol compatibility test
+    add_lwrcl_test(test_zenoh_compat      src/test_zenoh_compat.cpp)
 endif()

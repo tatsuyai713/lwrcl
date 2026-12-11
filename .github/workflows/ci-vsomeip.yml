@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VSOMEIP_VERSION: "3.4.10"
-  CYCLONEDDS_VERSION: "0.10.5"
+  VSOMEIP_VERSION: "3.8.0"
+  CYCLONEDDS_VERSION: "11.1.0"
   VSOMEIP_PREFIX: /opt/vsomeip
   DDS_PREFIX: /opt/cyclonedds
   LWRCL_PREFIX: /opt/vsomeip-libs
@@ -34,7 +34,7 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/*microsoft* /etc/apt/sources.list.d/*azure-cli*
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake automake autoconf git \
+            build-essential cmake automake autoconf bison flex git \
             libasio-dev libssl-dev libyaml-cpp-dev \
             libboost-system-dev libboost-thread-dev \
             libboost-log-dev libboost-filesystem-dev \
@@ -46,41 +46,21 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/cyclonedds
-          key: cyclonedds-${{ env.CYCLONEDDS_VERSION }}-ubuntu2404-v2
+          key: cyclonedds-${{ env.CYCLONEDDS_VERSION }}-noshm-ubuntu2404-v3
 
       - name: Build & install Cyclone DDS (idlc)
         if: steps.cache-cyclonedds.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          WORK="$RUNNER_TEMP/dds_build"
-          mkdir -p "$WORK" && cd "$WORK"
-
-          sudo mkdir -p $DDS_PREFIX
-
-          # Cyclone DDS core (provides idlc)
-          git clone https://github.com/eclipse-cyclonedds/cyclonedds.git --depth 1
-          cd cyclonedds && git fetch --tags && git checkout ${CYCLONEDDS_VERSION}
-          cmake -S . -B build \
-            -DCMAKE_INSTALL_PREFIX=$DDS_PREFIX \
-            -DBUILD_SHARED_LIBS=ON \
-            -DENABLE_SHM=OFF
-          cmake --build build -j$(nproc)
-          sudo cmake --install build
-          cd "$WORK"
-
-          # Cyclone DDS C++ binding (provides idlcxx)
-          git clone https://github.com/eclipse-cyclonedds/cyclonedds-cxx.git --depth 1
-          cd cyclonedds-cxx && git fetch --tags && git checkout ${CYCLONEDDS_VERSION}
-          cmake -B build \
-            -DCMAKE_PREFIX_PATH=$DDS_PREFIX \
-            -DCMAKE_INSTALL_PREFIX=$DDS_PREFIX \
-            -DBUILD_IDLCPP_GENERATOR=ON \
-            -DCYCLONEDDS_CXX_BLD_IDLCPP=ON \
-            -DENABLE_TOPIC_DISCOVERY=OFF \
-            -DDDSCXX_NO_STD_OPTIONAL=ON \
-            -DBUILD_SHARED_LIBS=ON
-          cmake --build build -j$(nproc)
-          sudo cmake --install build
+          ./scripts/install_cyclonedds.sh \
+            --prefix "$DDS_PREFIX" \
+            --tag "${CYCLONEDDS_VERSION}" \
+            --cxx-tag "${CYCLONEDDS_VERSION}" \
+            --build-dir "$RUNNER_TEMP/dds_build" \
+            --disable-shm \
+            --skip-iceoryx \
+            --skip-system-deps \
+            --force
 
       # ── Cache vsomeip + CDR ──────────────────────────────────────────
       - name: Cache vsomeip
@@ -88,15 +68,19 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/vsomeip
-          key: vsomeip-${{ env.VSOMEIP_VERSION }}-ubuntu2404-v4
+          key: vsomeip-${{ env.VSOMEIP_VERSION }}-cdr${{ env.CYCLONEDDS_VERSION }}-ubuntu2404-v5
 
       - name: Build & install vsomeip + CDR
         run: |
           set -euo pipefail
-          sudo mkdir -p $VSOMEIP_PREFIX
-          sudo chmod 777 -R $VSOMEIP_PREFIX
           if [ "${{ steps.cache-vsomeip.outputs.cache-hit }}" != "true" ] || [ ! -x "$VSOMEIP_PREFIX/bin/routingmanagerd" ]; then
-            INSTALL_PREFIX=$VSOMEIP_PREFIX ./scripts/install_vsomeip.sh --force
+            ./scripts/install_vsomeip.sh \
+              --prefix "$VSOMEIP_PREFIX" \
+              --tag "${VSOMEIP_VERSION}" \
+              --cxx-tag "${CYCLONEDDS_VERSION}" \
+              --build-dir "$RUNNER_TEMP/vsomeip_build" \
+              --skip-system-deps \
+              --force
           fi
           test -x "$VSOMEIP_PREFIX/bin/routingmanagerd"
 
@@ -107,7 +91,7 @@ jobs:
           echo "$VSOMEIP_PREFIX/bin" >> $GITHUB_PATH
           echo "LD_LIBRARY_PATH=$VSOMEIP_PREFIX/lib:$DDS_PREFIX/lib:$LWRCL_PREFIX/lib" >> $GITHUB_ENV
 
-      # ── Build lwrcl (libraries → data_types → lwrcl) ─────────────────
+      # ── Build lwrcl (libraries → data_types → lwrcl → apps) ──────────
       - name: Build & install lwrcl (vsomeip)
         run: |
           sudo ldconfig

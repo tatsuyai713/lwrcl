@@ -1,6 +1,7 @@
 #ifndef LWRCL_PUBLISHER_HPP_
 #define LWRCL_PUBLISHER_HPP_
 
+#include <atomic>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -12,7 +13,6 @@
 namespace lwrcl
 {
 
-  // Forward declaration for LoanedMessage
   template <typename T>
   class LoanedMessage;
 
@@ -21,7 +21,7 @@ namespace lwrcl
   public:
     void on_publication_matched(dds::DataWriter *, const dds::PublicationMatchedStatus &status) override
     {
-      count = status.current_count;
+      count.store(status.current_count, std::memory_order_relaxed);
     }
 
     std::atomic<int32_t> count{0};
@@ -36,7 +36,7 @@ namespace lwrcl
     IPublisher &operator=(const IPublisher &) = delete;
     IPublisher(IPublisher &&) = default;
     IPublisher &operator=(IPublisher &&) = default;
-    virtual int32_t get_subscriber_count() = 0;
+    virtual int32_t get_subscriber_count() const = 0;
 
   protected:
     IPublisher() = default;
@@ -46,21 +46,156 @@ namespace lwrcl
   class Publisher : public IPublisher, public std::enable_shared_from_this<Publisher<T>>
   {
   public:
+    Publisher(
+        std::shared_ptr<dds::DomainParticipant> participant_owner,
+        const std::string &topic_name,
+        const QoS &qos)
+        : Publisher(participant_owner.get(), topic_name, qos, participant_owner)
+    {
+    }
+
     Publisher(dds::DomainParticipant *participant, const std::string &topic_name, const QoS &qos)
+        : Publisher(participant, topic_name, qos, nullptr)
+    {
+    }
+
+    ~Publisher() override
+    {
+      if (writer_ != nullptr)
+      {
+        writer_->set_listener(nullptr, dds::StatusMask::none());
+        if (publisher_ != nullptr)
+        {
+          publisher_->delete_datawriter(writer_);
+        }
+        writer_ = nullptr;
+      }
+      if (publisher_ != nullptr && participant_ != nullptr)
+      {
+        participant_->delete_publisher(publisher_);
+        publisher_ = nullptr;
+      }
+      if (topic_ != nullptr && participant_ != nullptr)
+      {
+        // Attempt topic cleanup; returns RETCODE_PRECONDITION_NOT_MET harmlessly if still referenced.
+        (void)participant_->delete_topic(topic_);
+        topic_ = nullptr;
+      }
+    }
+
+    Publisher(const Publisher &) = delete;
+    Publisher &operator=(const Publisher &) = delete;
+    Publisher(Publisher &&) = delete;
+    Publisher &operator=(Publisher &&) = delete;
+
+    void publish(const std::shared_ptr<T> &message) const
+    {
+      if (!message || writer_ == nullptr)
+      {
+        return;
+      }
+      writer_->write(message.get());
+    }
+
+    void publish(std::unique_ptr<T> message) const
+    {
+      if (!message || writer_ == nullptr)
+      {
+        return;
+      }
+      writer_->write(message.get());
+    }
+
+    void publish(T &message) const
+    {
+      if (writer_ == nullptr)
+      {
+        return;
+      }
+      writer_->write(&message);
+    }
+
+    void publish(const T &message) const
+    {
+      if (writer_ == nullptr)
+      {
+        return;
+      }
+      writer_->write(const_cast<T *>(&message));
+    }
+
+    // Publish a loaned message (zero-copy publish)
+    void publish(LoanedMessage<T> &&loaned_message);
+
+    int32_t get_subscriber_count() const override
+    {
+      return listener_.count.load(std::memory_order_relaxed);
+    }
+
+    // Alias for rclcpp compatibility
+    int32_t get_subscription_count() const
+    {
+      return get_subscriber_count();
+    }
+
+    // Get the topic name
+    std::string get_topic_name() const
+    {
+      if (topic_)
+      {
+        return topic_->get_name();
+      }
+      return "";
+    }
+
+    // Zero-copy API: borrow a loaned message
+    LoanedMessage<T> borrow_loaned_message();
+
+    // Check if the publisher can loan messages (true only for plain fixed-size types)
+    bool can_loan_messages() const
+    {
+      if (writer_ == nullptr)
+      {
+        return false;
+      }
+      auto ts = message_type_.get_type_support();
+      if (!ts)
+      {
+        return false;
+      }
+      return ts->is_plain(eprosima::fastdds::dds::DEFAULT_DATA_REPRESENTATION);
+    }
+
+    dds::DataWriter *get_writer() const { return writer_; }
+
+    using SharedPtr = std::shared_ptr<Publisher<T>>;
+
+  private:
+    Publisher(
+        dds::DomainParticipant *participant,
+        const std::string &topic_name,
+        const QoS &qos,
+        std::shared_ptr<dds::DomainParticipant> participant_owner)
         : IPublisher(),
           std::enable_shared_from_this<Publisher<T>>(),
+          participant_owner_(std::move(participant_owner)),
           participant_(participant),
           topic_(nullptr),
           publisher_(nullptr),
           writer_(nullptr),
           topic_owned_(false)
     {
+      if (participant_ == nullptr)
+      {
+        throw std::invalid_argument("DomainParticipant pointer must not be null");
+      }
+
       lwrcl::dds::TopicQos topic_qos = lwrcl::dds::TOPIC_QOS_DEFAULT();
 
       using ParentType = typename ParentTypeTraits<T>::Type;
       message_type_ = lwrcl::MessageType(new ParentType());
 
-      if (message_type_.get_type_support().register_type(participant_) != ReturnCode_t::RETCODE_OK)
+      if (message_type_.get_type_support().register_type(participant_) != dds::RETCODE_OK)
       {
         throw std::runtime_error("Failed to register message type");
       }
@@ -72,29 +207,36 @@ namespace lwrcl
       {
         throw std::runtime_error("Failed to create publisher");
       }
-      dds::Topic *retrieved_topic = dynamic_cast<eprosima::fastdds::dds::Topic *>(participant->lookup_topicdescription(topic_name));
+      dds::Topic *retrieved_topic =
+          dynamic_cast<eprosima::fastdds::dds::Topic *>(participant_->lookup_topicdescription(topic_name));
       if (retrieved_topic == nullptr)
       {
         topic_ = participant_->create_topic(topic_name, type_name, topic_qos);
         if (!topic_)
         {
-          participant_->delete_publisher(publisher_); // Cleanup on failure
+          participant_->delete_publisher(publisher_);
+          publisher_ = nullptr;
           throw std::runtime_error("Failed to create topic");
         }
         topic_owned_ = true;
       }
       else
       {
+        if (retrieved_topic->get_type_name() != type_name)
+        {
+          participant_->delete_publisher(publisher_);
+          publisher_ = nullptr;
+          throw std::runtime_error("Topic '" + topic_name + "' already exists with incompatible type '" +
+                                   retrieved_topic->get_type_name() + "' (expected '" + type_name + "')");
+        }
         topic_ = retrieved_topic;
         topic_owned_ = false;
       }
 
-      // Start from the publisher's default QoS so that settings coming from
-      // XML profiles (e.g. fastdds.xml datawriter default profile) are honored.
       dds::DataWriterQos writer_qos = publisher_->get_default_datawriter_qos();
       writer_qos.endpoint().history_memory_policy = rtps::PREALLOCATED_WITH_REALLOC_MEMORY_MODE;
 
-      writer_qos.history().depth = qos.get_depth();
+      writer_qos.history().depth = static_cast<int32_t>(qos.get_depth());
       if (qos.get_history() == QoS::HistoryPolicy::KEEP_ALL)
       {
         writer_qos.history().kind = eprosima::fastdds::dds::KEEP_ALL_HISTORY_QOS;
@@ -120,7 +262,6 @@ namespace lwrcl
         writer_qos.durability().kind = eprosima::fastdds::dds::TRANSIENT_LOCAL_DURABILITY_QOS;
       }
 
-      // Liveliness
       if (qos.get_liveliness() == QoS::LivelinessPolicy::AUTOMATIC)
       {
         writer_qos.liveliness().kind = eprosima::fastdds::dds::AUTOMATIC_LIVELINESS_QOS;
@@ -130,7 +271,6 @@ namespace lwrcl
         writer_qos.liveliness().kind = eprosima::fastdds::dds::MANUAL_BY_TOPIC_LIVELINESS_QOS;
       }
 
-      // Liveliness Lease Duration
       auto liveliness_lease = qos.get_liveliness_lease_duration();
       if (!liveliness_lease.is_infinite())
       {
@@ -138,7 +278,6 @@ namespace lwrcl
         writer_qos.liveliness().lease_duration.nanosec = liveliness_lease.nsec;
       }
 
-      // Deadline
       auto deadline = qos.get_deadline();
       if (!deadline.is_infinite())
       {
@@ -146,7 +285,6 @@ namespace lwrcl
         writer_qos.deadline().period.nanosec = deadline.nsec;
       }
 
-      // Lifespan
       auto lifespan = qos.get_lifespan();
       if (!lifespan.is_infinite())
       {
@@ -154,103 +292,30 @@ namespace lwrcl
         writer_qos.lifespan().duration.nanosec = lifespan.nsec;
       }
 
+      writer_qos.publish_mode().kind = eprosima::fastdds::dds::SYNCHRONOUS_PUBLISH_MODE;
       writer_qos.data_sharing().automatic();
-      writer_ = publisher_->create_datawriter(topic_, writer_qos, &listener_, eprosima::fastdds::dds::StatusMask::all());
+      writer_ = publisher_->create_datawriter(
+          topic_, writer_qos, &listener_, eprosima::fastdds::dds::StatusMask::all());
       if (!writer_)
       {
-        participant_->delete_publisher(publisher_); // Cleanup on failure
+        participant_->delete_publisher(publisher_);
+        publisher_ = nullptr;
         if (topic_owned_)
         {
-          participant_->delete_topic(topic_); // Only delete a topic we created
+          (void)participant_->delete_topic(topic_);
         }
+        topic_ = nullptr;
         throw std::runtime_error("Failed to create datawriter");
       }
     }
 
-    ~Publisher()
-    {
-      if (writer_ != nullptr)
-      {
-        publisher_->delete_datawriter(writer_);
-      }
-      if (publisher_ != nullptr)
-      {
-        participant_->delete_publisher(publisher_);
-      }
-      if (topic_ != nullptr && topic_owned_)
-      {
-        participant_->delete_topic(topic_);
-      }
-    }
-
-    Publisher(const Publisher &) = delete;
-    Publisher &operator=(const Publisher &) = delete;
-    Publisher(Publisher &&) = delete;
-    Publisher &operator=(Publisher &&) = delete;
-
-    void publish(const std::shared_ptr<T> &message) const
-    {
-      writer_->write(message.get());
-    }
-
-    void publish(T &message) const
-    {
-      writer_->write(&message);
-    }
-
-    void publish(const T &message) const
-    {
-      writer_->write(const_cast<T *>(&message));
-    }
-
-    // Publish a loaned message (zero-copy publish)
-    void publish(LoanedMessage<T> &&loaned_message);
-
-    int32_t get_subscriber_count()
-    {
-      return listener_.count;
-    }
-
-    // Alias for rclcpp compatibility
-    int32_t get_subscription_count()
-    {
-      return get_subscriber_count();
-    }
-
-    // Get the topic name
-    std::string get_topic_name() const
-    {
-      if (topic_)
-      {
-        return topic_->get_name();
-      }
-      return "";
-    }
-
-    // Zero-copy API: borrow a loaned message
-    // Returns a LoanedMessage that can be used for zero-copy publishing
-    LoanedMessage<T> borrow_loaned_message();
-
-    // Check if the publisher can loan messages (zero-copy support)
-    bool can_loan_messages() const
-    {
-      // Check if data sharing is enabled and the type is fixed size
-      // For simplicity, we return true as FastDDS data_sharing is enabled
-      return true;
-    }
-
-    // Get the data writer (for internal use)
-    dds::DataWriter *get_writer() const { return writer_; }
-
-    using SharedPtr = std::shared_ptr<Publisher<T>>;
-
-  private:
+    std::shared_ptr<dds::DomainParticipant> participant_owner_;
     dds::DomainParticipant *participant_;
     MessageType message_type_;
     dds::Topic *topic_;
     dds::Publisher *publisher_;
+    PublisherListener listener_; // declared before writer_ so listener outlives writer_
     dds::DataWriter *writer_;
-    PublisherListener listener_;
     bool topic_owned_;
   };
 
@@ -261,13 +326,16 @@ namespace lwrcl
   public:
     using MessageType = T;
 
-    // Constructor that loans a message from the publisher
     explicit LoanedMessage(Publisher<T> &publisher)
-        : publisher_(&publisher), message_(nullptr), is_valid_(false)
+        : publisher_(&publisher),
+          publisher_weak_(publisher.weak_from_this()),
+          message_(nullptr),
+          is_valid_(false),
+          loaned_(false)
     {
       void *sample = nullptr;
       auto *writer = publisher_->get_writer();
-      if (writer != nullptr && writer->loan_sample(sample) == ReturnCode_t::RETCODE_OK)
+      if (writer != nullptr && writer->loan_sample(sample) == dds::RETCODE_OK && sample != nullptr)
       {
         message_ = static_cast<T *>(sample);
         is_valid_ = true;
@@ -275,16 +343,18 @@ namespace lwrcl
       }
       else
       {
-        // Fallback to heap allocation if loan fails
         message_ = new T();
         is_valid_ = true;
         loaned_ = false;
       }
     }
 
-    // Move constructor
     LoanedMessage(LoanedMessage &&other) noexcept
-        : publisher_(other.publisher_), message_(other.message_), is_valid_(other.is_valid_), loaned_(other.loaned_)
+        : publisher_(other.publisher_),
+          publisher_weak_(std::move(other.publisher_weak_)),
+          message_(other.message_),
+          is_valid_(other.is_valid_),
+          loaned_(other.loaned_)
     {
       other.publisher_ = nullptr;
       other.message_ = nullptr;
@@ -292,13 +362,13 @@ namespace lwrcl
       other.loaned_ = false;
     }
 
-    // Move assignment
     LoanedMessage &operator=(LoanedMessage &&other) noexcept
     {
       if (this != &other)
       {
         release();
         publisher_ = other.publisher_;
+        publisher_weak_ = std::move(other.publisher_weak_);
         message_ = other.message_;
         is_valid_ = other.is_valid_;
         loaned_ = other.loaned_;
@@ -310,20 +380,16 @@ namespace lwrcl
       return *this;
     }
 
-    // Destructor - returns the loan if not published
     ~LoanedMessage()
     {
       release();
     }
 
-    // Non-copyable
     LoanedMessage(const LoanedMessage &) = delete;
     LoanedMessage &operator=(const LoanedMessage &) = delete;
 
-    // Check if the loaned message is valid
     bool is_valid() const { return is_valid_ && message_ != nullptr; }
 
-    // Access the message
     T &get()
     {
       if (!is_valid_ || message_ == nullptr)
@@ -337,13 +403,12 @@ namespace lwrcl
       return *message_;
     }
 
-    T *operator->() { return message_; }
-    const T *operator->() const { return message_; }
+    T *operator->() { return &get(); }
+    const T *operator->() const { return &get(); }
 
-    T &operator*() { return *message_; }
-    const T &operator*() const { return *message_; }
+    T &operator*() { return get(); }
+    const T &operator*() const { return get(); }
 
-    // Release ownership (called when publishing)
     T *release_ownership()
     {
       T *msg = message_;
@@ -352,10 +417,7 @@ namespace lwrcl
       return msg;
     }
 
-    // Check if this was a true loan (vs heap allocation fallback)
     bool is_loaned() const { return loaned_; }
-
-    // Get the publisher
     Publisher<T> *get_publisher() const { return publisher_; }
 
   private:
@@ -363,16 +425,19 @@ namespace lwrcl
     {
       if (message_ != nullptr)
       {
-        if (loaned_ && publisher_ != nullptr)
+        if (loaned_)
         {
-          void *sample = message_;
-          auto *writer = publisher_->get_writer();
-          if (writer != nullptr)
+          if (auto pub = publisher_weak_.lock())
           {
-            writer->discard_loan(sample);
+            void *sample = message_;
+            auto *writer = pub->get_writer();
+            if (writer != nullptr)
+            {
+              writer->discard_loan(sample);
+            }
           }
         }
-        else if (!loaned_)
+        else
         {
           delete message_;
         }
@@ -382,12 +447,12 @@ namespace lwrcl
     }
 
     Publisher<T> *publisher_;
+    std::weak_ptr<Publisher<T>> publisher_weak_;
     T *message_;
     bool is_valid_;
-    bool loaned_ = true;
+    bool loaned_;
   };
 
-  // Implementation of Publisher methods that depend on LoanedMessage
   template <typename T>
   LoanedMessage<T> Publisher<T>::borrow_loaned_message()
   {
@@ -409,14 +474,16 @@ namespace lwrcl
 
     if (loaned_message.is_loaned())
     {
-      // True zero-copy publish. On success the middleware takes ownership of
-      // the loaned sample; on failure the loan must be discarded to avoid
-      // leaking the shared-memory buffer.
+      if (loaned_message.get_publisher() != this)
+      {
+        throw std::runtime_error("Cannot publish loaned message borrowed from a different publisher");
+      }
+
       T *msg = loaned_message.release_ownership();
-      bool write_ok = false;
+      dds::ReturnCode_t ret = dds::RETCODE_ERROR;
       try
       {
-        write_ok = writer_->write(msg);
+        ret = writer_->write(msg);
       }
       catch (...)
       {
@@ -424,7 +491,7 @@ namespace lwrcl
         writer_->discard_loan(sample);
         throw;
       }
-      if (!write_ok)
+      if (ret != dds::RETCODE_OK)
       {
         void *sample = msg;
         writer_->discard_loan(sample);
@@ -433,12 +500,11 @@ namespace lwrcl
     }
     else
     {
-      // Fallback publish (was heap allocated); write() copies the data.
       T *msg = loaned_message.release_ownership();
-      bool write_ok = false;
+      dds::ReturnCode_t ret = dds::RETCODE_ERROR;
       try
       {
-        write_ok = writer_->write(msg);
+        ret = writer_->write(msg);
       }
       catch (...)
       {
@@ -446,7 +512,7 @@ namespace lwrcl
         throw;
       }
       delete msg;
-      if (!write_ok)
+      if (ret != dds::RETCODE_OK)
       {
         throw std::runtime_error("Failed to publish loaned message");
       }

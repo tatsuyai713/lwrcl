@@ -87,10 +87,36 @@ TEST_F(ParameterTest, DeclareVectorDouble) {
 
 TEST_F(ParameterTest, DeclareVectorString) {
   auto node = rclcpp::Node::make_shared("param_vec_str");
-  std::vector<std::string> v = {"a", "b", "c"};
-  node->declare_parameter("vec_str", v);
+  std::vector<std::string> v = {"a", "hello world", "x,y"};
+  auto declared = node->declare_parameter("vec_str", v);
+  ASSERT_EQ(declared.size(), 3u);
+  EXPECT_EQ(declared[1], "hello world");
+  EXPECT_EQ(declared[2], "x,y");
+
   auto p = node->get_parameter("vec_str");
   auto result = p.as_string_array();
   ASSERT_EQ(result.size(), 3u);
-  EXPECT_EQ(result[1], "b");
+  EXPECT_EQ(result[0], "a");
+  EXPECT_EQ(result[1], "hello world");
+  EXPECT_EQ(result[2], "x,y");
+}
+
+TEST_F(ParameterTest, DeclareVectorByte) {
+  auto node = rclcpp::Node::make_shared("param_vec_byte");
+  std::vector<uint8_t> bytes = {0, 1, 44, 65, 255};
+  auto declared = node->declare_parameter("vec_byte", bytes);
+  ASSERT_EQ(declared, bytes);
+
+  auto p = node->get_parameter("vec_byte");
+  EXPECT_EQ(p.as_byte_array(), bytes);
+}
+
+TEST_F(ParameterTest, SetAndCheckParameters) {
+  auto node = rclcpp::Node::make_shared("param_set");
+  EXPECT_EQ(node->declare_parameter("speed", 10), 10);
+  EXPECT_TRUE(node->has_parameter("speed"));
+  node->set_parameters({rclcpp::Parameter("speed", 25)});
+  int speed = 0;
+  EXPECT_TRUE(node->get_parameter("speed", speed));
+  EXPECT_EQ(speed, 25);
 }

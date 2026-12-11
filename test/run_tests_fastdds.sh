@@ -57,8 +57,9 @@ do_build() {
         -DDDS_BACKEND=fastdds \
         -DCMAKE_SYSTEM_PREFIX_PATH="${LWRCL_PREFIX}" \
         -DCMAKE_PREFIX_PATH="${LWRCL_PREFIX}" \
+        -DDDS_PREFIX="${DDS_PREFIX}" \
         -Dfastcdr_DIR="${DDS_PREFIX}/lib/cmake/fastcdr/" \
-        -Dfastrtps_DIR="${DDS_PREFIX}/share/fastrtps/cmake/" \
+        -Dfastdds_DIR="${DDS_PREFIX}/share/fastdds/cmake/" \
         -Dfoonathan_memory_DIR="${DDS_PREFIX}/lib/foonathan_memory/cmake/" \
         -Dtinyxml2_DIR="${DDS_PREFIX}/lib/cmake/tinyxml2/" \
         -Dyaml-cpp_DIR="${LWRCL_PREFIX}/lib/cmake/yaml-cpp/"
@@ -75,8 +76,8 @@ do_run() {
 
     echo "=== [FastDDS] Running tests ==="
     cd "${BUILD_DIR}"
-    ctest --output-on-failure -j "${JOBS}"
-    RESULT=$?
+    RESULT=0
+    ctest --output-on-failure -j "${CTEST_JOBS:-1}" || RESULT=$?
     echo ""
     if [ $RESULT -eq 0 ]; then
         echo "=== ALL FastDDS TESTS PASSED ==="
