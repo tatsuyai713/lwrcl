@@ -1,0 +1,88 @@
+name: CI (Zenoh)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZENOH_PREFIX: /opt/zenoh
+  LWRCL_PREFIX: /opt/zenoh-libs
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # ── System dependencies ──────────────────────────────────────────
+      - name: Install system packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* /etc/apt/sources.list.d/*azure-cli*
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake git pkg-config bison flex \
+            libssl-dev libyaml-cpp-dev libboost-dev libopencv-dev
+
+      - name: Install system packages (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          ./scripts/install_dependencies.sh
+          mkdir -p "$RUNNER_TEMP/bin"
+          printf '#!/usr/bin/env bash\nsysctl -n hw.ncpu\n' > "$RUNNER_TEMP/bin/nproc"
+          chmod +x "$RUNNER_TEMP/bin/nproc"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup default stable
+          cargo --version
+
+      # ── zenoh-c / zenoh-cpp / CDR + idlc ─────────────────────────────
+      - name: Cache zenoh
+        id: cache-zenoh
+        uses: actions/cache@v4
+        with:
+          path: /opt/zenoh
+          key: zenoh-${{ hashFiles('scripts/install_zenoh.sh', 'scripts/install_lwrcl_cdr.sh') }}-${{ runner.os }}-${{ runner.arch }}-v1
+
+      - name: Build & install zenoh
+        if: steps.cache-zenoh.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p "$ZENOH_PREFIX"
+          sudo chown "$(id -u):$(id -g)" "$ZENOH_PREFIX"
+          ./scripts/install_zenoh.sh --prefix "$ZENOH_PREFIX" --skip-system-deps --force
+
+      - name: Configure environment
+        run: |
+          sudo mkdir -p "$LWRCL_PREFIX"
+          sudo chown "$(id -u):$(id -g)" "$LWRCL_PREFIX"
+          echo "$ZENOH_PREFIX/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$ZENOH_PREFIX/lib:$LWRCL_PREFIX/lib" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=$ZENOH_PREFIX/lib:$LWRCL_PREFIX/lib" >> "$GITHUB_ENV"
+
+      # ── Build lwrcl (libraries → data_types → lwrcl → apps) ──────────
+      - name: Build & install lwrcl (Zenoh)
+        run: ./build_all.sh zenoh install
+
+      # ── Run tests ───────────────────────────────────────────────────
+      - name: Run tests (Zenoh)
+        run: |
+          cd test
+          ./run_tests_zenoh.sh all

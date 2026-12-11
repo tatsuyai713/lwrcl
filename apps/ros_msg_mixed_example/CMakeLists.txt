@@ -61,7 +61,7 @@ if(DDS_BACKEND STREQUAL "fastdds")
   add_custom_command(
     OUTPUT ros_msg_mixed_example_update_headers_done
     COMMAND ${CMAKE_COMMAND} -E echo "Running update_headers.sh for ${PROJECT_NAME}"
-    COMMAND ${CMAKE_COMMAND} -E env bash
+    COMMAND ${CMAKE_COMMAND} -E env "LWRCL_FASTDDS_INCLUDE_DIRS=${ROS_DATA_TYPES_INCLUDE_PATH}" bash
             "${FASTDDS_UPDATE_HEADERS_SCRIPT}"
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     COMMENT "Patching generated headers for ${PROJECT_NAME}"

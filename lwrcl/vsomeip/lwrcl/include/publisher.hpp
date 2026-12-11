@@ -88,8 +88,8 @@ namespace lwrcl
               return true;
             });
 
-        app_->offer_service(service_id_, instance_id_);
-
+        // vsomeip 3.8 requires events to be offered before their service;
+        // offering the service first leaves late-registered events undelivered.
         std::set<vsomeip::eventgroup_t> eventgroups;
         eventgroups.insert(eventgroup_id_);
         app_->offer_event(
@@ -99,6 +99,8 @@ namespace lwrcl
             false,  // change_resets_cycle
             false,  // update_on_change: false so repeated identical ROS messages are always delivered
             nullptr);
+
+        app_->offer_service(service_id_, instance_id_);
       }
       catch (const std::exception &e)
       {
