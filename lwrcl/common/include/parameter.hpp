@@ -96,6 +96,20 @@ namespace lwrcl
   std::string get_params_file_path(int argc, char *argv[]);
   void load_parameters(const std::string &file_path);
 
+  // Apply "-p name:=value" / "--param name:=value" arguments (rcl syntax, after
+  // --ros-args) as overrides for every node. Values are parsed as YAML.
+  void load_parameter_arguments(int argc, char *argv[]);
+
+  // Look up an override for a node parameter. NodeOptions::parameter_overrides()
+  // wins, then the params file / command line entries for the fully qualified
+  // node name, the plain node name and "/**".
+  bool find_parameter_override(
+      const std::vector<Parameter> &option_overrides,
+      const std::string &fully_qualified_name,
+      const std::string &node_name,
+      const std::string &parameter_name,
+      Parameter &out);
+
   // Read ROS_DOMAIN_ID environment variable (defaults to 0 on unset/invalid).
   int get_default_domain_id();
 } // namespace lwrcl

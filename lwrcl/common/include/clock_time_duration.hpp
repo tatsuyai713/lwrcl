@@ -1,11 +1,15 @@
 #ifndef LWRCL_CLOCK_TIME_DURATION_HPP_
 #define LWRCL_CLOCK_TIME_DURATION_HPP_
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 
 namespace lwrcl
 {
@@ -129,6 +133,23 @@ namespace lwrcl
     int64_t nanoseconds_;
   };
 
+  namespace detail
+  {
+    // State shared by every copy of a ROS_TIME clock. While a ROS time override
+    // is active (use_sim_time), now() returns the last time received on /clock
+    // instead of the system time.
+    struct RosTimeState
+    {
+      std::atomic<bool> active{false};
+      std::atomic<int64_t> nanoseconds{0};
+      std::mutex mutex;
+      std::condition_variable cv;
+      // Called after every override update, e.g. to wake the owning node's spin
+      // loop so ROS-time timers are re-evaluated. Guarded by mutex.
+      std::function<void()> on_update;
+    };
+  } // namespace detail
+
   class Clock
   {
   public:
@@ -143,6 +164,8 @@ namespace lwrcl
 
     Clock(ClockType type = ClockType::SYSTEM_TIME);
 
+    // Copies share the ROS time override state, so a timer holding a copy of a
+    // node's clock follows that node's simulation time.
     Clock(const Clock &) = default;
     Clock &operator=(const Clock &) = default;
     Clock(Clock &&) = default;
@@ -153,8 +176,27 @@ namespace lwrcl
     Time now() const;
     ClockType get_clock_type() const;
 
+    // True when this is a ROS_TIME clock driven by /clock (use_sim_time).
+    bool ros_time_is_active() const;
+
+    // True once the clock reports a non-zero time (a simulation clock reads
+    // zero until the first /clock message arrives).
+    bool started() const;
+
+    // Block until now() >= until. Follows simulation time while it is active.
+    // Returns false if lwrcl was shut down before the time was reached.
+    bool sleep_until(const Time &until);
+    bool sleep_for(const Duration &rel);
+
+    // ROS time override control (used by the node's time source).
+    void enable_ros_time_override();
+    void disable_ros_time_override();
+    void set_ros_time_override(const Time &time);
+    void set_ros_time_update_callback(std::function<void()> callback);
+
   private:
     ClockType type_;
+    std::shared_ptr<detail::RosTimeState> ros_state_;
   };
 
   // Standard ROS 2 rcl_clock_type_t-compatible constants

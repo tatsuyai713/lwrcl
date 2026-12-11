@@ -84,6 +84,18 @@ namespace lwrcl
 
       NodeOptions &automatically_declare_parameters_from_overrides(bool value) { automatically_declare_parameters_from_overrides_ = value; return *this; }
       bool automatically_declare_parameters_from_overrides() const { return automatically_declare_parameters_from_overrides_; }
+
+      // Parameter values that take precedence over the params file and
+      // command line, e.g. {Parameter("use_sim_time", true)}.
+      NodeOptions &parameter_overrides(const std::vector<Parameter> &value)
+      {
+        parameter_overrides_ = value;
+        return *this;
+      }
+      const std::vector<Parameter> &parameter_overrides() const { return parameter_overrides_; }
+
+    private:
+      std::vector<Parameter> parameter_overrides_;
     };
 
     std::shared_ptr<vsomeip::application> get_participant() const;
@@ -233,7 +245,7 @@ namespace lwrcl
         std::chrono::duration<Rep, Period> period, std::function<void()> callback_function)
     {
       auto timer = std::make_shared<TimerBase>(
-          Duration(period), std::move(callback_function), callback_mutex_, Clock::ClockType::SYSTEM_TIME);
+          Duration(period), std::move(callback_function), callback_mutex_, *clock_);
       {
         std::lock_guard<std::mutex> lock(timer_list_mutex_);
         timer_list_.push_front(timer);
@@ -372,8 +384,11 @@ namespace lwrcl
     }
     void set_parameter(const Parameter &param)
     {
-      std::lock_guard<std::mutex> lock(parameters_mutex_);
-      parameters_[param.get_name()] = param;
+      {
+        std::lock_guard<std::mutex> lock(parameters_mutex_);
+        parameters_[param.get_name()] = param;
+      }
+      on_parameter_set(param);
     }
     std::vector<Parameter> get_parameters(const std::vector<std::string> &names) const
     {
@@ -414,6 +429,15 @@ namespace lwrcl
     bool try_spin_some();
 
   private:
+    // Simulation time (use_sim_time): when enabled, a hidden node subscribes
+    // to /clock on its own thread and drives this node's ROS_TIME clock.
+    void init_sim_time();
+    void apply_use_sim_time(bool enable);
+    void on_parameter_set(const Parameter &param);
+    void wake_for_clock_update();
+    std::mutex sim_time_mutex_;
+    std::shared_ptr<void> sim_time_source_;
+
     virtual void spin();
     virtual void spin_some();
     void init_vsomeip_app(const std::string &app_name);

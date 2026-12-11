@@ -272,7 +272,7 @@ else()
 endif()
 
 # --- Common link libraries ---------------------------------------------------
-set(COMMON_MESSAGE_LIBS std_msgs sensor_msgs builtin_interfaces)
+set(COMMON_MESSAGE_LIBS std_msgs sensor_msgs builtin_interfaces rosgraph_msgs)
 if(DDS_BACKEND STREQUAL "fastdds" OR DDS_BACKEND STREQUAL "cyclonedds" OR DDS_BACKEND STREQUAL "rtidds")
     list(APPEND COMMON_MESSAGE_LIBS fixedsized_msgs)
 endif()
@@ -363,6 +363,9 @@ add_lwrcl_test(test_timer_control         src/test_timer_control.cpp)
 
 # 18. QoS presets
 add_lwrcl_test(test_qos_presets           src/test_qos_presets.cpp)
+
+# Simulation time: use_sim_time + /clock
+add_lwrcl_test(test_sim_time              src/test_sim_time.cpp)
 
 # ============================================================================
 # Backend transport fast-path tests

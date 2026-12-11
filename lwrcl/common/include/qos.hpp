@@ -637,6 +637,22 @@ namespace lwrcl
     }
   };
 
+  // QoS used for /clock: keep last 1, best effort (rclcpp::ClockQoS).
+  class ClockQoS : public QoS
+  {
+  public:
+    ClockQoS() : QoS(1)
+    {
+      reliability(ReliabilityPolicy::BEST_EFFORT);
+      durability(DurabilityPolicy::VOLATILE);
+    }
+    explicit ClockQoS(const QoSInitialization &qos_init) : QoS(qos_init)
+    {
+      reliability(ReliabilityPolicy::BEST_EFFORT);
+      durability(DurabilityPolicy::VOLATILE);
+    }
+  };
+
   class ReliableQoS : public QoS
   {
   public:

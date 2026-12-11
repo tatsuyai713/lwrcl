@@ -198,11 +198,12 @@ therefore require regenerating and deploying these artifacts.
 | QoS (Deadline, Lifespan, Liveliness) | ⚠️ Backend-dependent | ✅ |
 | QoS Presets (SensorDataQoS, etc.) | ✅ | ✅ |
 | Parameter (declare, get, set) | ✅ | ✅ |
-| Parameter File (YAML) | ✅ | ✅ |
+| Parameter File (YAML) / `--ros-args -p` | ✅ | ✅ |
 | Zero Copy (Loaned Messages) | ⚠️ Backend/type/transport-dependent | ✅ |
 | WaitSet | ✅ | ✅ |
 | Namespace Support | ✅ | ✅ |
 | Time / Duration / Clock / Rate | ✅ | ✅ |
+| Simulation Time (use_sim_time, /clock) | ✅ | ✅ |
 | Logging (DEBUG, INFO, WARN, ERROR) | ✅ | ✅ |
 | Serialization / Deserialization | ✅ | ✅ |
 | tf2 / tf2_ros | ✅ | ✅ |
@@ -903,6 +904,8 @@ The following samples are available in `apps/lwrcl_example/`:
 | `example_service_client` | Service client |
 | `example_timer` | Timer usage |
 | `example_timer_control` | Timer control |
+| `example_sim_clock_pub` | Publishes simulation time on `/clock` |
+| `example_sim_time` | Timer driven by simulation time (`use_sim_time`) |
 | `example_spin` | spin / spin_some usage |
 | `example_waitset` | WaitSet usage |
 | `example_zero_copy_pub` | Zero Copy Publisher |
@@ -972,6 +975,34 @@ auto timer = node->create_wall_timer(
     std::chrono::seconds(1),
     []() { std::cout << "tick" << std::endl; }
 );
+```
+
+### Simulation Time (use_sim_time)
+
+As in ROS 2, a node follows simulation time when its `use_sim_time` parameter is `true`. Its clock (`node->now()`, `node->get_clock()`) then reads the `rosgraph_msgs/msg/Clock` messages published on `/clock` by Gazebo, `ros2 bag play --clock` or any other clock source; it reads 0 until the first message arrives. All backends support it.
+
+```bash
+./my_node --ros-args -p use_sim_time:=true      # command line
+```
+
+```cpp
+// In code (before or after the node starts)
+auto node = rclcpp::Node::make_shared("my_node",
+    rclcpp::NodeOptions().parameter_overrides({rclcpp::Parameter("use_sim_time", true)}));
+node->set_parameter(rclcpp::Parameter("use_sim_time", false));   // back to system time
+```
+
+`use_sim_time` can also be set in a `--params-file`. Under simulation time:
+
+- `create_timer()` timers and `rclcpp::Rate(hz, node->get_clock())` follow `/clock`. They speed up or slow down with the simulation and stop while it is paused. `create_wall_timer()` and `WallRate` keep using the steady clock.
+- `/clock` is received on a dedicated thread (like rclcpp's clock thread), so the clock keeps advancing while the node is blocked in `rate.sleep()` or is not being spun.
+- With the Adaptive AUTOSAR backend, `/clock` must be present in the generated topic mapping (the `lwrcl_example` sample apps reference it).
+
+`example_sim_clock_pub` and `example_sim_time` in `apps/lwrcl_example` show both sides:
+
+```bash
+./example_sim_clock_pub 10 &                           # /clock at 10x real time
+./example_sim_time --ros-args -p use_sim_time:=true    # 1 s timer fires every 100 ms
 ```
 
 ### QoS Configuration

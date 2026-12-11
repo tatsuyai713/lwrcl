@@ -150,6 +150,7 @@ do_build() {
         -S "${SCRIPT_DIR}" \
         -B "${BUILD_DIR}" \
         -DCMAKE_BUILD_TYPE=Debug \
+        -DLWRCL_INSTALL_PREFIX="${LWRCL_PREFIX}" \
         -DDDS_BACKEND=vsomeip \
         -DCMAKE_PREFIX_PATH="${DDS_PREFIX}/lib/cmake;${VSOMEIP_PREFIX}/lib/cmake" \
         -DVSOMEIP_PREFIX="${VSOMEIP_PREFIX}" \

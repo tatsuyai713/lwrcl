@@ -16,6 +16,8 @@ add_executable(example_class_sub src/example_class_sub.cpp)
 add_executable(example_class_pubsub_executor src/example_class_pubsub_executor.cpp)
 add_executable(example_service_server src/example_service_server.cpp)
 add_executable(example_service_client src/example_service_client.cpp)
+add_executable(example_sim_clock_pub src/example_sim_clock_pub.cpp)
+add_executable(example_sim_time src/example_sim_time.cpp)
 
 set(LWRCL_EXAMPLE_MESSAGE_LIBS std_msgs sensor_msgs geometry_msgs builtin_interfaces)
 
@@ -27,6 +29,8 @@ target_link_libraries(example_class_sub PRIVATE ${DDS_LIBRARIES} ${LWRCL_EXAMPLE
 target_link_libraries(example_class_pubsub_executor PRIVATE ${DDS_LIBRARIES} ${LWRCL_EXAMPLE_MESSAGE_LIBS} lwrcl yaml-cpp)
 target_link_libraries(example_service_server PRIVATE ${DDS_LIBRARIES} ${LWRCL_EXAMPLE_MESSAGE_LIBS} lwrcl yaml-cpp)
 target_link_libraries(example_service_client PRIVATE ${DDS_LIBRARIES} ${LWRCL_EXAMPLE_MESSAGE_LIBS} lwrcl yaml-cpp)
+target_link_libraries(example_sim_clock_pub PRIVATE ${DDS_LIBRARIES} ${LWRCL_EXAMPLE_MESSAGE_LIBS} rosgraph_msgs lwrcl yaml-cpp)
+target_link_libraries(example_sim_time PRIVATE ${DDS_LIBRARIES} ${LWRCL_EXAMPLE_MESSAGE_LIBS} lwrcl yaml-cpp)
 
 # Fast DDS / CycloneDDS / Adaptive AUTOSAR zero-copy examples
 if(DDS_BACKEND STREQUAL "fastdds" OR DDS_BACKEND STREQUAL "cyclonedds" OR DDS_BACKEND STREQUAL "rtidds" OR DDS_BACKEND STREQUAL "adaptive-autosar")
@@ -52,7 +56,8 @@ endif()
 set(COMMON_TARGETS
     example_spin example_timer example_waitset
     example_class_pub example_class_sub example_class_pubsub_executor
-    example_service_server example_service_client)
+    example_service_server example_service_client
+    example_sim_clock_pub example_sim_time)
 
 if(DDS_BACKEND STREQUAL "fastdds")
     install(TARGETS ${COMMON_TARGETS}

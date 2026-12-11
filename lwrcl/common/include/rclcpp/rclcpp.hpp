@@ -64,6 +64,7 @@ namespace rclcpp
   using DurabilityPolicy = lwrcl::QoS::DurabilityPolicy;
   using LivelinessPolicy = lwrcl::QoS::LivelinessPolicy;
   using SensorDataQoS = lwrcl::SensorDataQoS;
+  using ClockQoS = lwrcl::ClockQoS;
   using SystemDefaultsQoS = lwrcl::SystemDefaultsQoS;
   using ServicesQoS = lwrcl::ServicesQoS;
   using ParametersQoS = lwrcl::ParametersQoS;

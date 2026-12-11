@@ -42,12 +42,21 @@ namespace lwrcl
     TimerBase(
         Duration period, std::function<void()> callback_function,
         std::shared_ptr<std::mutex> node_mutex, Clock::ClockType clock_type)
+        : TimerBase(period, std::move(callback_function), std::move(node_mutex), Clock(clock_type))
+    {
+    }
+
+    // Timer driven by an existing clock. A copy of a node's ROS_TIME clock
+    // shares its state, so the timer follows simulation time (use_sim_time).
+    TimerBase(
+        Duration period, std::function<void()> callback_function,
+        std::shared_ptr<std::mutex> node_mutex, const Clock &clock)
         : ITimerBase(),
           std::enable_shared_from_this<TimerBase>(),
           period_(period),
           callback_function_(std::move(callback_function)),
           node_mutex_(std::move(node_mutex)),
-          clock_(clock_type),
+          clock_(clock),
           next_execution_time_(clock_.now() + period_),
           stop_flag_(false),
           is_canceled_(false)
@@ -169,6 +178,12 @@ namespace lwrcl
       is_canceled_.store(false, std::memory_order_release);
       stop_flag_.store(false, std::memory_order_release);
       next_execution_time_ = clock_.now() + period_;
+    }
+
+    // Clock that drives this timer
+    Clock get_clock() const
+    {
+      return clock_;
     }
 
     // Get the timer period

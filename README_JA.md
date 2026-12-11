@@ -190,11 +190,12 @@ clientの生成箇所をscanし、applicationが使うmapping、manifest、proxy
 | QoS (Deadline, Lifespan, Liveliness) | ⚠️ バックエンド依存 | ✅ |
 | QoS プリセット (SensorDataQoS 等) | ✅ | ✅ |
 | Parameter (declare, get, set) | ✅ | ✅ |
-| Parameter File (YAML) | ✅ | ✅ |
+| Parameter File (YAML) / `--ros-args -p` | ✅ | ✅ |
 | Zero Copy (Loaned Messages) | ⚠️ バックエンド／型／transport依存 | ✅ |
 | WaitSet | ✅ | ✅ |
 | Namespace サポート | ✅ | ✅ |
 | Time / Duration / Clock / Rate | ✅ | ✅ |
+| Simulation Time (use_sim_time, /clock) | ✅ | ✅ |
 | Logging (DEBUG, INFO, WARN, ERROR) | ✅ | ✅ |
 | Serialization / Deserialization | ✅ | ✅ |
 | tf2 / tf2_ros | ✅ | ✅ |
@@ -894,6 +895,8 @@ lwrcl/
 | `example_service_client` | Service クライアント |
 | `example_timer` | Timer の使用例 |
 | `example_timer_control` | Timer の制御 |
+| `example_sim_clock_pub` | `/clock` にシミュレーション時間を publish |
+| `example_sim_time` | シミュレーション時間（`use_sim_time`）で動く Timer |
 | `example_spin` | spin / spin_some の使用例 |
 | `example_waitset` | WaitSet の使用例 |
 | `example_zero_copy_pub` | Zero Copy Publisher |
@@ -963,6 +966,34 @@ auto timer = node->create_wall_timer(
     std::chrono::seconds(1),
     []() { std::cout << "tick" << std::endl; }
 );
+```
+
+### シミュレーション時間（use_sim_time）
+
+ROS 2 と同様に、`use_sim_time` パラメータを `true` にしたノードはシミュレーション時間で動作します。ノードのクロック（`node->now()`、`node->get_clock()`）は、Gazebo や `ros2 bag play --clock` などが `/clock` に publish する `rosgraph_msgs/msg/Clock` の時刻を返します。最初のメッセージを受信するまでは 0 を返します。全バックエンドで対応しています。
+
+```bash
+./my_node --ros-args -p use_sim_time:=true      # コマンドライン
+```
+
+```cpp
+// コードから（ノード起動後の切り替えも可能）
+auto node = rclcpp::Node::make_shared("my_node",
+    rclcpp::NodeOptions().parameter_overrides({rclcpp::Parameter("use_sim_time", true)}));
+node->set_parameter(rclcpp::Parameter("use_sim_time", false));   // システム時刻に戻す
+```
+
+`--params-file` の YAML でも `use_sim_time` を指定できます。シミュレーション時間の動作は次のとおりです。
+
+- `create_timer()` のタイマーと `rclcpp::Rate(hz, node->get_clock())` は `/clock` に従います。シミュレーションの速度に合わせて速く・遅くなり、一時停止中は止まります。`create_wall_timer()` と `WallRate` は従来どおり steady clock で動きます。
+- `/clock` は専用スレッドで受信します（rclcpp の clock thread と同じ）。そのため、ノードが `rate.sleep()` でブロックしていても、spin していなくても時刻は進みます。
+- Adaptive AUTOSAR バックエンドでは、生成されるトピックマッピングに `/clock` が含まれている必要があります（`lwrcl_example` のサンプルアプリが参照しています）。
+
+`apps/lwrcl_example` の `example_sim_clock_pub` と `example_sim_time` で動作を確認できます。
+
+```bash
+./example_sim_clock_pub 10 &                           # 10 倍速で /clock を publish
+./example_sim_time --ros-args -p use_sim_time:=true    # 1 秒タイマーが 100 ms ごとに発火
 ```
 
 ### QoS 設定

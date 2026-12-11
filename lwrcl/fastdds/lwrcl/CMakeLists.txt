@@ -11,6 +11,8 @@ target_include_directories(${PROJECT_NAME} BEFORE PUBLIC
 )
 
 target_link_libraries(${PROJECT_NAME} PUBLIC fastdds fastcdr yaml-cpp)
+# rosgraph_msgs/Clock for simulation time (use_sim_time).
+target_link_libraries(${PROJECT_NAME} PRIVATE rosgraph_msgs builtin_interfaces)
 
 # Install targets
 install(TARGETS ${PROJECT_NAME}

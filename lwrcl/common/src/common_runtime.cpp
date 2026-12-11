@@ -672,6 +672,89 @@ namespace lwrcl
     }
   }
 
+  void load_parameter_arguments(int argc, char *argv[])
+  {
+    if (argv == nullptr || argc <= 1)
+    {
+      return;
+    }
+    bool in_ros_args = false;
+    for (int i = 1; i < argc; ++i)
+    {
+      if (argv[i] == nullptr) continue;
+      const std::string arg(argv[i]);
+      if (arg == "--ros-args")
+      {
+        in_ros_args = true;
+        continue;
+      }
+      if (arg == "--")
+      {
+        in_ros_args = false;
+        continue;
+      }
+      if (!in_ros_args || (arg != "-p" && arg != "--param") || i + 1 >= argc || argv[i + 1] == nullptr)
+      {
+        continue;
+      }
+      const std::string assignment(argv[++i]);
+      const auto sep = assignment.find(":=");
+      if (sep == std::string::npos || sep == 0)
+      {
+        std::fprintf(stderr, "Ignoring malformed parameter argument '%s' (expected name:=value)\n",
+                     assignment.c_str());
+        continue;
+      }
+      const std::string name = assignment.substr(0, sep);
+      const std::string value = assignment.substr(sep + 2);
+      try
+      {
+        YAML::Node wrapper(YAML::NodeType::Map);
+        wrapper[name] = YAML::Load(value);
+        Parameters parsed;
+        flatten_yaml_parameters("", wrapper, parsed);
+        std::lock_guard<std::mutex> lock(node_parameters_mutex);
+        Parameters &params = node_parameters["/**"];
+        for (auto &kv : parsed)
+        {
+          params[kv.first] = kv.second;
+        }
+      }
+      catch (const std::exception &e)
+      {
+        std::fprintf(stderr, "Ignoring parameter argument '%s': %s\n", assignment.c_str(), e.what());
+      }
+    }
+  }
+
+  bool find_parameter_override(
+      const std::vector<Parameter> &option_overrides,
+      const std::string &fully_qualified_name,
+      const std::string &node_name,
+      const std::string &parameter_name,
+      Parameter &out)
+  {
+    for (const auto &param : option_overrides)
+    {
+      if (param.get_name() == parameter_name)
+      {
+        out = param;
+        return true;
+      }
+    }
+    std::lock_guard<std::mutex> lock(node_parameters_mutex);
+    for (const std::string &key : {fully_qualified_name, node_name, std::string("/**")})
+    {
+      auto node_it = node_parameters.find(key);
+      if (node_it == node_parameters.end()) continue;
+      auto param_it = node_it->second.find(parameter_name);
+      if (param_it == node_it->second.end()) continue;
+      out = param_it->second;
+      return true;
+    }
+    return false;
+  }
+
   // -------------------------------------------------------------------------
   // Logger implementation
   // -------------------------------------------------------------------------
@@ -727,13 +810,24 @@ namespace lwrcl
   bool Duration::operator>(const Duration &rhs) const { return nanoseconds_ > rhs.nanoseconds_; }
   bool Duration::operator>=(const Duration &rhs) const { return nanoseconds_ >= rhs.nanoseconds_; }
 
-  Clock::Clock(ClockType type) : type_(type) {}
+  Clock::Clock(ClockType type)
+      : type_(type),
+        ros_state_(type == ClockType::ROS_TIME ? std::make_shared<detail::RosTimeState>() : nullptr)
+  {
+  }
 
   Time Clock::now() const
   {
     switch (type_)
     {
     case ClockType::ROS_TIME:
+      if (ros_state_ && ros_state_->active.load(std::memory_order_acquire))
+      {
+        return Time(ros_state_->nanoseconds.load(std::memory_order_acquire));
+      }
+      return Time(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count());
     case ClockType::SYSTEM_TIME:
       return Time(std::chrono::duration_cast<std::chrono::nanoseconds>(
                       std::chrono::system_clock::now().time_since_epoch())
@@ -748,6 +842,114 @@ namespace lwrcl
   }
 
   Clock::ClockType Clock::get_clock_type() const { return type_; }
+
+  bool Clock::ros_time_is_active() const
+  {
+    return ros_state_ && ros_state_->active.load(std::memory_order_acquire);
+  }
+
+  bool Clock::started() const { return now().nanoseconds() != 0; }
+
+  bool Clock::sleep_until(const Time &until)
+  {
+    const auto slice = std::chrono::milliseconds(10);
+    while (true)
+    {
+      if (!ok())
+      {
+        return false;
+      }
+      const Time current = now();
+      if (current >= until)
+      {
+        return true;
+      }
+      if (ros_time_is_active())
+      {
+        // Simulation time only moves when /clock arrives: wait for an update
+        // (or re-check shutdown and override state every slice).
+        std::unique_lock<std::mutex> lock(ros_state_->mutex);
+        ros_state_->cv.wait_for(lock, slice, [this, &until]() {
+          return !ros_state_->active.load(std::memory_order_acquire) ||
+                 ros_state_->nanoseconds.load(std::memory_order_acquire) >= until.nanoseconds();
+        });
+        continue;
+      }
+      const auto remaining = std::chrono::nanoseconds((until - current).nanoseconds());
+      std::this_thread::sleep_for(remaining < slice ? remaining : std::chrono::nanoseconds(slice));
+    }
+  }
+
+  bool Clock::sleep_for(const Duration &rel)
+  {
+    return sleep_until(now() + rel);
+  }
+
+  void Clock::enable_ros_time_override()
+  {
+    if (!ros_state_)
+    {
+      throw std::runtime_error("ROS time override requires a ROS_TIME clock");
+    }
+    std::function<void()> callback;
+    {
+      std::lock_guard<std::mutex> lock(ros_state_->mutex);
+      if (ros_state_->active.exchange(true, std::memory_order_acq_rel))
+      {
+        return;
+      }
+      // Like rclcpp: simulation time reads zero until the first /clock message.
+      ros_state_->nanoseconds.store(0, std::memory_order_release);
+      callback = ros_state_->on_update;
+    }
+    ros_state_->cv.notify_all();
+    if (callback) callback();
+  }
+
+  void Clock::disable_ros_time_override()
+  {
+    if (!ros_state_)
+    {
+      return;
+    }
+    std::function<void()> callback;
+    {
+      std::lock_guard<std::mutex> lock(ros_state_->mutex);
+      if (!ros_state_->active.exchange(false, std::memory_order_acq_rel))
+      {
+        return;
+      }
+      callback = ros_state_->on_update;
+    }
+    ros_state_->cv.notify_all();
+    if (callback) callback();
+  }
+
+  void Clock::set_ros_time_override(const Time &time)
+  {
+    if (!ros_state_)
+    {
+      throw std::runtime_error("ROS time override requires a ROS_TIME clock");
+    }
+    std::function<void()> callback;
+    {
+      std::lock_guard<std::mutex> lock(ros_state_->mutex);
+      ros_state_->nanoseconds.store(time.nanoseconds(), std::memory_order_release);
+      callback = ros_state_->on_update;
+    }
+    ros_state_->cv.notify_all();
+    if (callback) callback();
+  }
+
+  void Clock::set_ros_time_update_callback(std::function<void()> callback)
+  {
+    if (!ros_state_)
+    {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(ros_state_->mutex);
+    ros_state_->on_update = std::move(callback);
+  }
 
   // -------------------------------------------------------------------------
   // Rate / WallRate implementation
@@ -789,6 +991,10 @@ namespace lwrcl
       return false;
     }
     next_time_ = next_interval;
+    if (clock_->ros_time_is_active())
+    {
+      return clock_->sleep_until(next_interval);
+    }
     return sleep_interruptible((next_interval - now).nanoseconds());
   }
 

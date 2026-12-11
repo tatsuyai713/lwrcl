@@ -1,4 +1,5 @@
 #include "lwrcl.hpp"
+#include "../../../common/src/sim_time_support.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -434,7 +435,7 @@ namespace lwrcl
         factory_(eprosima::fastdds::dds::DomainParticipantFactory::get_instance()),
         participant_(nullptr),
         callback_mutex_(std::make_shared<std::mutex>()),
-        clock_(std::make_shared<Clock>(Clock::ClockType::SYSTEM_TIME)),
+        clock_(std::make_shared<Clock>(Clock::ClockType::ROS_TIME)),
         name_(name),
         namespace_(ns),
         node_options_(options)
@@ -453,6 +454,7 @@ namespace lwrcl
     participant_ = std::shared_ptr<eprosima::fastdds::dds::DomainParticipant>(
         raw_participant, DomainParticipantDeleter());
     register_active_node(this);
+    init_sim_time();
   }
 
   Node::Node(int domain_id)
@@ -486,7 +488,7 @@ namespace lwrcl
         factory_(eprosima::fastdds::dds::DomainParticipantFactory::get_instance()),
         participant_(std::move(participant)),
         callback_mutex_(std::make_shared<std::mutex>()),
-        clock_(std::make_shared<Clock>(Clock::ClockType::SYSTEM_TIME)),
+        clock_(std::make_shared<Clock>(Clock::ClockType::ROS_TIME)),
         name_(name),
         namespace_(ns),
         node_options_()
@@ -496,6 +498,7 @@ namespace lwrcl
       throw std::invalid_argument("DomainParticipant shared_ptr must not be null");
     }
     register_active_node(this);
+    init_sim_time();
   }
 
   Node::~Node()
@@ -746,9 +749,98 @@ namespace lwrcl
     try_spin_some();
   }
 
+  // -------------------------------------------------------------------------
+  // Simulation time (use_sim_time)
+  // -------------------------------------------------------------------------
+  void Node::init_sim_time()
+  {
+    // Re-evaluate ROS-time timers whenever simulation time moves.
+    clock_->set_ros_time_update_callback([this]() { wake_for_clock_update(); });
+    if (detail::is_sim_clock_node_name(name_))
+    {
+      return;
+    }
+    bool use_sim_time = false;
+    Parameter override_param;
+    if (find_parameter_override(
+            node_options_.parameter_overrides(), get_fully_qualified_name(), name_, "use_sim_time", override_param))
+    {
+      (void)detail::use_sim_time_from_parameter(override_param, use_sim_time);
+    }
+    {
+      std::lock_guard<std::mutex> lock(parameters_mutex_);
+      parameters_["use_sim_time"] = Parameter("use_sim_time", use_sim_time);
+    }
+    if (use_sim_time)
+    {
+      apply_use_sim_time(true);
+    }
+  }
+
+  void Node::apply_use_sim_time(bool enable)
+  {
+    std::shared_ptr<void> released;
+    {
+      std::lock_guard<std::mutex> lock(sim_time_mutex_);
+      if (enable == static_cast<bool>(sim_time_source_))
+      {
+        return;
+      }
+      if (enable)
+      {
+        if (closed_.load(std::memory_order_acquire))
+        {
+          return;
+        }
+        try
+        {
+          sim_time_source_ = std::make_shared<detail::SimTimeSource<Node>>(
+              get_participant(), name_, get_namespace(), clock_);
+        }
+        catch (const std::exception &e)
+        {
+          // Keep running on system time rather than failing the node.
+          get_logger().log(WARN, "use_sim_time: cannot subscribe to /clock (%s); using system time", e.what());
+        }
+      }
+      else
+      {
+        released = std::move(sim_time_source_);
+      }
+    }
+    // The time source joins its thread on destruction: do it unlocked.
+    released.reset();
+  }
+
+  void Node::on_parameter_set(const Parameter &param)
+  {
+    if (param.get_name() != "use_sim_time" || detail::is_sim_clock_node_name(name_))
+    {
+      return;
+    }
+    bool enable = false;
+    if (detail::use_sim_time_from_parameter(param, enable))
+    {
+      apply_use_sim_time(enable);
+    }
+  }
+
+  void Node::wake_for_clock_update()
+  {
+    notify_spin_wakeup();
+  }
+
   void Node::shutdown()
   {
     if (closed_.exchange(true, std::memory_order_acq_rel)) return;
+    clock_->set_ros_time_update_callback(nullptr);
+    {
+      std::shared_ptr<void> sim_time_source;
+      {
+        std::lock_guard<std::mutex> lock(sim_time_mutex_);
+        sim_time_source = std::move(sim_time_source_);
+      }
+    }
     stop_spin();
 
     std::forward_list<std::shared_ptr<IPublisher>> pubs;
@@ -789,22 +881,18 @@ namespace lwrcl
     const std::string fq_name = get_fully_qualified_name();
     const std::string node_name = get_name();
 
-    std::lock_guard<std::mutex> global_lock(node_parameters_mutex);
+    Parameter override_param;
+    const bool overridden = find_parameter_override(
+        node_options_.parameter_overrides(), fq_name, node_name, name, override_param);
+
     std::lock_guard<std::mutex> local_lock(parameters_mutex_);
-
-    auto lookup_override = [&](const std::string &key) -> const Parameter * {
-      auto node_it = node_parameters.find(key);
-      if (node_it == node_parameters.end()) return nullptr;
-      auto param_it = node_it->second.find(name);
-      if (param_it == node_it->second.end()) return nullptr;
-      return &param_it->second;
-    };
-
-    const Parameter *override_param = lookup_override(fq_name);
-    if (!override_param) override_param = lookup_override(node_name);
-    if (!override_param) override_param = lookup_override("/**");
-
-    Parameter chosen = override_param ? *override_param : default_param;
+    if (name == "use_sim_time")
+    {
+      // Declared by the node itself; keep the value that drives the clock.
+      auto it = parameters_.find(name);
+      if (it != parameters_.end()) return it->second;
+    }
+    Parameter chosen = overridden ? override_param : default_param;
     parameters_[name] = chosen;
     return chosen;
   }
@@ -831,6 +919,10 @@ namespace lwrcl
       }
       parameters_[param_name] = *parameter;
     }
+    for (const auto &param : parameters)
+    {
+      if (auto typed = std::dynamic_pointer_cast<Parameter>(param)) on_parameter_set(*typed);
+    }
   }
 
   void Node::set_parameters(const std::vector<Parameter> &parameters)
@@ -846,6 +938,7 @@ namespace lwrcl
       }
       parameters_[param_name] = param;
     }
+    for (const auto &param : parameters) on_parameter_set(param);
   }
 
   bool Node::declare_parameter(const std::string &name, const bool &default_value)
@@ -1037,6 +1130,7 @@ namespace lwrcl
       std::cout << "Loading parameters from file: " << params_file_path << std::endl;
       load_parameters(params_file_path);
     }
+    load_parameter_arguments(argc, argv);
   }
 
   bool ok() { return !global_stop_flag.load(std::memory_order_acquire); }
