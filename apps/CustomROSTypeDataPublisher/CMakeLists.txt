@@ -53,11 +53,13 @@ file(GLOB ROS_TYPE_DATA_PUBLISHER_SOURCES_CXX "src/*.cxx")
 file(GLOB ROS_TYPE_DATA_PUBLISHER_SOURCES_CPP "src/*.cpp")
 
 
+# fastddsgen regenerates the headers on every configure, so the rewrite must
+# run on every build too: no stamp file (a stale one would skip it and leave
+# includes such as "geometry_msgs/msg/Pose.hpp" unresolved).
 add_custom_command(
     OUTPUT update_headers_done
     COMMAND ${CMAKE_COMMAND} -E echo "Running update_headers.sh"
     COMMAND ${CMAKE_COMMAND} -E env "LWRCL_FASTDDS_INCLUDE_DIRS=${ROS_DATA_TYPES_INCLUDE_PATH}" bash "${FASTDDS_UPDATE_HEADERS_SCRIPT}"
-    COMMAND ${CMAKE_COMMAND} -E touch "${CMAKE_CURRENT_BINARY_DIR}/update_headers_done"
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     COMMENT "Updating header files"
     VERBATIM

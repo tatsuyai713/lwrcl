@@ -363,3 +363,11 @@ elseif(DDS_BACKEND STREQUAL "adaptive-autosar")
 else()
     message(FATAL_ERROR "Unknown DDS_BACKEND: ${DDS_BACKEND}. Use 'fastdds', 'cyclonedds', 'rtidds', 'vsomeip', or 'adaptive-autosar'.")
 endif()
+
+# liblwrcl links rosgraph_msgs (simulation time). Fail early with a clear hint
+# instead of installing a library whose dependency is missing.
+if(DEFINED LWRCL_INSTALL_PREFIX AND NOT EXISTS "${LWRCL_INSTALL_PREFIX}/include/rosgraph_msgs/msg/clock.hpp")
+    message(FATAL_ERROR
+        "rosgraph_msgs is not installed in ${LWRCL_INSTALL_PREFIX}. "
+        "Build and install the data types first: ./build_data_types.sh ${DDS_BACKEND} install")
+endif()
