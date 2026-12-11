@@ -180,6 +180,7 @@ namespace lwrcl
       {
         std::lock_guard<std::mutex> lock(entity_list_mutex_);
         subscription_list_.push_front(subscription);
+        entity_generation_.fetch_add(1, std::memory_order_acq_rel);
       }
       notify_spin_wakeup();
       return subscription;
@@ -279,6 +280,7 @@ namespace lwrcl
       {
         std::lock_guard<std::mutex> lock(timer_list_mutex_);
         timer_list_.push_front(timer);
+        entity_generation_.fetch_add(1, std::memory_order_acq_rel);
       }
       notify_spin_wakeup();
       return timer;
@@ -304,6 +306,7 @@ namespace lwrcl
       {
         std::lock_guard<std::mutex> lock(timer_list_mutex_);
         timer_list_.push_front(timer);
+        entity_generation_.fetch_add(1, std::memory_order_acq_rel);
       }
       notify_spin_wakeup();
       return timer;
@@ -508,6 +511,10 @@ namespace lwrcl
     eprosima::fastdds::dds::GuardCondition *stop_guard_{nullptr};
 
     mutable std::mutex entity_list_mutex_;
+
+    // Bumped whenever a subscription or timer is added so spin() only re-snapshots the entity lists when they change.
+
+    std::atomic<uint64_t> entity_generation_{0};
     std::forward_list<std::shared_ptr<IPublisher>> publisher_list_;
     std::forward_list<std::shared_ptr<ISubscription>> subscription_list_;
     std::forward_list<std::shared_ptr<ITimerBase>> timer_list_;

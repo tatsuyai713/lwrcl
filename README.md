@@ -226,7 +226,7 @@ Numbers are **round-trip time ÷ 2** (one-way). Each result is the **mean of the
 |-----------|------|---------------:|----------------:|
 | lwrcl wrapper | `liblwrcl.so` (CycloneDDS) | 330 KB | **256 KB** |
 | lwrcl wrapper | `liblwrcl.so` (FastDDS) | 344 KB | **268 KB** |
-| lwrcl wrapper | `liblwrcl.so` (Zenoh) | 312 KB | **248 KB** |
+| lwrcl wrapper | `liblwrcl.so` (Zenoh) | 314 KB | **248 KB** |
 | lwrcl wrapper | `liblwrcl.so` (Adaptive AUTOSAR) | 298 KB | **236 KB** |
 | CycloneDDS runtime | `libddsc.so` | 1.88 MB | 1.67 MB |
 | CycloneDDS C++ binding | `libddscxx.so` | 1.56 MB | 1.17 MB |
@@ -235,7 +235,7 @@ Numbers are **round-trip time ÷ 2** (one-way). Each result is the **mean of the
 | Zenoh runtime | `libzenohc.so` | 17.24 MB | 14.41 MB |
 | Application binary | `lat_lwrcl_cyclone` (CycloneDDS) | 351 KB | **234 KB** |
 | Application binary | `lat_lwrcl_fastdds` (FastDDS) | 227 KB | **162 KB** |
-| Application binary | `lat_lwrcl_zenoh` (Zenoh) | 235 KB | **182 KB** |
+| Application binary | `lat_lwrcl_zenoh` (Zenoh) | 241 KB | **174 KB** |
 
 > The lwrcl wrapper itself (`liblwrcl.so`) is only **~236–268 KB stripped** (roughly **1/10** the size of ROS 2 Jazzy `librclcpp.so` at 2.53 MB) — a thin layer on top of the underlying DDS runtime. A standalone pub/sub application binary is **~160–235 KB stripped**.
 
@@ -245,8 +245,8 @@ Measured for a single intra-process node (`lat_lwrcl_fastdds`, FastDDS backend) 
 
 | Metric | Value |
 |--------|------:|
-| VmRSS (Resident Set Size) | **~21.5 MB** |
-| VmSize (Virtual Memory) | ~320 MB\* |
+| VmRSS (Resident Set Size) | **~20.4 MB** |
+| VmSize (Virtual Memory) | ~327 MB\* |
 
 \* Virtual memory includes DDS shared-memory region reservations; only the RSS figure reflects actual physical memory usage.
 
@@ -259,21 +259,23 @@ Each value is the **mean of the middle 5 out of 10 independent runs** on the sam
 
 | Metric | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
 |--------|-------------------:|----------------:|--------------:|-----------------------------------:|------------------------:|---------------------:|--------------------:|
-| p50    | **~8.0 µs**        | ~11.6 µs        | ~9.6 µs       | ~9.5 µs                            | ~9.4 µs                 | ~30.3 µs             | ~12.3 µs            |
-| p90    | ~17.5 µs           | ~24.8 µs        | **~12.6 µs**  | ~25.6 µs                           | ~22.0 µs                | ~33.6 µs             | ~29.0 µs            |
-| p99    | ~44.1 µs           | ~72.1 µs        | **~28.4 µs**  | ~59.7 µs                           | ~41.9 µs                | ~82.1 µs             | ~52.1 µs            |
-| Min    | ~1.9 µs            | ~2.4 µs         | **~0.8 µs**   | ~3.3 µs                            | ~2.4 µs                 | ~3.0 µs              | ~3.0 µs             |
+| p50    | ~16.5 µs           | ~10.5 µs        | **~9.6 µs**   | ~43.8 µs                           | ~37.1 µs                | ~45.0 µs             | ~44.0 µs            |
+| p90    | ~31.5 µs           | ~34.3 µs        | **~19.6 µs**  | ~81.3 µs                           | ~62.8 µs                | ~79.3 µs             | ~75.9 µs            |
+| p99    | ~74.3 µs           | ~104.3 µs       | **~44.4 µs**  | ~164.8 µs                          | ~114.7 µs               | ~178.3 µs            | ~149.0 µs           |
+| Min    | ~2.1 µs            | ~3.5 µs         | **~1.2 µs**   | ~6.6 µs                            | ~4.7 µs                 | ~6.0 µs              | ~6.1 µs             |
 
 > All subscriptions in a node share a single **unified Node-level WaitSet** — their
 > `ReadCondition`s are aggregated so the spin thread wakes exactly once per delivery.
 > Callbacks are invoked directly in the spin thread (no executor channel hop).
 > A per-node mutex serializes concurrent callbacks.
 >
-> Under identical default transport conditions on P-cores:
-> - **lwrcl + Zenoh** achieves **~9.6 µs** p50, **~12.6 µs** p90, **~28.4 µs** p99, and **~0.8 µs** Min — the lowest p90, p99, and Min among all tested configurations, outperforming ROS 2 Jazzy + Zenoh (`rmw_zenoh_cpp`: ~12.3 µs p50, ~29.0 µs p90, ~52.1 µs p99).
-> - **lwrcl + CycloneDDS** (**~8.0 µs** p50, ~17.5 µs p90, ~44.1 µs p99) beats or matches ROS 2 Jazzy + CycloneDDS (~9.4 µs p50, ~22.0 µs p90, ~41.9 µs p99).
-> - **lwrcl + FastDDS** (~11.6 µs p50, ~24.8 µs p90, ~72.1 µs p99) outperforms ROS 2 Jazzy + FastDDS (~30.3 µs p50, ~33.6 µs p90, ~82.1 µs p99) across every percentile.
-> - **lwrcl + Adaptive AUTOSAR (iceoryx)** achieves ~9.5 µs at p50 and ~59.7 µs at p99. (With `ARA_COM_EVENT_BINDING=dds`, p50 is ~31.9 µs on P-cores / ~67.1 µs across all cores.)
+> Under identical default transport conditions on P-cores (re-measured 2026-12-11; plain UDP CycloneDDS config, `scaling_governor=powersave`, desktop session running — absolute numbers are higher than an idle tuned host, compare columns rather than across hosts):
+> - **lwrcl + Zenoh** is the fastest configuration at every percentile: p50 **~9.6 µs**, p90 **~19.6 µs**, p99 **~44.4 µs**, Min **~1.2 µs** — about **4.6×** lower p50 than ROS 2 Jazzy + Zenoh (`rmw_zenoh_cpp`: ~44.0 µs p50, ~75.9 µs p90, ~149.0 µs p99).
+> - **lwrcl + FastDDS** (~10.5 µs p50, ~34.3 µs p90, ~104.3 µs p99) beats ROS 2 Jazzy + FastDDS (~45.0 µs p50, ~79.3 µs p90, ~178.3 µs p99) at every percentile.
+> - **lwrcl + CycloneDDS** (~16.5 µs p50, ~31.5 µs p90, ~74.3 µs p99) beats ROS 2 Jazzy + CycloneDDS (~37.1 µs p50, ~62.8 µs p90, ~114.7 µs p99) at every percentile.
+> - **lwrcl + Adaptive AUTOSAR (iceoryx)** reaches ~43.8 µs p50 / ~164.8 µs p99; its run-to-run spread on this host is large (single-run p50 between ~14 and ~48 µs).
+>
+> In an interleaved before/after comparison of this release's changes (6 alternating runs each), lwrcl + Zenoh p50 dropped from ~13.8 µs to ~9.0 µs and p90 from ~29.7 µs to ~20.5 µs (zero-copy payload decoding, hand-encoded attachments, no per-sample clock/attachment work when nothing polls). For the DDS backends the differences stayed within run-to-run noise.
 
 **Raw CycloneDDS transport layer** (measured with `ddsperf -L -D 5 ping pong`, CycloneDDS v11.1.0 + iceoryx, bypasses lwrcl callback layer):
 
@@ -373,10 +375,10 @@ Each value is the **mean of the middle 5 out of 10 independent runs**.
 
 | Metric | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
 |--------|-------------------:|----------------:|--------------:|-----------------------------------:|------------------------:|---------------------:|--------------------:|
-| p50    | **~8.0 µs**        | ~11.6 µs        | ~9.6 µs       | ~9.5 µs                            | ~9.4 µs                 | ~30.3 µs             | ~12.3 µs            |
-| p90    | ~17.5 µs           | ~24.8 µs        | **~12.6 µs**  | ~25.6 µs                           | ~22.0 µs                | ~33.6 µs             | ~29.0 µs            |
-| p99    | ~44.1 µs           | ~72.1 µs        | **~28.4 µs**  | ~59.7 µs                           | ~41.9 µs                | ~82.1 µs             | ~52.1 µs            |
-| Min    | ~1.9 µs            | ~2.4 µs         | **~0.8 µs**   | ~3.3 µs                            | ~2.4 µs                 | ~3.0 µs              | ~3.0 µs             |
+| p50    | ~16.5 µs           | ~10.5 µs        | **~9.6 µs**   | ~43.8 µs                           | ~37.1 µs                | ~45.0 µs             | ~44.0 µs            |
+| p90    | ~31.5 µs           | ~34.3 µs        | **~19.6 µs**  | ~81.3 µs                           | ~62.8 µs                | ~79.3 µs             | ~75.9 µs            |
+| p99    | ~74.3 µs           | ~104.3 µs       | **~44.4 µs**  | ~164.8 µs                          | ~114.7 µs               | ~178.3 µs            | ~149.0 µs           |
+| Min    | ~2.1 µs            | ~3.5 µs         | **~1.2 µs**   | ~6.6 µs                            | ~4.7 µs                 | ~6.0 µs              | ~6.1 µs             |
 
 > lwrcl uses a unified Node-level WaitSet: all subscription `ReadCondition`s are aggregated
 > so `Node::spin()` blocks on a single WaitSet and wakes exactly once per delivery.
@@ -388,9 +390,9 @@ Each value is the **mean of the middle 5 out of 10 independent runs**.
 | Metric | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
 |--------|:------------------:|:---------------:|:-------------:|:----------------------------------:|:-----------------:|:--------------:|:--------------:|
 | Middleware size | **~3.1 MB** ✅ | ~13.1 MB | ~14.7 MB | — | ~5.4 MB | ~15.4 MB | ~17.4 MB |
-| Latency p50 | **~8.0 µs** ✅ | ~11.6 µs | ~9.6 µs | ~9.5 µs | ~9.4 µs | ~30.3 µs | ~12.3 µs |
-| Latency p90 | ~17.5 µs | ~24.8 µs | **~12.6 µs** ✅ | ~25.6 µs | ~22.0 µs | ~33.6 µs | ~29.0 µs |
-| Latency p99 | ~44.1 µs | ~72.1 µs | **~28.4 µs** ✅ | ~59.7 µs | ~41.9 µs | ~82.1 µs | ~52.1 µs |
+| Latency p50 | ~16.5 µs | ~10.5 µs | **~9.6 µs** ✅ | ~43.8 µs | ~37.1 µs | ~45.0 µs | ~44.0 µs |
+| Latency p90 | ~31.5 µs | ~34.3 µs | **~19.6 µs** ✅ | ~81.3 µs | ~62.8 µs | ~79.3 µs | ~75.9 µs |
+| Latency p99 | ~74.3 µs | ~104.3 µs | **~44.4 µs** ✅ | ~164.8 µs | ~114.7 µs | ~178.3 µs | ~149.0 µs |
 | Portability | **QNX / Adaptive AUTOSAR** ✅ | **QNX** ✅ | **Linux / macOS / QNX** ✅ | **Adaptive AUTOSAR** ✅ | Linux only | Linux only | Linux only |
 | No ROS 2 install | **Yes** ✅ | **Yes** ✅ | **Yes** ✅ | **Yes** ✅ | No | No | No |
 

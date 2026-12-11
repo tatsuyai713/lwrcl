@@ -460,17 +460,10 @@ namespace lwrcl
           try { waitset -= read_cond; } catch (...) {}
         };
 
+        // get_publisher_count() queries the reader directly, so the matched
+        // status is not polled here on every wakeup.
         while (!stop_flag_.load(std::memory_order_acquire))
         {
-          try
-          {
-            auto status = reader_->subscription_matched_status();
-            count_.store(status.current_count(), std::memory_order_relaxed);
-          }
-          catch (...)
-          {
-          }
-
           try
           {
             waitset.wait(dds::core::Duration::from_millisecs(100));

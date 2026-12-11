@@ -223,6 +223,11 @@ namespace lwrcl
       use_poll_buffer_.store(true, std::memory_order_relaxed);
     }
 
+    bool needs_message_info() const
+    {
+      return use_poll_buffer_.load(std::memory_order_relaxed);
+    }
+
     void push_message(std::shared_ptr<T> msg, const MessageInfo &info)
     {
       // When attached to a node, stop_flag_ is set (the per-subscription thread
@@ -492,15 +497,34 @@ namespace lwrcl
         if (!alive->load(std::memory_order_acquire)) return;
         try
         {
-          const std::vector<uint8_t> payload = sample.get_payload().as_vector();
-          if (payload.size() < 4) return;
-
           auto msg = std::make_shared<T>();
-          Serialization<T>::deserialize_from_buffer(payload.data(), payload.size(), msg.get());
+          // Deserialize straight from the payload when it is one contiguous
+          // slice (the usual case); only fragmented payloads are copied.
+          const zenoh::Bytes &payload = sample.get_payload();
+          auto slices = payload.slice_iter();
+          const auto first = slices.next();
+          if (first && !slices.next())
+          {
+            if (first->len < 4) return;
+            Serialization<T>::deserialize_from_buffer(first->data, first->len, msg.get());
+          }
+          else
+          {
+            const std::vector<uint8_t> buf = payload.as_vector();
+            if (buf.size() < 4) return;
+            Serialization<T>::deserialize_from_buffer(buf.data(), buf.size(), msg.get());
+          }
 
           MessageInfo info;
-          info.source_timestamp = std::chrono::system_clock::now();
           info.from_intra_process = false;
+          // MessageInfo is only observable through take(); skip the clock
+          // read and attachment decoding when nothing polls this subscription.
+          if (!ws->needs_message_info())
+          {
+            ws->push_message(std::move(msg), info);
+            return;
+          }
+          info.source_timestamp = std::chrono::system_clock::now();
           if (auto att_opt = sample.get_attachment())
           {
             try

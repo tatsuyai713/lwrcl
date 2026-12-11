@@ -473,12 +473,17 @@ namespace lwrcl
   {
     stop_flag_.store(false, std::memory_order_release);
 
+    std::vector<std::shared_ptr<ITimerBase>> timers;
+    uint64_t synced_gen = ~uint64_t{0};
     while (!closed_.load(std::memory_order_acquire) &&
            !global_stop_flag.load(std::memory_order_acquire) &&
            !stop_flag_.load(std::memory_order_acquire))
     {
-      std::vector<std::shared_ptr<ITimerBase>> timers;
+      const uint64_t gen = entity_generation_.load(std::memory_order_acquire);
+      if (gen != synced_gen)
       {
+        synced_gen = gen;
+        timers.clear();
         std::lock_guard<std::mutex> lock(timer_list_mutex_);
         for (auto &timer : timer_list_)
         {
@@ -497,10 +502,11 @@ namespace lwrcl
       if (wait_dur > std::chrono::nanoseconds::zero())
       {
         std::unique_lock<std::mutex> lock(*node_cv_mutex_);
-        node_cv_->wait_for(lock, wait_dur, [this]() {
+        node_cv_->wait_for(lock, wait_dur, [this, synced_gen]() {
           return closed_.load(std::memory_order_acquire) ||
                  global_stop_flag.load(std::memory_order_acquire) ||
                  stop_flag_.load(std::memory_order_acquire) ||
+                 entity_generation_.load(std::memory_order_acquire) != synced_gen ||
                  node_data_pending_->exchange(false, std::memory_order_acq_rel);
         });
       }

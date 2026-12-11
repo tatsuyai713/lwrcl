@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -203,8 +204,21 @@ namespace lwrcl
       {
       }
 
+      // Wire layout (zenoh-ext serializer, as written by rmw_zenoh_cpp):
+      // int64 LE sequence | int64 LE timestamp | varint 16 | 16 gid bytes.
+      static constexpr size_t kWireSize = 8 + 8 + 1 + RMW_GID_SIZE;
+
       explicit AttachmentData(const zenoh::Bytes &bytes)
       {
+        auto slices = bytes.slice_iter();
+        const auto first = slices.next();
+        if (first && !slices.next() && first->len == kWireSize && first->data[16] == RMW_GID_SIZE)
+        {
+          sequence_number_ = load_le64(first->data);
+          source_timestamp_ = load_le64(first->data + 8);
+          std::memcpy(source_gid_.data(), first->data + 17, RMW_GID_SIZE);
+          return;
+        }
         zenoh::ext::Deserializer deserializer(bytes);
         sequence_number_ = deserializer.deserialize<int64_t>();
         source_timestamp_ = deserializer.deserialize<int64_t>();
@@ -215,16 +229,32 @@ namespace lwrcl
       int64_t source_timestamp() const { return source_timestamp_; }
       const std::array<uint8_t, RMW_GID_SIZE> &source_gid() const { return source_gid_; }
 
+      // Byte-identical to zenoh::ext::Serializer output, without the
+      // per-field FFI round trips.
       zenoh::Bytes serialize_to_zbytes() const
       {
-        auto serializer = zenoh::ext::Serializer();
-        serializer.serialize(sequence_number_);
-        serializer.serialize(source_timestamp_);
-        serializer.serialize(source_gid_);
-        return std::move(serializer).finish();
+        std::vector<uint8_t> out(kWireSize);
+        store_le64(out.data(), sequence_number_);
+        store_le64(out.data() + 8, source_timestamp_);
+        out[16] = static_cast<uint8_t>(RMW_GID_SIZE);
+        std::memcpy(out.data() + 17, source_gid_.data(), RMW_GID_SIZE);
+        return zenoh::Bytes(std::move(out));
       }
 
     private:
+      static int64_t load_le64(const uint8_t *p)
+      {
+        uint64_t v = 0;
+        for (int i = 7; i >= 0; --i) v = (v << 8) | p[i];
+        return static_cast<int64_t>(v);
+      }
+
+      static void store_le64(uint8_t *p, int64_t value)
+      {
+        uint64_t v = static_cast<uint64_t>(value);
+        for (int i = 0; i < 8; ++i, v >>= 8) p[i] = static_cast<uint8_t>(v);
+      }
+
       int64_t sequence_number_;
       int64_t source_timestamp_;
       std::array<uint8_t, RMW_GID_SIZE> source_gid_;

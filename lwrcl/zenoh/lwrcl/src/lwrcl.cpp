@@ -707,6 +707,7 @@ namespace lwrcl
     stop_flag_.store(false, std::memory_order_release);
     std::vector<std::shared_ptr<ISubscription>> subs;
     std::vector<std::shared_ptr<ITimerBase>> timers;
+    uint64_t synced_gen = ~uint64_t{0};
 
     while (!closed_.load(std::memory_order_acquire) &&
            !global_stop_flag.load(std::memory_order_acquire) &&
@@ -716,12 +717,25 @@ namespace lwrcl
       {
         node_data_pending_->store(false, std::memory_order_release);
       }
-      subs.clear();
+      const uint64_t gen = entity_generation_.load(std::memory_order_acquire);
+      if (gen != synced_gen)
       {
-        std::lock_guard<std::mutex> lock(entity_list_mutex_);
-        for (auto &s : subscription_list_)
+        synced_gen = gen;
+        subs.clear();
         {
-          if (s) subs.push_back(s);
+          std::lock_guard<std::mutex> lock(entity_list_mutex_);
+          for (auto &s : subscription_list_)
+          {
+            if (s) subs.push_back(s);
+          }
+        }
+        timers.clear();
+        {
+          std::lock_guard<std::mutex> lock(timer_list_mutex_);
+          for (auto &t : timer_list_)
+          {
+            if (t) timers.push_back(t);
+          }
         }
       }
       for (auto &s : subs)
@@ -729,14 +743,6 @@ namespace lwrcl
         s->invoke_pending();
       }
 
-      timers.clear();
-      {
-        std::lock_guard<std::mutex> lock(timer_list_mutex_);
-        for (auto &t : timer_list_)
-        {
-          if (t) timers.push_back(t);
-        }
-      }
       for (auto &t : timers)
       {
         try { (void)t->execute_if_ready(); }
@@ -755,10 +761,11 @@ namespace lwrcl
       if (wait_dur > std::chrono::nanoseconds::zero() && node_cv_ && node_cv_mutex_)
       {
         std::unique_lock<std::mutex> lock(*node_cv_mutex_);
-        node_cv_->wait_for(lock, wait_dur, [this]() {
+        node_cv_->wait_for(lock, wait_dur, [this, synced_gen]() {
           return closed_.load(std::memory_order_acquire) ||
                  global_stop_flag.load(std::memory_order_acquire) ||
                  stop_flag_.load(std::memory_order_acquire) ||
+                 entity_generation_.load(std::memory_order_acquire) != synced_gen ||
                  (node_data_pending_ && node_data_pending_->load(std::memory_order_acquire));
         });
       }

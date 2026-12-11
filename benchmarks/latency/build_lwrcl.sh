@@ -5,7 +5,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="${SCRIPT_DIR}/src/lwrcl_latency.cpp"
-OUT_DIR="${SCRIPT_DIR}/bin"
+OUT_DIR="${BIN_DIR:-${SCRIPT_DIR}/bin}"
 mkdir -p "${OUT_DIR}"
 
 ICEORYX_PREFIX="${ICEORYX_PREFIX:-/opt/iceoryx}"
@@ -13,30 +13,33 @@ DDS_PREFIX="${DDS_PREFIX:-/opt/cyclonedds}"
 AUTOSAR_AP_PREFIX="${AUTOSAR_AP_PREFIX:-/opt/autosar-ap}"
 AUTOSAR_AP_LIBS_PREFIX="${AUTOSAR_AP_LIBS_PREFIX:-/opt/autosar-ap-libs}"
 VSOMEIP_PREFIX="${VSOMEIP_PREFIX:-/opt/vsomeip}"
+CYCLONEDDS_LIBS_PREFIX="${CYCLONEDDS_LIBS_PREFIX:-/opt/cyclonedds-libs}"
+FASTDDS_PREFIX="${FASTDDS_PREFIX:-/opt/fast-dds}"
+FASTDDS_LIBS_PREFIX="${FASTDDS_LIBS_PREFIX:-/opt/fast-dds-libs}"
 
 # ── CycloneDDS ──────────────────────────────────────────────────────────────
 echo "=== Building lwrcl + CycloneDDS ==="
 g++ -O2 -std=c++17 \
-  -I/opt/cyclonedds-libs/include \
-  -I/opt/cyclonedds/include \
-  -I/opt/cyclonedds/include/ddscxx \
+  -I${CYCLONEDDS_LIBS_PREFIX}/include \
+  -I${DDS_PREFIX}/include \
+  -I${DDS_PREFIX}/include/ddscxx \
   -I${ICEORYX_PREFIX}/include/iceoryx/v2.0.6 \
   "${SRC}" \
-  -L/opt/cyclonedds-libs/lib -L/opt/cyclonedds/lib -L${ICEORYX_PREFIX}/lib \
+  -L${CYCLONEDDS_LIBS_PREFIX}/lib -L${DDS_PREFIX}/lib -L${ICEORYX_PREFIX}/lib \
   -llwrcl -lstd_msgs -lddscxx -lddsc \
-  -Wl,-rpath,/opt/cyclonedds-libs/lib:/opt/cyclonedds/lib:${ICEORYX_PREFIX}/lib \
+  -Wl,-rpath,${CYCLONEDDS_LIBS_PREFIX}/lib:${DDS_PREFIX}/lib:${ICEORYX_PREFIX}/lib \
   -o "${OUT_DIR}/lat_lwrcl_cyclone"
 echo "  -> ${OUT_DIR}/lat_lwrcl_cyclone"
 
 # ── FastDDS ──────────────────────────────────────────────────────────────────
 echo "=== Building lwrcl + FastDDS ==="
 g++ -O2 -std=c++17 \
-  -I/opt/fast-dds-libs/include \
-  -I/opt/fast-dds/include \
+  -I${FASTDDS_LIBS_PREFIX}/include \
+  -I${FASTDDS_PREFIX}/include \
   "${SRC}" \
-  -L/opt/fast-dds-libs/lib -L/opt/fast-dds/lib \
+  -L${FASTDDS_LIBS_PREFIX}/lib -L${FASTDDS_PREFIX}/lib \
   -llwrcl -lstd_msgs -lfastdds -lfastcdr \
-  -Wl,-rpath,/opt/fast-dds-libs/lib:/opt/fast-dds/lib \
+  -Wl,-rpath,${FASTDDS_LIBS_PREFIX}/lib:${FASTDDS_PREFIX}/lib \
   -o "${OUT_DIR}/lat_lwrcl_fastdds"
 echo "  -> ${OUT_DIR}/lat_lwrcl_fastdds"
 
@@ -45,7 +48,7 @@ ZENOH_PREFIX="${ZENOH_PREFIX:-/opt/zenoh}"
 ZENOH_LIBS_PREFIX="${ZENOH_LIBS_PREFIX:-/opt/zenoh-libs}"
 if [ -d "${ZENOH_PREFIX}" ] && [ -d "${ZENOH_LIBS_PREFIX}" ]; then
     echo "=== Building lwrcl + Zenoh ==="
-    g++ -O3 -std=c++17 \
+    g++ -O2 -std=c++17 \
       -DZENOHCXX_ZENOHC \
       -I${ZENOH_LIBS_PREFIX}/include \
       -I${ZENOH_PREFIX}/include \

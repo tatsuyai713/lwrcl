@@ -486,15 +486,20 @@ namespace lwrcl
 
     try
     {
+      std::vector<std::shared_ptr<ITimerBase>> timers;
+      uint64_t synced_gen = ~uint64_t{0};
       while (!closed_.load(std::memory_order_acquire) &&
              !global_stop_flag.load(std::memory_order_acquire) &&
              !stop_flag_.load(std::memory_order_acquire))
       {
-        sync_subscriptions();
+        // Reset the wakeup first so an entity added after the generation check still wakes the wait below.
         wakeup_guard.trigger_value(false);
-
-        std::vector<std::shared_ptr<ITimerBase>> timers;
+        const uint64_t gen = entity_generation_.load(std::memory_order_acquire);
+        if (gen != synced_gen)
         {
+          synced_gen = gen;
+          sync_subscriptions();
+          timers.clear();
           std::lock_guard<std::mutex> lock(timer_list_mutex_);
           for (auto &timer : timer_list_) timers.push_back(timer);
         }

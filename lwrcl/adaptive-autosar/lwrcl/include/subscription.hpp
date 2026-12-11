@@ -288,6 +288,7 @@ namespace lwrcl
         }
       }
 
+      use_poll_buffer_.store(false, std::memory_order_relaxed);
       std::lock_guard<std::mutex> proxy_lock(proxy_mutex_);
       node_cv_ = std::move(cv);
       node_cv_mutex_ = std::move(cv_mutex);
@@ -480,11 +481,18 @@ namespace lwrcl
 
               got_data = true;
               auto message = std::make_shared<T>(*payload_sample);
-              lwrcl::MessageInfo new_info;
-              new_info.source_timestamp = std::chrono::system_clock::now();
-              new_info.from_intra_process = false;
 
+              // Once the node's spin() owns this subscription the callback is
+              // the only consumer: skip the poll buffer so the transport sample
+              // (an iceoryx/DDS loan) is released right away.
+              const bool buffer_for_poll =
+                  !dispatch_callbacks || !callback_function_ ||
+                  use_poll_buffer_.load(std::memory_order_relaxed);
+              if (buffer_for_poll)
               {
+                lwrcl::MessageInfo new_info;
+                new_info.source_timestamp = std::chrono::system_clock::now();
+                new_info.from_intra_process = false;
                 std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
                 buffer_.push_back(BufferedEntry{message, new_info, std::move(payload_sample)});
                 while (buffer_.size() > buffer_bound_)
@@ -551,6 +559,7 @@ namespace lwrcl
     std::shared_ptr<std::mutex> lwrcl_subscriber_mutex_;
     std::deque<BufferedEntry> buffer_;
     size_t buffer_bound_;
+    std::atomic<bool> use_poll_buffer_{true};
     std::atomic<int32_t> count_{0};
   };
 

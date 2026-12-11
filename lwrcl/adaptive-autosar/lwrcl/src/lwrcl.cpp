@@ -573,14 +573,16 @@ namespace lwrcl
       }
     };
 
-    sync_subscriptions();
-
+    std::vector<std::shared_ptr<ITimerBase>> timers;
+    uint64_t synced_gen = ~uint64_t{0};
     while (!closed_.load() && !global_stop_flag.load() && !stop_flag_.load())
     {
-      sync_subscriptions();
-
-      std::vector<std::shared_ptr<ITimerBase>> timers;
+      const uint64_t gen = entity_generation_.load(std::memory_order_acquire);
+      if (gen != synced_gen)
       {
+        synced_gen = gen;
+        sync_subscriptions();
+        timers.clear();
         std::lock_guard<std::mutex> lock(timer_list_mutex_);
         for (const auto &timer : timer_list_)
         {
@@ -590,9 +592,10 @@ namespace lwrcl
       {
         std::unique_lock<std::mutex> lk(*node_cv_mutex_);
         node_cv_->wait_for(lk, timer_wait_timeout(timers),
-                           [this]() {
+                           [this, synced_gen]() {
                              return node_data_pending_->load() || closed_.load() ||
-                                    global_stop_flag.load() || stop_flag_.load();
+                                    global_stop_flag.load() || stop_flag_.load() ||
+                                    entity_generation_.load(std::memory_order_acquire) != synced_gen;
                            });
       }
       if (stop_flag_.load() || global_stop_flag.load() || closed_.load())

@@ -176,11 +176,10 @@ namespace lwrcl
     {
       if (stop_flag_.load(std::memory_order_acquire) || !message) return;
 
-      lwrcl::MessageInfo new_info;
-      new_info.source_timestamp = std::chrono::system_clock::now();
-      new_info.from_intra_process = false;
-
       {
+        lwrcl::MessageInfo new_info;
+        new_info.source_timestamp = std::chrono::system_clock::now();
+        new_info.from_intra_process = false;
         std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
         pollable_buffer_.emplace_back(message, new_info);
         if (pollable_buffer_.size() > buffer_bound_)
@@ -207,24 +206,9 @@ namespace lwrcl
         }
       }
 
-      // Synchronized notification to Node::spin() wakeup CV (no data race, no lost wakeup)
-      std::shared_ptr<std::condition_variable> cv;
-      std::shared_ptr<std::mutex> cv_mtx;
-      std::shared_ptr<std::atomic<bool>> pending;
-      {
-        std::lock_guard<std::mutex> lock(waitset_link_mutex_);
-        cv = node_cv_;
-        cv_mtx = node_cv_mutex_;
-        pending = node_data_pending_;
-      }
-      if (cv && cv_mtx)
-      {
-        {
-          std::lock_guard<std::mutex> lock(*cv_mtx);
-          if (pending) pending->store(true, std::memory_order_release);
-        }
-        cv->notify_all();
-      }
+      // The callback already ran on the vsomeip dispatcher thread; waking
+      // Node::spin() (which only services timers here) would just cost a
+      // context switch per message.
     }
 
     void ready(std::shared_ptr<vsomeip::application> /*app*/)
