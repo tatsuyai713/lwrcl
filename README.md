@@ -1,1041 +1,368 @@
 [![FastDDS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-fastdds.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-fastdds.yml)
 [![CycloneDDS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-cyclonedds.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-cyclonedds.yml)
+[![Zenoh CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-zenoh.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-zenoh.yml)
 [![vsomeip CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-vsomeip.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-vsomeip.yml)
+[![macOS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-macos.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-macos.yml)
 [![Adaptive AUTOSAR CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-adaptive-autosar.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-adaptive-autosar.yml)
 
-**[日本語版 (Japanese)](README_JA.md)**
+**[日本語](README_JA.md)**
 
 # LWRCL (LightWeight Rclcpp Compatible Library)
 
-**A lightweight DDS communication library with an rclcpp-compatible API**
+lwrcl is a lightweight communication library with the same API as ROS 2 rclcpp. Code that uses `rclcpp::Node`, publishers/subscriptions, services, timers, parameters and so on builds and runs without a ROS 2 installation.
 
-lwrcl provides an API compatible with ROS 2's rclcpp. It supports **CycloneDDS**, **FastDDS**, **RTI Connext DDS**, **vsomeip (SOME/IP)**, and **Adaptive AUTOSAR (ara::com)** as communication backends. The native DDS backends can communicate directly with compatible ROS 2 DDS endpoints without a full ROS 2 installation; SOME/IP and ara::com use their own wire protocols and service models.
+You choose one of six communication backends at build time:
+
+- **DDS**: CycloneDDS, FastDDS, RTI Connext DDS
+- **Zenoh**: talks to ROS 2 `rmw_zenoh_cpp`
+- **SOME/IP**: vsomeip
+- **Adaptive AUTOSAR**: `ara::com`
+
+The DDS and Zenoh backends talk to ROS 2 nodes directly.
+
+## Contents
+
+- [Features](#features)
+- [Backends and Platforms](#backends-and-platforms)
+- [Quick Start](#quick-start)
+- [Build and Install](#build-and-install)
+- [API Usage](#api-usage)
+- [Sample Applications](#sample-applications)
+- [Tests](#tests)
+- [Backend Differences](#backend-differences)
+- [Backend-Specific Configuration](#backend-specific-configuration)
+- [Performance](#performance)
+- [Feature Support](#feature-support)
+- [Repository Layout](#repository-layout)
 
 ---
 
 ## Features
 
-- **rclcpp-compatible API** — Uses the `rclcpp` namespace, allowing existing ROS 2 code to be ported with minimal changes. Logging macros such as `RCLCPP_INFO` and `RCLCPP_WARN` are also available.
-- **Interoperability with ROS 2** — Native DDS backends communicate with compatible ROS 2 DDS endpoints on the same domain. SOME/IP and ara::com deployments require an appropriate mapping or bridge.
-- **Backend selection** — Choose between CycloneDDS, FastDDS, RTI Connext DDS, vsomeip, or Adaptive AUTOSAR at build time. Multiple backends can be installed simultaneously and switched as needed.
-- **Minimal dependencies** — Depends only on a DDS library and yaml-cpp, resulting in fast builds.
-- **Multi-platform** — Supports Linux (Ubuntu/Debian), macOS (Homebrew), and QNX 8.0.
-- **Includes tf2 / tf2_ros** — Bundled coordinate transformation support.
+- **rclcpp-compatible API**: the `rclcpp` namespace works as-is, so existing ROS 2 code ports with few changes. Logging macros such as `RCLCPP_INFO` work too.
+- **Interoperates with ROS 2**: the DDS and Zenoh backends communicate directly with ROS 2 nodes on the same domain.
+- **Lightweight**: the wrapper (`liblwrcl.so`) is about 240–270 KB stripped, about 1/10 of ROS 2 Jazzy's `librclcpp.so` (2.53 MB). The only dependencies are the transport library and yaml-cpp.
+- **Low latency**: median one-way latency is roughly 2–4x lower than ROS 2 Jazzy on the same transport (see [Performance](#performance)).
+- **Multi-platform**: Linux, macOS, QNX 8.0 and Android (NDK).
+- **Simulation time**: `use_sim_time` and `/clock` let nodes follow Gazebo or `ros2 bag play --clock`.
+- **tf2 / tf2_ros included**: coordinate transforms with no extra dependencies.
 
 ---
 
-## Supported Communication Backends
+## Backends and Platforms
 
-| Backend | Description |
-|-------------------|-------------|
-| **CycloneDDS** | Eclipse Foundation open-source implementation. Lightweight. |
-| **FastDDS** | By eProsima. Rich QoS options. |
-| **RTI Connext DDS** | Commercial DDS implementation using the RTI Modern C++ API and generated TypePlugin support. |
-| **vsomeip** | COVESA SOME/IP implementation. Automotive-grade transport without DDS runtime dependency. |
-| **Zenoh** | Eclipse Zenoh (`zenoh-cpp` / `zenoh-c`) implementation with ROS 2 `rmw_zenoh_cpp` wire-protocol compatibility (keyexpr, REP-2016 `RIHS01` type hashes, `@ros2_lv` liveliness, CDR payload, and attachment). |
-| **Adaptive AUTOSAR** | `ara::com`-based backend (Adaptive-AUTOSAR integration) running on CycloneDDS. |
+| Backend | Transport | Direct ROS 2 interop | Platforms | Install prefix |
+|---|---|---|---|---|
+| **CycloneDDS** | DDS/RTPS (optional shared memory via iceoryx) | ✅ | Linux / macOS / QNX | `/opt/cyclonedds-libs` |
+| **FastDDS** | DDS/RTPS (optional shared memory / DataSharing) | ✅ | Linux / macOS / QNX / Android | `/opt/fast-dds-libs` |
+| **RTI Connext DDS** | DDS/RTPS (commercial, license required) | ✅ | Linux x86_64 (verified with 7.3.0) | `/opt/rtidds-libs` |
+| **Zenoh** | Zenoh (compatible with `rmw_zenoh_cpp`) | ✅ (with `rmw_zenoh_cpp`) | Linux / macOS / Android | `/opt/zenoh-libs` |
+| **vsomeip** | SOME/IP | ❌ (needs a bridge) | Linux / macOS / QNX | `/opt/vsomeip-libs` |
+| **Adaptive AUTOSAR** | `ara::com` (DDS / iceoryx / SOME/IP selected at runtime) | ❌ (needs a mapping or bridge) | Linux / macOS / QNX | `/opt/autosar-ap-libs` |
 
----
-
-## Backend Implementation and Semantic Differences
-
-The backends expose the same lwrcl/rclcpp-compatible surface API, but they are
-not interchangeable at the wire-protocol level. FastDDS, CycloneDDS, and RTI
-Connext DDS are native DDS implementations. The vsomeip backend maps the API to
-SOME/IP, while the Adaptive AUTOSAR backend maps it to generated `ara::com`
-proxy/skeleton events. Selecting a backend therefore changes discovery,
-serialization, QoS enforcement, deployment artifacts, and zero-copy behavior—not
-only the library linked by the application.
-
-### Architecture Overview
-
-| Property | FastDDS | CycloneDDS | RTI Connext DDS | vsomeip | Adaptive AUTOSAR |
-|---|---|---|---|---|---|
-| Transport/model | DDS/RTPS | DDS/RTPS | DDS/RTPS | SOME/IP events and methods | `ara::com` services/events |
-| Native C++ API used by lwrcl | eProsima Fast DDS API | OMG DDS C++ (`dds::...`) | RTI Modern C++ (`dds::...`, `rti::...`) | COVESA `vsomeip` | AUTOSAR `ara::com` proxy/skeleton API |
-| Central runtime entity | `DomainParticipant` | `dds::domain::DomainParticipant` | `dds::domain::DomainParticipant` | `vsomeip::application` | `ara::com` runtime plus generated proxies/skeletons |
-| Topic implementation | DDS Topic/DataWriter/DataReader | DDS Topic/DataWriter/DataReader | DDS Topic/DataWriter/DataReader | Hashed service ID plus event/eventgroup | Generated service instance plus event |
-| Service implementation | Paired request/response DDS topics | Paired request/response DDS topics | Paired request/response DDS topics | SOME/IP request/response methods | Generated proxy/skeleton events used by the compatibility layer |
-| Discovery | DDS participant/endpoint discovery | DDS participant/endpoint discovery | DDS participant/endpoint discovery | SOME/IP-SD | `ara::com` service discovery; binding-specific underneath |
-| ROS 2 DDS wire interoperability | Yes, with compatible topic/type/QoS mapping | Yes, with compatible topic/type/QoS mapping | Yes, with compatible topic/type/QoS mapping | No; requires a SOME/IP bridge/gateway | Not automatic; requires a compatible binding/mapping or bridge |
-| Runtime license | Open source | Open source | RTI license may be required by the installed bundle | Open source | Depends on the AUTOSAR platform/runtime distribution |
-
-The CycloneDDS and RTI backends are the closest implementations in source
-structure because both use the OMG-style `dds::domain`, `dds::pub`, `dds::sub`,
-and `dds::topic` APIs. FastDDS implements the same DDS concepts through the
-eProsima-specific API. The vsomeip and Adaptive AUTOSAR backends are protocol
-adapters rather than alternative DDS implementations.
-
-### Type Generation and Serialization
-
-| Backend | Type/code generator | Generated support | Serialization path |
-|---|---|---|---|
-| FastDDS | `fastddsgen -typeros2` | Fast DDS TopicDataType/TypeSupport | Fast CDR through generated Fast DDS type support |
-| CycloneDDS | `idlc -l cxx` | CycloneDDS C++ topic traits | CycloneDDS CDR implementation |
-| RTI Connext DDS | `rtiddsgen -language C++11 -unboundedSupport` | RTI TypeSupport and TypePlugin | `dds::topic::topic_type_support<T>::to_cdr_buffer()` / `from_cdr_buffer()` |
-| vsomeip | CycloneDDS-generated ROS type definitions | No DDS runtime type registration | Standalone CycloneDDS CDR serializes into a SOME/IP payload |
-| Adaptive AUTOSAR | CycloneDDS ROS types plus lwrcl AUTOSAR mapping generation | Generated `TopicEventProxy<T>` / `TopicEventSkeleton<T>` and manifests | Performed by the selected `ara::com` binding/runtime |
-
-All generated ROS types are normalized to the source-level API expected by
-lwrcl: public ROS-style fields, `SharedPtr`/`ConstSharedPtr`, snake-case include
-wrappers, and service Request/Response wrappers. RTI code generation needs an
-additional patch step because stock `rtiddsgen` emits accessor methods and uses
-a default maximum of 100 elements for an unbounded IDL sequence. The RTI type
-repository enables `-unboundedSupport` so ROS arrays such as
-`sensor_msgs::msg::Image::data` remain truly unbounded.
-
-Generated types are backend-specific ABI artifacts. Do not mix headers or
-libraries from `/opt/fast-dds-libs`, `/opt/cyclonedds-libs`,
-`/opt/rtidds-libs`, `/opt/vsomeip-libs`, and `/opt/autosar-ap-libs` in one
-application binary.
-
-### QoS Semantics
-
-The `rclcpp::QoS` API is available for every backend, but transport enforcement
-differs:
-
-| QoS behavior | FastDDS | CycloneDDS | RTI Connext DDS | vsomeip | Adaptive AUTOSAR |
-|---|---|---|---|---|---|
-| History/depth | Mapped to DDS | Mapped to DDS | Mapped to DDS | Depth bounds the local lwrcl receive buffer | Depth bounds the lwrcl receive buffer; transport behavior is binding-defined |
-| Reliability | Mapped to DDS | Mapped to DDS | Mapped to DDS | Not mapped to SOME/IP transport QoS | Binding/deployment-defined |
-| Durability | Mapped to DDS | Mapped to DDS | Mapped to DDS | Not mapped | Binding/deployment-defined |
-| Deadline/lifespan/liveliness | Mapped by the FastDDS backend | Represented by the API; current Publisher/Subscription mapping focuses on history, reliability, and durability | Represented by the API; current Publisher/Subscription mapping focuses on history, reliability, and durability | API-compatible values only | Deployment/binding-defined |
-| Large reliable samples | DDS fragmentation | DDS fragmentation | Reliable fragmented samples use RTI asynchronous publish mode | SOME/IP payload/routing limits apply | Binding-specific limits apply |
-
-RTI Modern C++ QoS objects must be initialized from the owning entity's
-configured defaults. The RTI backend therefore starts with
-`participant.default_topic_qos()`, `publisher.default_datawriter_qos()`, and
-`subscriber.default_datareader_qos()` before applying lwrcl overrides. It also
-reuses an existing typed Topic within a participant because RTI rejects a
-second Topic assertion with the same name and type.
-
-### Loaned Messages and Zero Copy
-
-`borrow_loaned_message()` and `take_loaned_message()` exist on every backend so
-application code remains portable. `can_loan_messages()` means that the API is
-available; it does not guarantee an end-to-end zero-copy transport path.
-
-| Backend | Publisher path | Subscriber path | Conditions/limitations |
-|---|---|---|---|
-| FastDDS | Native `DataWriter::loan_sample()` with heap fallback | Native DataReader loan/return | Actual availability depends on Fast DDS transport, memory policy, and type |
-| CycloneDDS | Native writer loan with heap fallback | `dds::sub::LoanedSamples<T>` | Native shared-memory zero copy requires CycloneDDS SHM, iceoryx, and a compatible fixed-size type |
-| RTI Connext DDS | Native `DataWriter::get_loan()` for fixed-size generated ROS types, with heap fallback | RTI `dds::sub::LoanedSamples<T>` | Fixed-size IDL is generated as `SHMEM_REF`; strings/sequences use the fallback with the ordinary SHM or network transport |
-| vsomeip | Heap message, CDR serialization, then SOME/IP payload | Payload is viewed without an intermediate payload copy, then deserialized into a ROS object | API-compatible loan wrapper, not end-to-end zero copy |
-| Adaptive AUTOSAR | `SkeletonEvent::Allocate()` when the binding supports it, otherwise heap fallback | `ara::com::SamplePtr<T>` | Whether this is zero copy depends on the selected `ara::com` binding; mutable access creates a copy |
-
-The RTI type generator classifies each ROS IDL and its included dependencies.
-It adds `@transfer_mode(SHMEM_REF)` only when the complete object graph is
-fixed-size. `borrow_loaned_message()` then obtains storage with RTI
-`DataWriter::get_loan()` and returns an unpublished loan with `discard_loan()`.
-A successful `write()` transfers ownership back to RTI. If the type contains a
-`string`, `wstring`, or `sequence`, or the RTI loan pool is temporarily
-exhausted, lwrcl allocates the portable message on the heap instead.
-
-RTI shared-memory transport and RTI zero-copy transfer are not synonymous.
-Ordinary variable-length ROS types can still travel over the shared-memory
-transport, but their STL representation is serialized and copied into the
-transport buffer. RTI FlatData mutable types can build variable-length data in
-a loaned serialized buffer, but they have a Builder/Offset API and are not the
-same C++ type as the patched ROS `std::string`/`std::vector` message. Therefore
-the backend does not silently substitute FlatData for the public ROS message
-type.
-
-### Configuration and Deployment
-
-| Backend | Main runtime configuration | Default install prefix | Important build/runtime requirements |
-|---|---|---|---|
-| FastDDS | `FASTDDS_DEFAULT_PROFILES_FILE` and Fast DDS XML | `/opt/fast-dds-libs` | Fast DDS, Fast CDR, and generated FastDDS ROS types |
-| CycloneDDS | `CYCLONEDDS_URI` and CycloneDDS XML | `/opt/cyclonedds-libs` | CycloneDDS/CycloneDDS-CXX; iceoryx and RouDi for SHM |
-| RTI Connext DDS | RTI QoS profiles, `NDDSHOME`, `CONNEXTDDS_ARCH`, and optionally `RTI_LICENSE_FILE` | `/opt/rtidds-libs` | Source the target `rtisetenv` script; the license must match the installed RTI bundle/features |
-| vsomeip | vsomeip JSON, routing manager, application/service configuration | `/opt/vsomeip-libs` | Boost and vsomeip at runtime; CycloneDDS `idlc`/CDR pieces are build-time serialization dependencies, not a DDS transport dependency |
-| Adaptive AUTOSAR | ARXML plus generated mapping/manifest files; `ARA_COM_EVENT_BINDING` selects `vsomeip`, `dds`, or `iceoryx` | `/opt/autosar-ap-libs` | Adaptive AUTOSAR runtime and generated proxy/skeleton metadata; selected binding dependencies must be installed |
-
-Current project scripts cover Linux/macOS/QNX for FastDDS and CycloneDDS,
-Linux/macOS/QNX for vsomeip where its dependencies are available, and
-Linux/QNX for Adaptive AUTOSAR. The RTI backend is currently built and tested
-with RTI Connext DDS 7.3.0 on x86_64 Linux; additional RTI targets require the
-matching licensed RTI architecture package and may need platform-specific build
-script additions.
-
-For RTI, `RTI_LICENSE_FILE` should be set explicitly when multiple license
-files exist. RTI applications otherwise search the current directory and
-`NDDSHOME`, which can select a different license than the intended production
-license.
-
-Adaptive AUTOSAR requires more build-time deployment metadata than the other
-backends. `build_apps.sh adaptive-autosar` scans publisher, subscription,
-service, and client creation sites and generates the mapping, manifest, and
-proxy/skeleton header used by the application. Changing a topic or service can
-therefore require regenerating and deploying these artifacts.
-
-### Backend Selection Guide
-
-- Choose **CycloneDDS** for a small open-source DDS runtime, ROS 2 wire
-  interoperability, and optional iceoryx shared-memory transport.
-- Choose **FastDDS** when Fast DDS ecosystem compatibility, its extended QoS
-  mapping, or native loan APIs are required.
-- Choose **RTI Connext DDS** when deployment already standardizes on RTI,
-  commercial tooling/support or RTI interoperability is required, and the RTI
-  target package/license is available.
-- Choose **vsomeip** for a native SOME/IP deployment where DDS discovery and
-  DDS wire compatibility are not required.
-- Choose **Adaptive AUTOSAR** when the public communication boundary must be
-  `ara::com` and deployment is controlled through AUTOSAR manifests and
-  generated proxy/skeleton artifacts.
+You can install several backends side by side. Each has its own install prefix, and you choose one when you build an application.
 
 ---
 
-## Feature Comparison
+## Quick Start
 
-| Feature | lwrcl | rclcpp |
-|---------|:-----:|:------:|
-| Node | ✅ | ✅ |
-| Publisher / Subscription | ✅ | ✅ |
-| Service / Client | ✅ | ✅ |
-| Timer (create_timer / create_wall_timer) | ✅ | ✅ |
-| Executor (Single / Multi-threaded) | ✅ | ✅ |
-| QoS (Reliability, Durability, History) | ✅ (backend-dependent mapping) | ✅ |
-| QoS (Deadline, Lifespan, Liveliness) | ⚠️ Backend-dependent | ✅ |
-| QoS Presets (SensorDataQoS, etc.) | ✅ | ✅ |
-| Parameter (declare, get, set) | ✅ | ✅ |
-| Parameter File (YAML) / `--ros-args -p` | ✅ | ✅ |
-| Zero Copy (Loaned Messages) | ⚠️ Backend/type/transport-dependent | ✅ |
-| WaitSet | ✅ | ✅ |
-| Namespace Support | ✅ | ✅ |
-| Time / Duration / Clock / Rate | ✅ | ✅ |
-| Simulation Time (use_sim_time, /clock) | ✅ | ✅ |
-| Logging (DEBUG, INFO, WARN, ERROR) | ✅ | ✅ |
-| Serialization / Deserialization | ✅ | ✅ |
-| tf2 / tf2_ros | ✅ | ✅ |
-| Lifecycle Node | ❌ | ✅ |
-| Action | ❌ | ✅ |
-| Component | ❌ | ✅ |
-| Topic Statistics | ❌ | ✅ |
-| Intra-process Communication | ✅ (DDS-dependent) | ✅ |
+The shortest path on Ubuntu with the CycloneDDS backend:
 
----
-
-## Performance Benchmarks
-
-All numbers were measured on an **x86\_64 Linux host** (Intel Core i7-14700K, 28 threads, Ubuntu 24.04.5 LTS, kernel 7.0.0-44-generic).
-Latency tests use a C++ intra-process ping-pong node (`std_msgs::msg::String`, 1 ms timer, 10 000 samples, 2 000 warm-up samples).
-Numbers are **round-trip time ÷ 2** (one-way). Each result is the **mean of the middle 5 out of 10 independent runs** (trimmed mean excluding the lowest and highest outliers).
-
-### 1. Library and Binary Size
-
-| Component | File | Size (Release) | Size (stripped) |
-|-----------|------|---------------:|----------------:|
-| lwrcl wrapper | `liblwrcl.so` (CycloneDDS) | 330 KB | **256 KB** |
-| lwrcl wrapper | `liblwrcl.so` (FastDDS) | 344 KB | **268 KB** |
-| lwrcl wrapper | `liblwrcl.so` (Zenoh) | 314 KB | **248 KB** |
-| lwrcl wrapper | `liblwrcl.so` (Adaptive AUTOSAR) | 298 KB | **236 KB** |
-| CycloneDDS runtime | `libddsc.so` | 1.88 MB | 1.67 MB |
-| CycloneDDS C++ binding | `libddscxx.so` | 1.56 MB | 1.17 MB |
-| FastDDS runtime | `libfastdds.so` | 15.61 MB | 12.78 MB |
-| FastCDR runtime | `libfastcdr.so` | 131 KB | 99 KB |
-| Zenoh runtime | `libzenohc.so` | 17.24 MB | 14.41 MB |
-| Application binary | `lat_lwrcl_cyclone` (CycloneDDS) | 351 KB | **234 KB** |
-| Application binary | `lat_lwrcl_fastdds` (FastDDS) | 227 KB | **162 KB** |
-| Application binary | `lat_lwrcl_zenoh` (Zenoh) | 241 KB | **174 KB** |
-
-> The lwrcl wrapper itself (`liblwrcl.so`) is only **~236–268 KB stripped** (roughly **1/10** the size of ROS 2 Jazzy `librclcpp.so` at 2.53 MB) — a thin layer on top of the underlying DDS runtime. A standalone pub/sub application binary is **~160–235 KB stripped**.
-
-### 2. Runtime Memory Footprint
-
-Measured for a single intra-process node (`lat_lwrcl_fastdds`, FastDDS backend) during operation:
-
-| Metric | Value |
-|--------|------:|
-| VmRSS (Resident Set Size) | **~20.4 MB** |
-| VmSize (Virtual Memory) | ~327 MB\* |
-
-\* Virtual memory includes DDS shared-memory region reservations; only the RSS figure reflects actual physical memory usage.
-
-### 3. End-to-End Latency (Callback API Comparison)
-
-Measured with a C++ intra-process ping-pong node (`std_msgs::msg::String`, 1 ms timer,
-10 000 samples, 2 000 warm-up samples, pinned to P-cores `taskset -c 0-15` to avoid P/E-core migration jitter).
-Numbers are **round-trip time ÷ 2** (one-way latency).
-Each value is the **mean of the middle 5 out of 10 independent runs** on the same host.
-
-| Metric | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
-|--------|-------------------:|----------------:|--------------:|-----------------------------------:|------------------------:|---------------------:|--------------------:|
-| p50    | ~16.5 µs           | ~10.5 µs        | **~9.6 µs**   | ~43.8 µs                           | ~37.1 µs                | ~45.0 µs             | ~44.0 µs            |
-| p90    | ~31.5 µs           | ~34.3 µs        | **~19.6 µs**  | ~81.3 µs                           | ~62.8 µs                | ~79.3 µs             | ~75.9 µs            |
-| p99    | ~74.3 µs           | ~104.3 µs       | **~44.4 µs**  | ~164.8 µs                          | ~114.7 µs               | ~178.3 µs            | ~149.0 µs           |
-| Min    | ~2.1 µs            | ~3.5 µs         | **~1.2 µs**   | ~6.6 µs                            | ~4.7 µs                 | ~6.0 µs              | ~6.1 µs             |
-
-> All subscriptions in a node share a single **unified Node-level WaitSet** — their
-> `ReadCondition`s are aggregated so the spin thread wakes exactly once per delivery.
-> Callbacks are invoked directly in the spin thread (no executor channel hop).
-> A per-node mutex serializes concurrent callbacks.
->
-> Under identical default transport conditions on P-cores (re-measured 2026-12-11; plain UDP CycloneDDS config, `scaling_governor=powersave`, desktop session running — absolute numbers are higher than an idle tuned host, compare columns rather than across hosts):
-> - **lwrcl + Zenoh** is the fastest configuration at every percentile: p50 **~9.6 µs**, p90 **~19.6 µs**, p99 **~44.4 µs**, Min **~1.2 µs** — about **4.6×** lower p50 than ROS 2 Jazzy + Zenoh (`rmw_zenoh_cpp`: ~44.0 µs p50, ~75.9 µs p90, ~149.0 µs p99).
-> - **lwrcl + FastDDS** (~10.5 µs p50, ~34.3 µs p90, ~104.3 µs p99) beats ROS 2 Jazzy + FastDDS (~45.0 µs p50, ~79.3 µs p90, ~178.3 µs p99) at every percentile.
-> - **lwrcl + CycloneDDS** (~16.5 µs p50, ~31.5 µs p90, ~74.3 µs p99) beats ROS 2 Jazzy + CycloneDDS (~37.1 µs p50, ~62.8 µs p90, ~114.7 µs p99) at every percentile.
-> - **lwrcl + Adaptive AUTOSAR (iceoryx)** reaches ~43.8 µs p50 / ~164.8 µs p99; its run-to-run spread on this host is large (single-run p50 between ~14 and ~48 µs).
->
-> In an interleaved before/after comparison of this release's changes (6 alternating runs each), lwrcl + Zenoh p50 dropped from ~13.8 µs to ~9.0 µs and p90 from ~29.7 µs to ~20.5 µs (zero-copy payload decoding, hand-encoded attachments, no per-sample clock/attachment work when nothing polls). For the DDS backends the differences stayed within run-to-run noise.
-
-**Raw CycloneDDS transport layer** (measured with `ddsperf -L -D 5 ping pong`, CycloneDDS v11.1.0 + iceoryx, bypasses lwrcl callback layer):
-
-| Message size | p50 | p90 | p99 | Min |
-|-------------|----:|----:|----:|----:|
-| 12 bytes (KS) | 5.2 µs | 8.4 µs | 15.2 µs | 3.3 µs |
-| 32 bytes (K32) | 2.3 µs | 4.2 µs | 5.8 µs | 1.9 µs |
-| 256 bytes (K256) | 2.5 µs | 7.8 µs | 17.3 µs | 2.1 µs |
-
-### 4. Throughput (Raw CycloneDDS Transport Layer)
-
-Measured with `ddsperf -L -D 5 pub sub` (CycloneDDS v11.1.0, Release build).
-
-| Message size | Messages/sec | Bandwidth |
-|-------------|-------------:|----------:|
-| 12 bytes (KS) | ~2.20 million/s | ~211 Mb/s |
-| 32 bytes (K32) | ~2.58 million/s | ~661 Mb/s |
-| 256 bytes (K256) | ~2.38 million/s | **~4.88 Gb/s** |
-
-### 5. Build Time
-
-Clean `lwrcl` library build from source (Debug, parallel `$(nproc)` jobs):
-
-| Backend | Total (i7-14700K, 28 threads) |
-|---------|------:|
-| CycloneDDS | ~7.8 s |
-| FastDDS | ~8.4 s |
-| Zenoh | **~7.6 s** |
-
-> Building the entire lwrcl library takes under 10 seconds on a modern machine.
-
-### 6. Source Code Size
-
-Total lines of C/C++ source code (`.cpp` + `.hpp` + `.c` + `.h`) per backend (including ~2,830 lines in shared `common/`):
-
-| Backend | Backend-specific | Total (with `common/`) |
-|---------|-----------------:|-----------------------:|
-| CycloneDDS | ~3,500 | ~6,330 |
-| FastDDS | ~5,290 | ~8,120 |
-| vsomeip | ~2,970 | ~5,800 |
-| Zenoh | ~3,930 | ~6,760 |
-| Adaptive AUTOSAR | ~3,400 | ~6,230 |
-| RTI Connext DDS | ~3,420 | ~6,250 |
-
-The entire codebase is small enough to audit manually in an afternoon.
-
----
-
-### Reproducing the Benchmarks
-
-**Latency benchmark (lwrcl + ROS 2):**
 ```bash
-./benchmarks/latency/build_lwrcl.sh
-./benchmarks/latency/build_ros2.sh
-./benchmarks/latency/run_all.sh 10
+git clone --recursive https://github.com/tatsuyai713/lwrcl.git
+cd lwrcl
+./scripts/install_cyclonedds.sh          # installs CycloneDDS (and iceoryx) under /opt
+./build_all.sh cyclonedds install        # libraries -> data types -> lwrcl -> samples
 ```
 
-**Raw DDS latency (ddsperf):**
+Run the samples in two terminals:
+
 ```bash
-LD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib \
-  ddsperf -L -D 5 ping pong
+./apps/install-cyclonedds/bin/example_class_sub
+./apps/install-cyclonedds/bin/example_class_pub
 ```
 
-**Raw DDS throughput (ddsperf):**
-```bash
-LD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib \
-  ddsperf -L -D 5 -T K256 pub sub
-```
+It works when the subscriber prints `I heard: 'Hello, world! ...'`.
 
-**Memory footprint:**
-```bash
-LD_LIBRARY_PATH=/opt/fast-dds/lib:/opt/fast-dds-libs/lib \
-  ./benchmarks/latency/bin/lat_lwrcl_fastdds &
-grep -E "VmRSS|VmSize" /proc/$!/status
-```
+> If your `~/.bashrc` sources ROS 2's `setup.bash`, disable that line before building. ROS 2 environment variables can interfere with the build.
 
 ---
 
-## Comparison with ROS 2 Jazzy
-
-All measurements were taken on the same machine (Intel Core i7-14700K, 28 threads, x86\_64, Ubuntu 24.04.5 LTS).
-Latency was measured with a C++ ping-pong pair (publisher + subscriber in one process),
-`std_msgs::msg::String`, 10 000 samples, 2 000 warm-up, numbers are **round-trip ÷ 2** (one-way).
-Each value is the **mean of the middle 5 out of 10 independent runs**.
-
-### Middleware Layer Size
-
-| Component | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
-|-----------|-------------------:|----------------:|--------------:|------------------------:|------------------------:|---------------------:|--------------------:|
-| Wrapper / rclcpp layer (`stripped`) | 256 KB | 268 KB | 248 KB | **236 KB** | 2.53 MB | 2.53 MB | 2.98 MB\* |
-| Transport / DDS runtime (`stripped`) | **2.84 MB** | 12.88 MB | 14.41 MB | — | **2.84 MB** | 12.88 MB | 14.41 MB |
-| **Total** | **~3.1 MB** | ~13.1 MB | ~14.7 MB | — | ~5.4 MB | ~15.4 MB | ~17.4 MB |
-
-\* Includes `librclcpp.so` (2.53 MB) + `librmw_zenoh_cpp.so` (449 KB).
-
-### End-to-End Latency (same-host, same-process, C++ callback API, P-core pinned)
-
-| Metric | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
-|--------|-------------------:|----------------:|--------------:|-----------------------------------:|------------------------:|---------------------:|--------------------:|
-| p50    | ~16.5 µs           | ~10.5 µs        | **~9.6 µs**   | ~43.8 µs                           | ~37.1 µs                | ~45.0 µs             | ~44.0 µs            |
-| p90    | ~31.5 µs           | ~34.3 µs        | **~19.6 µs**  | ~81.3 µs                           | ~62.8 µs                | ~79.3 µs             | ~75.9 µs            |
-| p99    | ~74.3 µs           | ~104.3 µs       | **~44.4 µs**  | ~164.8 µs                          | ~114.7 µs               | ~178.3 µs            | ~149.0 µs           |
-| Min    | ~2.1 µs            | ~3.5 µs         | **~1.2 µs**   | ~6.6 µs                            | ~4.7 µs                 | ~6.0 µs              | ~6.1 µs             |
-
-> lwrcl uses a unified Node-level WaitSet: all subscription `ReadCondition`s are aggregated
-> so `Node::spin()` blocks on a single WaitSet and wakes exactly once per delivery.
-> Callbacks fire directly in the spin thread (no executor channel hop).
-> A per-node mutex serializes concurrent callbacks, providing single-threaded semantics.
-
-### Summary
-
-| Metric | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + Adaptive AUTOSAR (iceoryx) | ROS 2 Jazzy + CycloneDDS | ROS 2 Jazzy + FastDDS | ROS 2 Jazzy + Zenoh |
-|--------|:------------------:|:---------------:|:-------------:|:----------------------------------:|:-----------------:|:--------------:|:--------------:|
-| Middleware size | **~3.1 MB** ✅ | ~13.1 MB | ~14.7 MB | — | ~5.4 MB | ~15.4 MB | ~17.4 MB |
-| Latency p50 | ~16.5 µs | ~10.5 µs | **~9.6 µs** ✅ | ~43.8 µs | ~37.1 µs | ~45.0 µs | ~44.0 µs |
-| Latency p90 | ~31.5 µs | ~34.3 µs | **~19.6 µs** ✅ | ~81.3 µs | ~62.8 µs | ~79.3 µs | ~75.9 µs |
-| Latency p99 | ~74.3 µs | ~104.3 µs | **~44.4 µs** ✅ | ~164.8 µs | ~114.7 µs | ~178.3 µs | ~149.0 µs |
-| Portability | **QNX / Adaptive AUTOSAR** ✅ | **QNX** ✅ | **Linux / macOS / QNX** ✅ | **Adaptive AUTOSAR** ✅ | Linux only | Linux only | Linux only |
-| No ROS 2 install | **Yes** ✅ | **Yes** ✅ | **Yes** ✅ | **Yes** ✅ | No | No | No |
-
----
-
-## Dependencies
-
-- CMake 3.16.3 or later
-- C++17-compatible compiler
-- Communication backend (CycloneDDS, FastDDS, RTI Connext DDS, vsomeip, or Adaptive AUTOSAR)
-- yaml-cpp (included as a submodule)
-- Boost (required for vsomeip backend)
-- macOS uses Homebrew. For compatibility, `install_cmake_macos.sh` installs/pins CMake 3.31.6 and `install_boost_macos.sh` installs Boost 1.85.
-
----
-
-## Build Instructions (Linux)
-
-All build scripts follow this pattern:
-
-```
-./build_<target>.sh <fastdds|cyclonedds|rtidds|vsomeip|adaptive-autosar> [install|clean]
-```
-
-- 1st argument: Communication backend (`fastdds`, `cyclonedds`, `rtidds`, `vsomeip`, or `adaptive-autosar`)
-- 2nd argument: `install` to build & install, `clean` to remove build directory
+## Build and Install
 
 ### Prerequisites
 
-- Linux (Ubuntu 22.04 / 24.04 recommended)
+- CMake 3.16.3 or later and a C++17 compiler
+- Linux (Ubuntu 22.04 / 24.04 recommended), macOS (Homebrew), QNX 8.0 SDP or the Android NDK
+- The transport library for your backend (the scripts in the next section install it)
+- yaml-cpp (bundled as a submodule)
 
-> **Note**: If ROS 2 is installed, comment out `source /opt/ros/*/setup.bash` in your `~/.bashrc`. lwrcl does not depend on ROS 2, but having ROS 2 environment variables set may cause build conflicts.
+### Build Steps
 
-### 1. Clone the Repository
+A build has four steps, and they must run in this order. Each step installs into the backend's prefix (`/opt/<backend>-libs`), and the next step builds against it.
 
-```bash
-git clone --recursive <REPOSITORY_URL>
-cd lwrcl
-```
+| Step | Script | What it builds |
+|---|---|---|
+| 1 | `build_libraries.sh <backend> install` | Support libraries such as yaml-cpp |
+| 2 | `build_data_types.sh <backend> install` | ROS 2 compatible message types (`std_msgs`, `sensor_msgs`, `geometry_msgs`, `rosgraph_msgs`, …) |
+| 3 | `build_lwrcl.sh <backend> install` | lwrcl itself plus tf2 / tf2_ros |
+| 4 | `build_apps.sh <backend> [install]` | Sample applications (installed to `apps/install-<backend>/`) |
 
-### 2. Install Communication Backend
+`./build_all.sh <backend> install` runs steps 1–4 in one go.
 
-Install the backend you want to use. You may install multiple backends without issues.
+- `<backend>` is one of `cyclonedds`, `fastdds`, `rtidds`, `zenoh`, `vsomeip` or `adaptive-autosar`.
+- Passing `clean` as the second argument removes the build directories. Each backend has its own build directories, so you don't need to clean when you switch backends.
+- After updating lwrcl, reinstall from the data types on (`build_data_types.sh` → `build_lwrcl.sh` → `build_apps.sh`). If the data types are out of date, `build_lwrcl.sh` stops with "rosgraph_msgs is not installed".
 
-**CycloneDDS:**
+### Installing a Backend
+
+Install the transport library for your backend first. Everything goes under `/opt`.
+
+**CycloneDDS**
 
 ```bash
 ./scripts/install_cyclonedds.sh
-source ~/.bashrc
 ```
 
-**FastDDS (Ubuntu/Debian):**
+The script checks for iceoryx (shared-memory transport), installs it if it is missing, and builds CycloneDDS with shared memory enabled. To build without shared memory, pass `--skip-iceoryx` or `--disable-shm`.
+
+**FastDDS**
 
 ```bash
-./scripts/install_fast_dds.sh
-source ~/.bashrc
+./scripts/install_fast_dds.sh             # on Arch Linux: install_fast_dds_archlinux.sh
+./scripts/install_fast_dds_gen.sh         # fastddsgen type generator
 ```
 
-> For Arch Linux, use `install_fast_dds_archlinux.sh` instead.
-
-**RTI Connext DDS:**
-
-Install RTI Connext DDS separately, ensure that its license enables the
-Connext Professional runtime, and source the environment for the target
-architecture before configuring or running lwrcl:
-
-```bash
-source "$HOME/rti_connext_dds-7.3.0/resource/scripts/rtisetenv_x64Linux4gcc7.3.0.bash"
-export RTI_LICENSE_FILE=/path/to/production/rti_license.dat
-./build_all.sh rtidds install
-```
-
-The `rtidds` build installs lwrcl, generated ROS type libraries, and
-`yaml-cpp` under `/opt/rtidds-libs`. The RTI SDK itself is not redistributed.
-
-**vsomeip (SOME/IP):**
-
-```bash
-./scripts/install_vsomeip.sh
-```
-
-> vsomeip requires Boost and CycloneDDS (for the `idlc` code generator at build time only). Install CycloneDDS first, then run `install_vsomeip.sh`. The vsomeip backend does **not** depend on a DDS runtime — it uses CDR serialization extracted from cyclonedds-cxx as a standalone static library.
-
-**Zenoh (`rmw_zenoh_cpp` compatible):**
+**Zenoh**
 
 ```bash
 ./scripts/install_zenoh.sh
-./build_all.sh zenoh install
 ```
 
-> Requires Rust (`cargo`/`rustc`) and CycloneDDS `idlc` at build time. The Zenoh backend uses `zenoh-cpp` / `zenoh-c` + standalone `lwrcl_cdr` without depending on a DDS runtime, and implements ROS 2 Jazzy `rmw_zenoh_cpp` compatible key expressions (`<domain_id>/<topic>/<type>/<RIHS01_hash>`), `@ros2_lv` liveliness tokens, and `AttachmentData`. Configure router connection via `ZENOH_ROUTER=tcp/127.0.0.1:7447` or `ZENOH_SESSION_CONFIG_URI` if needed.
->
-> - **Type hashes are computed at runtime.** `RIHS01` hashes come from the XTypes type information that `idlc` embeds in every generated type, so user-defined messages and services (custom IDL, or `.msg` converted as in `apps/ros_msg_example`) get the same hash ROS 2 computes. No hash table needs to be maintained. If a type has no type information, a zero hash is used with a warning (lwrcl peers still interoperate); `lwrcl::zenoh_compat::register_type_hash()` can supply one manually. After updating, re-run `scripts/install_zenoh.sh` (or `install_zenoh_android.sh`) once so the installed `TopicTraits` exposes the type information.
-> - **One Zenoh session per process**, shared by all nodes (as in `rmw_zenoh_cpp`).
-> - **QoS:** `TRANSIENT_LOCAL` uses Zenoh's advanced publisher cache / advanced subscriber history (late joiners receive the last `depth` samples). This requires `timestamping` to be enabled; it is enabled by default unless `ZENOH_SESSION_CONFIG_URI` points to your own config. Only `RELIABLE` + `KEEP_ALL` publishers block under congestion; other publishers drop, as in `rmw_zenoh_cpp`.
-> - Service callbacks run on a per-service worker thread (serialized with the node's other callbacks), not on the Zenoh network thread.
+Building it needs Rust (`cargo` / `rustc`) and CycloneDDS's `idlc` for type generation, so run `install_cyclonedds.sh` first. The Zenoh backend doesn't use any DDS runtime library.
 
-**Adaptive AUTOSAR (ara::com):**
-
-- Install Adaptive AUTOSAR runtime to `/opt/autosar-ap` (for example with [`Adaptive-AUTOSAR`](https://github.com/tatsuyai713/Adaptive-AUTOSAR)).
-- CycloneDDS is still required as the DDS runtime backend used by `ara::com`.
-- Build with `adaptive-autosar` backend (see below).
-
-### 3. Build Support Libraries
+**vsomeip**
 
 ```bash
-./build_libraries.sh fastdds install
+./scripts/install_cyclonedds.sh           # for idlc
+./scripts/install_vsomeip.sh
 ```
 
-### 4. Build ROS Data Types
+The vsomeip backend uses Boost. CycloneDDS is only used at build time for type generation (`idlc`); there is no runtime dependency on it.
 
-Builds ROS 2 compatible message types (`std_msgs`, `sensor_msgs`, `geometry_msgs`, etc.).
+**RTI Connext DDS**
+
+Install RTI Connext DDS separately, then source the environment script for your target architecture before building. Set the license file explicitly; otherwise a different license in the current directory or in `NDDSHOME` may be picked up.
 
 ```bash
-./build_data_types.sh fastdds install
+source "$HOME/rti_connext_dds-7.3.0/resource/scripts/rtisetenv_x64Linux4gcc7.3.0.bash"
+export RTI_LICENSE_FILE=/path/to/rti_license.dat
+./build_all.sh rtidds install
 ```
 
-### 5. Build lwrcl
+lwrcl doesn't include the RTI SDK or a license.
+
+**Adaptive AUTOSAR**
+
+Install an Adaptive AUTOSAR runtime (for example [Adaptive-AUTOSAR](https://github.com/tatsuyai713/Adaptive-AUTOSAR)) to `/opt/autosar-ap` and CycloneDDS to `/opt/cyclonedds`, then build:
 
 ```bash
-./build_lwrcl.sh fastdds install
+./build_all.sh adaptive-autosar install
 ```
 
-### 6. Build Sample Applications (Optional)
+For code generation and runtime settings, see [Adaptive AUTOSAR](#adaptive-autosar).
 
-```bash
-./build_apps.sh fastdds install
-```
+### macOS
 
-Built binaries are placed in `apps/install-fastdds/`.
-
-> **To use CycloneDDS, replace `fastdds` with `cyclonedds` in the commands above.**
-> **To use RTI Connext DDS, source its `rtisetenv` script and replace `fastdds` with `rtidds`.**
-> **To use vsomeip, replace `fastdds` with `vsomeip` in the commands above.**
-> **For Adaptive AUTOSAR, run the backend-specific steps below.**
-
-## Build Instructions (macOS / Homebrew)
-
-On macOS, install build tools with Homebrew. DDS runtimes and lwrcl are still installed under the same `/opt` prefixes used on Linux. The scripts auto-detect both Apple Silicon and Intel Homebrew prefixes.
+Install the build tools with Homebrew, then build the same way as on Linux. Both Apple Silicon and Intel Macs work.
 
 ```bash
 brew install git openssl@3 automake autoconf libtool bison flex
-./scripts/install_boost_macos.sh
-./scripts/install_cmake_macos.sh
-```
+./scripts/install_boost_macos.sh          # Boost 1.85 (for vsomeip)
+./scripts/install_cmake_macos.sh          # pins CMake 3.31.6 (avoids CMake 4 policy errors)
 
-`install_boost_macos.sh` installs Boost 1.85 from a local Homebrew tap for vsomeip compatibility. `install_cmake_macos.sh` downgrades Homebrew CMake to 3.31.6 and pins it, avoiding CMake 4 policy errors in older Fast-DDS dependencies.
-
-Recommended CycloneDDS flow:
-
-```bash
 ./scripts/install_cyclonedds.sh
 ./build_all.sh cyclonedds install
 ```
 
-Install prefixes:
-
-| Backend | DDS runtime | lwrcl / data types |
-|---------|-------------|--------------------|
-| CycloneDDS | `/opt/cyclonedds` | `/opt/cyclonedds-libs` |
-| FastDDS | `/opt/fast-dds` | `/opt/fast-dds-libs` |
-| vsomeip | `/opt/vsomeip` | `/opt/vsomeip-libs` |
-
-FastDDS flow:
-
-```bash
-./scripts/install_fast_dds.sh
-./scripts/install_fast_dds_gen.sh
-./build_all.sh fastdds install
-```
-
-vsomeip flow:
-
-```bash
-./scripts/install_cyclonedds.sh
-./scripts/install_vsomeip.sh
-./build_all.sh vsomeip install
-```
-
-If the dynamic loader cannot find installed dylibs at runtime, set the backend-specific library path, for example:
+If libraries are not found at runtime, set `DYLD_LIBRARY_PATH`:
 
 ```bash
 export DYLD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib:/opt/cyclonedds-libs/lib:${DYLD_LIBRARY_PATH:-}
 ```
 
-iceoryx shared-memory transport is enabled by default on macOS as well. `install_cyclonedds.sh` detects `/opt/iceoryx`; if it is missing, it runs `install_iceoryx.sh` first and then builds CycloneDDS with `ENABLE_SHM=ON`. Use `./scripts/install_cyclonedds.sh --disable-shm` or `--skip-iceoryx` only when you explicitly want a UDP-only CycloneDDS build.
+### QNX 8.0
 
-### Adaptive AUTOSAR Build Flow
-
-Adaptive AUTOSAR backend uses `ara::com` APIs. It still requires `yaml-cpp`, so run `build_libraries.sh adaptive-autosar install` first.
-
-```bash
-./build_libraries.sh adaptive-autosar install
-./build_data_types.sh adaptive-autosar install
-./build_lwrcl.sh adaptive-autosar install
-./build_apps.sh adaptive-autosar install
-```
-
-Built sample binaries are placed in `apps/install-adaptive-autosar/`.
-
-Adaptive AUTOSAR backend is now ARXML-mediated:
-
-- App build-time (`build_apps.sh adaptive-autosar`) auto-generates mapping/manifest by scanning app source calls (`create_publisher`, `create_subscription`, `create_service`, `create_client`) via `autosar-generate-comm-manifest` (installed from Adaptive-AUTOSAR into `PATH`).
-- App build-time also generates a proxy/skeleton header from mapping via `autosar-generate-proxy-skeleton` (installed from Adaptive-AUTOSAR into `PATH`).
-- Generated manifest includes both `msg` topics and `srv` request/response topics.
-- Generated artifacts are installed to:
-  - `/opt/autosar-ap-libs/share/lwrcl/autosar/lwrcl_autosar_manifest.arxml`
-  - `/opt/autosar-ap-libs/share/lwrcl/autosar/lwrcl_autosar_topic_mapping.yaml`
-  - `/opt/autosar-ap-libs/share/lwrcl/autosar/lwrcl_autosar_manifest.yaml`
-  - `/opt/autosar-ap-libs/share/lwrcl/autosar/lwrcl_autosar_manifest_dds.yaml`
-  - `/opt/autosar-ap-libs/share/lwrcl/autosar/lwrcl_autosar_manifest_iceoryx.yaml` (when codegen supports `event_binding: iceoryx`)
-  - `/opt/autosar-ap-libs/share/lwrcl/autosar/lwrcl_autosar_manifest_vsomeip.yaml`
-- Generated app-local proxy/skeleton header:
-  - `apps/build-adaptive-autosar/autosar/generated/lwrcl_autosar_proxy_skeleton.hpp`
-- Runtime `adaptive-autosar` Publisher/Subscription use generated `ara::com` Proxy/Skeleton classes, and transport selection is driven by `ARA_COM_EVENT_BINDING` (preferred). `ARA_COM_BINDING_MANIFEST` remains available as a fallback.
-
-Required Adaptive-AUTOSAR codegen commands:
-
-- `autosar-generate-comm-manifest`
-- `autosar-generate-proxy-skeleton`
-- Default install location: `/opt/autosar-ap/bin` (added to `PATH` by Adaptive AUTOSAR build scripts)
-- Script source location in Adaptive-AUTOSAR project: `tools/ara_com_codegen/`
-- If `autosar-generate-comm-manifest --help` does not list `iceoryx` in `--event-binding`, update Adaptive-AUTOSAR codegen tools or override `AUTOSAR_COMM_MANIFEST_GENERATOR`.
-
-Adaptive AUTOSAR mapping-related environment variables:
-
-| Variable | Purpose |
-|----------|---------|
-| `ARA_COM_TOPIC_MAPPING` | Runtime path override for topic mapping YAML |
-| `ARA_COM_REQUIRE_TOPIC_MAPPING=1` | Fail when topic is not found in mapping |
-| `ARA_COM_DISABLE_TOPIC_MAPPING=1` | Disable mapping and use direct DDS topic names |
-| `ARA_COM_EVENT_BINDING` | Runtime transport selection (`dds`, `iceoryx`, `vsomeip`, `auto`) |
-| `ARA_COM_BINDING_MANIFEST` | Runtime fallback manifest path when `ARA_COM_EVENT_BINDING` is unset |
-| `AUTOSAR_APP_SOURCE_ROOT` | App source root to scan for topic/service usage |
-| `AUTOSAR_ARXML_GENERATOR` | Build-time override for ARXML generator script path |
-| `AUTOSAR_COMM_MANIFEST_GENERATOR` | Build-time override for mapping generator command (default: `autosar-generate-comm-manifest`) |
-| `AUTOSAR_PROXY_SKELETON_GENERATOR` | Build-time override for proxy/skeleton generator command (default: `autosar-generate-proxy-skeleton`) |
-| `AUTOSAR_PROXY_SKELETON_PATCHER` | Build-time override for generated proxy/skeleton post-patcher script (default: `scripts/patch_autosar_proxy_skeleton_runtime_name.py`) |
-| `AUTOSAR_EVENT_BINDING` | Build-time default `event_binding` for `lwrcl_autosar_manifest.yaml` (default: `auto`) |
-| `AUTOSAR_GENERATE_BINDING_PROFILES=1` | Also generate/install `lwrcl_autosar_manifest_dds.yaml`, `lwrcl_autosar_manifest_iceoryx.yaml`, and `lwrcl_autosar_manifest_vsomeip.yaml` |
-| `ARA_COM_ICEORYX_RUNTIME_NAME` | Runtime fixed iceoryx app name override (if unset, lwrcl appends PID to avoid collisions) |
-| `ARA_COM_ICEORYX_RUNTIME_PREFIX` | Runtime prefix for auto-generated iceoryx app name (`<prefix>_<pid>`) |
-| `VSOMEIP_PREFIX` | Build-time vsomeip install prefix override (default: `/opt/vsomeip`) |
-| `VSOMEIP_CONFIGURATION` | Runtime vsomeip configuration file path |
-
-Adaptive AUTOSAR runtime transport switch (same app binary, no app code change):
-
-```bash
-# CycloneDDS transport profile
-# (current Adaptive-AUTOSAR reference runtime requires routing manager process)
-unset ARA_COM_BINDING_MANIFEST
-export ARA_COM_EVENT_BINDING=dds
-export VSOMEIP_CONFIGURATION=/opt/autosar-ap/configuration/vsomeip-rpi.json
-/opt/autosar-ap/bin/autosar_vsomeip_routing_manager &
-apps/install-adaptive-autosar/bin/example_class_sub &
-apps/install-adaptive-autosar/bin/example_class_pub
-
-# iceoryx transport profile
-unset ARA_COM_BINDING_MANIFEST
-export ARA_COM_EVENT_BINDING=iceoryx
-iox-roudi &
-apps/install-adaptive-autosar/bin/example_class_sub &
-apps/install-adaptive-autosar/bin/example_class_pub
-
-# SOME/IP transport profile
-unset ARA_COM_BINDING_MANIFEST
-export ARA_COM_EVENT_BINDING=vsomeip
-export VSOMEIP_CONFIGURATION=/opt/autosar-ap/configuration/vsomeip-rpi.json
-/opt/autosar-ap/bin/autosar_vsomeip_routing_manager &
-apps/install-adaptive-autosar/bin/example_class_sub &
-apps/install-adaptive-autosar/bin/example_class_pub
-```
-
-If both variables are set, `ARA_COM_EVENT_BINDING` takes precedence over `ARA_COM_BINDING_MANIFEST`.
-
-Switch verification checklist:
-
-- DDS profile: subscriber prints `I heard: 'Hello, world! ...'`, and routing manager log does not show `REGISTER EVENT`.
-- iceoryx profile: subscriber prints `I heard: 'Hello, world! ...'` with `iox-roudi` running and no runtime transport errors.
-- SOME/IP profile: subscriber prints `I heard: 'Hello, world! ...'`, and routing manager log shows `REGISTER EVENT` / `SUBSCRIBE`.
-
-Adaptive AUTOSAR transport acceleration:
-
-- User code uses the same `Publisher<T>::publish(const T&)` and subscription callback API.
-- With `ARA_COM_EVENT_BINDING=iceoryx` and `iox-roudi` running, trivially-copyable message types can use the iceoryx-backed path internally. Non-trivial ROS message types safely fall back to typed `Send(const T&)`.
-- `example_zero_copy_pub` / `example_zero_copy_sub` are built for `adaptive-autosar` as normal publish/subscribe examples.
-
-### Cleaning Build Directories
-
-```bash
-./build_lwrcl.sh fastdds clean
-```
-
-> Build directories are separated by backend (`build-fastdds` / `build-cyclonedds` / `build-vsomeip` / `build-adaptive-autosar`). Switching backends does not require cleaning.
-
-### Installation Paths
-
-| Backend | DDS Install Path | lwrcl Install Path |
-|---------|-----------------|-------------------|
-| FastDDS | `/opt/fast-dds` | `/opt/fast-dds-libs` |
-| CycloneDDS | `/opt/cyclonedds` | `/opt/cyclonedds-libs` |
-| vsomeip | `/opt/vsomeip` | `/opt/vsomeip-libs` |
-| Adaptive AUTOSAR | `/opt/autosar-ap` | `/opt/autosar-ap-libs` (includes `yaml-cpp` via `build_libraries.sh adaptive-autosar`) |
-
----
-
-## CycloneDDS Zero-Copy (iceoryx)
-
-For CycloneDDS backend, lwrcl uses native writer-loan/read-loan APIs when available and falls back safely when loaning is unavailable. To strictly verify native loaning, use fixed-size message types such as `fixedsized_msgs`; regular ROS messages with variable-length sequences may fall back.
-
-To enable SHM zero-copy transport with iceoryx, simply run:
-
-```bash
-./scripts/install_cyclonedds.sh
-```
-
-`install_cyclonedds.sh` automatically detects whether iceoryx is present. If not found, it installs iceoryx to `/opt/iceoryx` (including the container-safe ACL fallback) before building CycloneDDS with `ENABLE_SHM=ON`.
-
-To opt out of automatic iceoryx installation and build without SHM:
-
-```bash
-./scripts/install_cyclonedds.sh --skip-iceoryx
-# or
-./scripts/install_cyclonedds.sh --disable-shm
-```
-
-The lwrcl install step also installs the default runtime profiles:
-
-- Fast DDS: `/opt/fast-dds-libs/etc/fastdds.xml`
-- CycloneDDS: `/opt/cyclonedds-libs/etc/cyclonedds-lwrcl.xml`
-
-lwrcl loads these profiles automatically when the corresponding environment variable is not already set. Fast DDS keeps both SHM and UDP enabled, so same-host peers can use SHM/DataSharing and non-local peers can fall back to UDP without changing the ROS 2-style API.
-
-For CycloneDDS SHM, start `iox-roudi` before running:
-
-```bash
-export LD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib:/opt/cyclonedds-libs/lib:${LD_LIBRARY_PATH}
-export DYLD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib:/opt/cyclonedds-libs/lib:${DYLD_LIBRARY_PATH:-}
-iox-roudi
-```
-
-You can still override the auto-loaded profile explicitly:
-
-```bash
-export CYCLONEDDS_URI=file:///opt/cyclonedds-libs/etc/cyclonedds-lwrcl.xml
-export FASTDDS_DEFAULT_PROFILES_FILE=/opt/fast-dds-libs/etc/fastdds.xml
-```
-
-If you need strict ACL enforcement (instead of the default container-safe fallback), reinstall iceoryx separately:
-
-```bash
-./scripts/install_iceoryx.sh --force --strict-acl
-./scripts/install_cyclonedds.sh --skip-iceoryx --enable-shm
-```
-
-Container-side setting (preferred if host supports tmpfs ACL):
-
-```bash
-docker run ... \
-  --tmpfs /dev/shm:rw,nosuid,nodev,noexec,size=4g,mode=1777,acl \
-  <image>
-```
-
-```yaml
-services:
-  app:
-    tmpfs:
-      - /dev/shm:rw,nosuid,nodev,noexec,size=4g,mode=1777,acl
-```
-
-If the host kernel/filesystem does not support tmpfs POSIX ACL, container settings alone cannot enable ACL.
-
-Use the backend test runners to verify the accelerated transport path. `test_shm_zero_copy` uses the normal ROS 2-style `Publisher::publish(const T&)` and subscription callback API with `fixedsized_msgs::msg::FixedImageVgaMono8`; application code does not need to switch to a backend-specific message type or loaned-message API. The test also checks the active backend profile so a UDP-only or localhost-only configuration does not pass as a zero-copy/SHM setup.
-
-```bash
-./test/run_tests_fastdds.sh all
-./test/run_tests_cyclonedds.sh all
-```
-
-SHM/DataSharing is configured as the default transport fast path and the tests use the normal publish/subscribe API.
-
----
-
-## Tests
-
-Backend-specific gtest suites are available under `test/`.
-
-```bash
-./test/run_tests_fastdds.sh all
-./test/run_tests_cyclonedds.sh all
-./test/run_tests_vsomeip.sh all
-```
-
-Local smoke tests can be run for a selected backend.
-
-```bash
-./run_smoke_local.sh --backend cyclonedds
-./run_smoke_local.sh --backend fastdds
-./run_smoke_local.sh --backend vsomeip
-```
-
-Use `--no-build` to validate already-built artifacts only.
-
-```bash
-./run_smoke_local.sh --backend cyclonedds --no-build
-```
-
----
-
-## QNX 8.0 Build
-
-Set up QNX SDP environment variables (`QNX_TARGET`, etc.) before building.
+Source the QNX SDP environment, then build with the QNX scripts. Supported backends are `fastdds`, `cyclonedds`, `vsomeip` and `adaptive-autosar`.
 
 ```bash
 source ~/qnx800/qnxsdp-env.sh
-# Optional (default: aarch64le)
-export AUTOSAR_QNX_ARCH=aarch64le
+export AUTOSAR_QNX_ARCH=aarch64le         # default: aarch64le
+
+./build_libraries_qnx.sh  <backend> install
+./build_data_types_qnx.sh <backend> install
+./build_lwrcl_qnx.sh      <backend> install
+./build_apps_qnx.sh       <backend> install
 ```
 
-FastDDS/CycloneDDS backends:
+For Adaptive AUTOSAR, first build the QNX middleware and runtime in the Adaptive-AUTOSAR repository:
 
 ```bash
-./build_libraries_qnx.sh <fastdds|cyclonedds> install
-./build_data_types_qnx.sh <fastdds|cyclonedds> install
-./build_lwrcl_qnx.sh <fastdds|cyclonedds> install
-./build_apps_qnx.sh <fastdds|cyclonedds> install
-```
-
-Adaptive AUTOSAR backend (`adaptive-autosar`):
-
-```bash
-# 1) Build QNX middleware + Adaptive AUTOSAR runtime (Adaptive-AUTOSAR repository)
 cd ../Adaptive-AUTOSAR
 ./qnx/scripts/build_libraries_qnx.sh all install
 ./qnx/scripts/build_autosar_ap_qnx.sh install
-
-# 2) Build lwrcl with adaptive-autosar backend
-cd ../lwrcl-unified
-./build_libraries_qnx.sh adaptive-autosar install
-./build_data_types_qnx.sh adaptive-autosar install
-./build_lwrcl_qnx.sh adaptive-autosar install
-./build_apps_qnx.sh adaptive-autosar install
 ```
 
-QNX default installation paths:
+The install prefix is `/opt/qnx/<backend>-libs` (for example `/opt/qnx/fast-dds-libs`). `deploy_qnx.sh <executable>` copies a built app to the target.
 
-| Backend | Runtime/Middleware | lwrcl |
-|---------|--------------------|-------|
-| FastDDS | `/opt/qnx/fast-dds` | `/opt/qnx/fast-dds-libs` |
-| CycloneDDS | `/opt/qnx/cyclonedds` (+ iceoryx: `/opt/qnx/iceoryx`) | `/opt/qnx/cyclonedds-libs` |
-| Adaptive AUTOSAR | Adaptive AUTOSAR: `/opt/qnx/autosar-ap/aarch64le`, CycloneDDS: `/opt/qnx/cyclonedds` | `/opt/qnx/autosar-ap-libs` (includes `yaml-cpp` via `build_libraries_qnx.sh adaptive-autosar`) |
+### Android (NDK)
 
----
+The zenoh and FastDDS backends cross-build for Android and can be used from C++.
 
-## Repository Structure
-
-```
-lwrcl/
-├── lwrcl/                      # Core library
-│   ├── fastdds/               # FastDDS implementation
-│   │   ├── lwrcl/            # lwrcl core
-│   │   ├── tf2/              # Coordinate transforms
-│   │   ├── tf2_ros/          # tf2 ROS integration
-│   │   └── lwrcl_ffi/        # Dart/Flutter FFI
-│   ├── cyclonedds/            # CycloneDDS implementation
-│   │   ├── lwrcl/
-│   │   ├── tf2/
-│   │   └── tf2_ros/
-│   ├── adaptive-autosar/       # Adaptive AUTOSAR (ara::com) implementation
-│   │   ├── lwrcl/
-│   │   ├── tf2/
-│   │   └── tf2_ros/
-│   └── vsomeip/               # vsomeip (SOME/IP) implementation
-│       └── lwrcl/
-├── data_types/                 # ROS 2 compatible message types
-│   └── src/
-│       ├── ros-data-types-for-fastdds/    # FastDDS (submodule)
-│       └── ros-data-types-cyclonedds/     # CycloneDDS (submodule)
-├── libraries/                  # Support libraries
-│   └── src/
-│       ├── yaml-cpp/          # YAML parser (submodule)
-│       └── domain_participant_counter/
-├── apps/                       # Sample applications
-├── scripts/                    # DDS install & utility scripts
-│   └── ...                     # Adaptive AUTOSAR codegen tools are provided by Adaptive-AUTOSAR project
-├── packages/
-│   └── lwrcl_dart/            # Dart/Flutter FFI bindings
-├── build_libraries.sh
-├── build_data_types.sh
-├── build_lwrcl.sh
-└── build_apps.sh
+```bash
+./build_all_android.sh zenoh              # arm64-v8a (default)
+./build_all_android.sh fastdds
+./build_all_android.sh zenoh x86_64       # for the emulator
 ```
 
----
+- The NDK is found automatically from `ANDROID_HOME`, `~/Android/Sdk` and similar locations, or set it with `ANDROID_NDK_HOME`. Set the API level with `--api <level>` (default 31).
+- The install prefix is `/opt/android/<backend>/<ABI>` (change it with `ANDROID_ROOT`). The first run asks for your sudo password once, to make `/opt/android` owned by you.
+- The type generators must be installed on the host: CycloneDDS `idlc` and Rust for zenoh, `fastddsgen` for FastDDS.
 
-## Sample Applications
+| Backend | Needed on the host |
+|---|---|
+| zenoh | NDK, Rust (`rustup` and `cargo`), `idlc` (`/opt/cyclonedds`, or set `IDLC_PREFIX`) |
+| fastdds | NDK, git, CMake, `fastddsgen` (`/opt/fast-dds-gen`, or set `FASTDDS_GEN_PREFIX`) |
 
-The following samples are available in `apps/lwrcl_example/`:
+There are two ways to develop for Android:
 
-| Sample | Description |
-|--------|-------------|
-| `example_class_pub` | Class-based Publisher |
-| `example_class_sub` | Class-based Subscriber |
-| `example_class_pubsub_executor` | Pub/Sub with Executor |
-| `example_namespace` | Namespace usage |
-| `example_qos_presets` | QoS presets |
-| `example_service_server` | Service server |
-| `example_service_client` | Service client |
-| `example_timer` | Timer usage |
-| `example_timer_control` | Timer control |
-| `example_sim_clock_pub` | Publishes simulation time on `/clock` |
-| `example_sim_time` | Timer driven by simulation time (`use_sim_time`) |
-| `example_spin` | spin / spin_some usage |
-| `example_waitset` | WaitSet usage |
-| `example_zero_copy_pub` | Zero Copy Publisher |
-| `example_zero_copy_sub` | Zero Copy Subscriber |
+- **Native executables run over adb**: executables carry an `$ORIGIN`-relative RUNPATH, so `LD_LIBRARY_PATH` is not needed.
 
-Additional samples for image transport and custom message types are available under `apps/`.
+  ```bash
+  ./deploy_android.sh zenoh run example_class_pubsub_executor      # pushes the executable and .so files, then runs it
+  ZENOH_ROUTER=tcp/192.168.1.10:7447 ./deploy_android.sh zenoh run example_class_sub
+  ./apps/advanced/build_and_run_advanced_android.sh zenoh run state_machine_controller
+  ```
+
+- **An Android app written only in C++**: `apps/android/LwrclNativeSample` is an Android Studio project that uses NativeActivity (no Java or Kotlin needed). See [apps/android/LwrclNativeSample/README.md](apps/android/LwrclNativeSample/README.md).
+
+On Android, `RCLCPP_*` logs also go to logcat, tagged with the node name.
+
+To run the steps one at a time, use the scripts that mirror the QNX ones: `build_libraries_android.sh`, `build_data_types_android.sh`, `build_lwrcl_android.sh`, `build_apps_android.sh` and `deploy_android.sh`.
 
 ---
 
 ## API Usage
 
-lwrcl exposes its API under the `rclcpp` namespace. Below are basic usage examples.
+`#include "rclcpp/rclcpp.hpp"` gives you the same names as rclcpp. As in ROS 2, message fields are plain member variables that you read and write directly (`msg.data` and so on).
 
-### Initialization and Node Creation
+### Node
 
 ```cpp
 #include "rclcpp/rclcpp.hpp"
 
-int main(int argc, char* argv[]) {
-    rclcpp::init(argc, argv);
-    auto node = rclcpp::Node::make_shared("my_node");
-
-    rclcpp::spin(node);
-    rclcpp::shutdown();
-    return 0;
+int main(int argc, char *argv[])
+{
+  rclcpp::init(argc, argv);
+  auto node = rclcpp::Node::make_shared("my_node");
+  rclcpp::spin(node);
+  rclcpp::shutdown();
+  return 0;
 }
 ```
 
-### Publisher / Subscriber
+### Publisher / Subscription
 
 ```cpp
-// Publisher
 auto pub = node->create_publisher<std_msgs::msg::String>("topic", 10);
-auto msg = std::make_shared<std_msgs::msg::String>();
-msg->data() = "Hello";
+std_msgs::msg::String msg;
+msg.data = "Hello";
 pub->publish(msg);
 
-// Subscriber
 auto sub = node->create_subscription<std_msgs::msg::String>(
     "topic", 10,
-    [](const std_msgs::msg::String& msg) {
-        std::cout << msg.data() << std::endl;
-    }
-);
+    [](std_msgs::msg::String::SharedPtr msg) { std::cout << msg->data << std::endl; });
 ```
 
 ### Service / Client
 
 ```cpp
-// Service
-auto service = node->create_service<example_interfaces::srv::AddTwoInts>(
-    "add_two_ints",
-    [](std::shared_ptr<example_interfaces::srv::AddTwoInts::Request> req,
-       std::shared_ptr<example_interfaces::srv::AddTwoInts::Response> res) {
-        res->sum() = req->a() + req->b();
-    }
-);
+using AddTwoInts = example_interfaces::srv::AddTwoInts;
 
-// Client
-auto client = node->create_client<example_interfaces::srv::AddTwoInts>("add_two_ints");
+auto service = node->create_service<AddTwoInts>(
+    "add_two_ints",
+    [](const std::shared_ptr<AddTwoInts::Request> req, std::shared_ptr<AddTwoInts::Response> res) {
+      res->sum = req->a + req->b;
+    });
+
+auto client = node->create_client<AddTwoInts>("add_two_ints");
 ```
 
 ### Timer
 
 ```cpp
-auto timer = node->create_wall_timer(
-    std::chrono::seconds(1),
-    []() { std::cout << "tick" << std::endl; }
-);
+// Runs on the node clock (ROS time) and follows simulation time
+auto timer = node->create_timer(std::chrono::seconds(1), []() { /* ... */ });
+
+// Always runs on wall time (steady clock)
+auto wall_timer = node->create_wall_timer(std::chrono::milliseconds(100), []() { /* ... */ });
 ```
 
-### Simulation Time (use_sim_time)
-
-As in ROS 2, a node follows simulation time when its `use_sim_time` parameter is `true`. Its clock (`node->now()`, `node->get_clock()`) then reads the `rosgraph_msgs/msg/Clock` messages published on `/clock` by Gazebo, `ros2 bag play --clock` or any other clock source; it reads 0 until the first message arrives. All backends support it.
-
-```bash
-./my_node --ros-args -p use_sim_time:=true      # command line
-```
+### QoS
 
 ```cpp
-// In code (before or after the node starts)
-auto node = rclcpp::Node::make_shared("my_node",
-    rclcpp::NodeOptions().parameter_overrides({rclcpp::Parameter("use_sim_time", true)}));
-node->set_parameter(rclcpp::Parameter("use_sim_time", false));   // back to system time
-```
-
-`use_sim_time` can also be set in a `--params-file`. Under simulation time:
-
-- `create_timer()` timers and `rclcpp::Rate(hz, node->get_clock())` follow `/clock`. They speed up or slow down with the simulation and stop while it is paused. `create_wall_timer()` and `WallRate` keep using the steady clock.
-- `/clock` is received on a dedicated thread (like rclcpp's clock thread), so the clock keeps advancing while the node is blocked in `rate.sleep()` or is not being spun.
-- With the Adaptive AUTOSAR backend, `/clock` must be present in the generated topic mapping (the `lwrcl_example` sample apps reference it).
-
-`example_sim_clock_pub` and `example_sim_time` in `apps/lwrcl_example` show both sides:
-
-```bash
-./example_sim_clock_pub 10 &                           # /clock at 10x real time
-./example_sim_time --ros-args -p use_sim_time:=true    # 1 s timer fires every 100 ms
-```
-
-### QoS Configuration
-
-```cpp
-// Using a preset
 auto pub = node->create_publisher<std_msgs::msg::String>("topic", rclcpp::SensorDataQoS());
 
-// Custom QoS
 rclcpp::QoS qos(10);
 qos.reliability(rclcpp::QoS::ReliabilityPolicy::RELIABLE);
 qos.durability(rclcpp::QoS::DurabilityPolicy::TRANSIENT_LOCAL);
 auto pub2 = node->create_publisher<std_msgs::msg::String>("topic", qos);
 ```
 
-### Parameter
+Presets include `SensorDataQoS`, `ClockQoS`, `ServicesQoS` and `ParametersQoS`. How much of a QoS setting actually reaches the transport depends on the backend (see [QoS coverage](#qos-coverage)).
+
+### Parameters
 
 ```cpp
-node->declare_parameter("my_param", 42);
-int value;
+int value = node->declare_parameter("my_param", 42);
 node->get_parameter("my_param", value);
+node->set_parameter(rclcpp::Parameter("my_param", 7));
 ```
+
+Parameters can be given from outside in these ways, highest priority first:
+
+1. `NodeOptions().parameter_overrides({...})` in code
+2. `--ros-args -p name:=value` on the command line
+3. `--params-file <file.yaml>` (same format as ROS 2; `/**` sets a value for every node)
+
+### Simulation Time (use_sim_time)
+
+A node whose `use_sim_time` parameter is `true` runs on the time published on `/clock` (`rosgraph_msgs/msg/Clock`). Use it with Gazebo or `ros2 bag play --clock`. All backends support it.
+
+```bash
+./my_node --ros-args -p use_sim_time:=true
+```
+
+```cpp
+auto node = rclcpp::Node::make_shared("my_node",
+    rclcpp::NodeOptions().parameter_overrides({rclcpp::Parameter("use_sim_time", true)}));
+node->set_parameter(rclcpp::Parameter("use_sim_time", false));   // switch back to system time at runtime
+```
+
+- `node->now()` returns 0 until the first `/clock` message arrives.
+- `create_timer()` timers and `rclcpp::Rate(hz, node->get_clock())` follow `/clock`: they speed up when the simulation runs faster and stop when it pauses. `create_wall_timer()` and `WallRate` stay on wall time.
+- `/clock` is received on a dedicated thread (like rclcpp's clock thread), so time advances even while the node is blocked in `rate.sleep()` or not spinning.
+- With Adaptive AUTOSAR, `/clock` must be in the generated topic mapping. The bundled samples use `/clock`, so the default build includes it.
 
 ### Logging
 
 ```cpp
-auto logger = node->get_logger();
-RCLCPP_INFO(logger, "Hello %s", "world");
-RCLCPP_WARN(logger, "Warning message");
-RCLCPP_ERROR(logger, "Error: %d", error_code);
+RCLCPP_INFO(node->get_logger(), "Hello %s", "world");
+RCLCPP_WARN(node->get_logger(), "Warning");
+RCLCPP_ERROR(node->get_logger(), "Error: %d", code);
 ```
 
-### Executor
+### Executors
 
 ```cpp
 rclcpp::executors::MultiThreadedExecutor executor;
@@ -1043,88 +370,406 @@ executor.add_node(node);
 executor.spin();
 ```
 
+`SingleThreadedExecutor`, `spin_some()` and `WaitSet` are also available.
+
 ---
 
-## Android (C++ / NDK)
+## Sample Applications
 
-lwrcl can be cross-compiled with the Android NDK for the **zenoh** and **Fast DDS** backends and used from C++.
-Everything is installed under `/opt/android/<backend>/<ABI>` (override with `ANDROID_ROOT` or `ANDROID_PREFIX`).
+The basic samples live in `apps/lwrcl_example/`. `./build_apps.sh <backend> install` installs them to `apps/install-<backend>/bin/`.
+
+| Sample | Shows |
+|---|---|
+| `example_class_pub` / `example_class_sub` | Publisher / subscriber written as classes |
+| `example_class_pubsub_executor` | Pub/sub with an executor |
+| `example_spin` | `spin` / `spin_some` |
+| `example_timer` | Timer |
+| `example_timer_control` | Cancelling and resetting a timer (FastDDS) |
+| `example_waitset` | WaitSet |
+| `example_service_server` / `example_service_client` | Service / client |
+| `example_namespace` | Namespaces (FastDDS) |
+| `example_qos_presets` | QoS presets (FastDDS) |
+| `example_zero_copy_pub` / `example_zero_copy_sub` | Loaned messages (DDS backends and Adaptive AUTOSAR) |
+| `example_sim_clock_pub` | Publishes simulation time on `/clock` (`example_sim_clock_pub 10` for 10x speed) |
+| `example_sim_time` | Timer driven by simulation time (`--ros-args -p use_sim_time:=true`) |
+
+`apps/` also contains:
+
+- Image transfer (`ROSTypeImagePubSub*`, `h265_image_transport`)
+- Custom message types (`CustomROSTypeDataPublisher`, `ros_msg_example`, `ros_msg_mixed_example`)
+- Application examples (`advanced`)
+
+To generate types from `.msg` files, see `ros_msg_example`.
+
+---
+
+## Tests
+
+Each backend has a gtest suite:
 
 ```bash
-# NDK: auto-detected (ANDROID_HOME, ~/Android/Sdk, ~/*/android-sdk, ...), or set ANDROID_NDK_HOME
-# ABI: arm64-v8a (default) or x86_64 (emulator) - as an argument or --abi <abi>
-# API: --api <level> (default 31)
-
-./build_all_android.sh zenoh            # zenoh-c (Rust) + zenoh-cpp + lwrcl_cdr -> yaml-cpp -> data types -> lwrcl -> examples
-./build_all_android.sh fastdds          # Fast DDS -> yaml-cpp -> data types -> lwrcl -> examples
-./build_all_android.sh zenoh x86_64     # same for the x86_64 emulator -> /opt/android/zenoh/x86_64
+./test/run_tests_cyclonedds.sh all
+./test/run_tests_fastdds.sh all
+./test/run_tests_zenoh.sh all
+./test/run_tests_vsomeip.sh all
+./test/run_tests_adaptive_autosar.sh all
 ```
 
-The first build asks for sudo once to hand `/opt/android` to your user; later builds need no sudo.
+If you installed to a different prefix, run them with `LWRCL_PREFIX=<prefix>`.
 
-| Backend | Install prefix | Host requirements |
-|---------|----------------|-------------------|
-| zenoh   | `/opt/android/zenoh/<ABI>`   | NDK, Rust (`rustup` + `cargo`), CycloneDDS `idlc` on the host (`/opt/cyclonedds`, or set `IDLC_PREFIX`) |
-| fastdds | `/opt/android/fastdds/<ABI>` | NDK, git, CMake, Fast-DDS-Gen `fastddsgen` on the host (`/opt/fast-dds-gen`, or set `FASTDDS_GEN_PREFIX`) |
+There is also a quick smoke test that uses the samples. Add `--no-build` to use what is already built.
 
-The host code generators are installed with `./scripts/install_fast_dds_gen.sh` (fastddsgen) and `./scripts/install_cyclonedds.sh` (idlc). They do not need to be on `PATH`.
-
-Android counterparts of the QNX scripts (all take `<fastdds|zenoh>` and optionally `arm64-v8a|x86_64`):
-
-| QNX | Android |
-|-----|---------|
-| `scripts/install_fast_dds_qnx.sh` | `scripts/install_fast_dds_android.sh` / `scripts/install_zenoh_android.sh` |
-| `build_libraries_qnx.sh` | `build_libraries_android.sh <backend> install` |
-| `build_data_types_qnx.sh` | `build_data_types_android.sh <backend> install` |
-| `build_lwrcl_qnx.sh` | `build_lwrcl_android.sh <backend> install` |
-| `build_apps_qnx.sh` | `build_apps_android.sh <backend> install` |
-| `apps/advanced/build_and_run_advanced_qnx.sh` | `apps/advanced/build_and_run_advanced_android.sh <backend> [build\|run\|list\|clean] [target]` |
-| `deploy_qnx.sh <executable>` | `deploy_android.sh <backend> deploy <executable>` (adb) |
-| — | `build_all_android.sh <backend>` (all of the above in order) |
-
-Two ways to develop in C++:
-
-- **Native executables over adb** — the examples in `apps/lwrcl_example` are built as Android executables:
-  ```bash
-  ./deploy_android.sh zenoh run example_class_pubsub_executor      # push exe + needed .so, run via adb
-  ZENOH_ROUTER=tcp/192.168.1.10:7447 ./deploy_android.sh zenoh run example_class_sub
-  ./deploy_android.sh fastdds deploy /opt/android/fastdds/arm64-v8a/bin/example_class_pub
-  ./apps/advanced/build_and_run_advanced_android.sh zenoh build
-  ./apps/advanced/build_and_run_advanced_android.sh zenoh run state_machine_controller
-  ```
-  Executables carry a `$ORIGIN`-relative RUNPATH, so they find their libraries without `LD_LIBRARY_PATH`.
-- **Android app in pure C++** — `apps/android/LwrclNativeSample` is an Android Studio project (NativeActivity, no Java/Kotlin)
-  that links lwrcl from `/opt/android/<backend>/<ABI>`; switch the backend with `lwrcl.backend` in `gradle.properties`.
-  See [apps/android/LwrclNativeSample/README.md](apps/android/LwrclNativeSample/README.md).
-
-On Android, `RCLCPP_*` log output is also written to logcat (tag = node name).
+```bash
+./run_smoke_local.sh --backend cyclonedds
+./run_smoke_local.sh --backend fastdds --no-build
+```
 
 ---
 
-## Dart / Flutter Integration (Experimental)
+## Backend Differences
 
-Dart FFI bindings are available in `packages/lwrcl_dart/`. The FFI build is disabled by default.
+Application code is the same on every backend, but what happens on the wire is not. Switching backends changes:
 
-To enable it, set the `BUILD_FFI` environment variable:
+- the libraries you link against;
+- discovery;
+- serialization;
+- how QoS is applied;
+- the files needed at deployment;
+- the conditions for zero copy.
+
+### Architecture
+
+| Item | FastDDS | CycloneDDS | RTI Connext DDS | Zenoh | vsomeip | Adaptive AUTOSAR |
+|---|---|---|---|---|---|---|
+| Communication model | DDS/RTPS | DDS/RTPS | DDS/RTPS | Zenoh pub/sub and query | SOME/IP event / method | `ara::com` service / event |
+| Underlying API | eProsima Fast DDS | OMG DDS C++ (`dds::`) | RTI Modern C++ | `zenoh-cpp` | COVESA `vsomeip` | `ara::com` proxy / skeleton |
+| Topic | DDS topic | DDS topic | DDS topic | Key expression `<domain>/<topic>/<type>/<hash>` | Service ID and event derived from the topic name | Generated service instance and event |
+| Service | Request / response topics | Request / response topics | Request / response topics | Zenoh queryable | SOME/IP method | Generated events used as request / response |
+| Discovery | DDS | DDS | DDS | Zenoh (scouting / router) and liveliness | SOME/IP-SD | `ara::com` (depends on the binding) |
+
+### Type Generation and Serialization
+
+| Backend | Type generation | Serialization |
+|---|---|---|
+| FastDDS | `fastddsgen -typeros2` | Fast CDR |
+| CycloneDDS | `idlc -l cxx` | CycloneDDS CDR |
+| RTI Connext DDS | `rtiddsgen -language C++11 -unboundedSupport` | RTI TypeSupport |
+| Zenoh / vsomeip | `idlc -l cxx` | Standalone CDR library extracted from CycloneDDS (`lwrcl_cdr`) |
+| Adaptive AUTOSAR | `idlc` plus topic mapping generation | The selected `ara::com` binding |
+
+Generated types follow the ROS 2 conventions on every backend:
+
+- Fields are public member variables.
+- `SharedPtr` / `ConstSharedPtr` are available.
+- Headers can be included by their `snake_case` names.
+- Services have `Request` / `Response`.
+
+Generated types and libraries are not compatible across backends, so don't mix headers or libraries from different backends in one application.
+
+### QoS Coverage
+
+| QoS | FastDDS | CycloneDDS / RTI | Zenoh | vsomeip | Adaptive AUTOSAR |
+|---|---|---|---|---|---|
+| History / depth | ✅ | ✅ | ✅ | Used as the receive buffer limit | Applied to the receive buffer (transport depends on the binding) |
+| Reliability | ✅ | ✅ | ✅ (block or drop under congestion) | Not applied | Depends on the binding / deployment |
+| Durability | ✅ | ✅ | ✅ (`TRANSIENT_LOCAL` via the advanced publisher cache) | Not applied | Depends on the binding / deployment |
+| Deadline / Lifespan / Liveliness | ✅ | Stored by the API only | Stored by the API only | Stored by the API only | Depends on the deployment |
+
+### Loaned Messages and Zero Copy
+
+Every backend provides `borrow_loaned_message()` and `take_loaned_message()`. However, `can_loan_messages()` only says that the API is usable; it does not guarantee zero copy end to end.
+
+| Backend | Publisher | Subscriber | Conditions |
+|---|---|---|---|
+| FastDDS | `DataWriter::loan_sample()` (falls back to the heap) | DataReader loan | Depends on the Fast DDS transport, memory settings and type |
+| CycloneDDS | Writer loan (falls back to the heap) | `dds::sub::LoanedSamples<T>` | Shared-memory zero copy needs iceoryx and a fixed-size type |
+| RTI Connext DDS | `DataWriter::get_loan()` for fixed-size types (falls back to the heap) | `LoanedSamples<T>` | Fixed-size types are generated as `SHMEM_REF`; types with `string` / `sequence` use normal transfer |
+| Zenoh / vsomeip | Serialized to CDR and sent | Deserialized directly from the received buffer with no intermediate copy | API compatibility only (not zero copy) |
+| Adaptive AUTOSAR | `Allocate()` if the binding supports it, otherwise the heap | `ara::com::SamplePtr<T>` | Depends on the binding |
+
+RTI shared-memory transport is not the same as zero copy. Variable-size types can go over shared memory, but they are serialized and copied. lwrcl keeps the ROS 2 style `std::string` / `std::vector` API, so it doesn't switch to FlatData types.
+
+---
+
+## Backend-Specific Configuration
+
+### Runtime Configuration
+
+| Backend | Main settings |
+|---|---|
+| FastDDS | `/opt/fast-dds-libs/etc/fastdds.xml` is loaded automatically (override with `FASTDDS_DEFAULT_PROFILES_FILE`). Uses shared memory / DataSharing on the same host and UDP between hosts. |
+| CycloneDDS | `/opt/cyclonedds-libs/etc/cyclonedds-lwrcl.xml` is loaded automatically (override with `CYCLONEDDS_URI`). For shared memory, start `iox-roudi` first. |
+| RTI Connext DDS | RTI QoS profiles, `NDDSHOME`, `CONNEXTDDS_ARCH`, `RTI_LICENSE_FILE` |
+| Zenoh | `ZENOH_SESSION_CONFIG_URI` (config file), `ZENOH_ROUTER` (for example `tcp/127.0.0.1:7447`) |
+| vsomeip | `VSOMEIP_CONFIGURATION` (JSON) and the routing manager |
+| Adaptive AUTOSAR | Generated ARXML / mapping, `ARA_COM_EVENT_BINDING` |
+
+### CycloneDDS Shared Memory (iceoryx)
+
+By default `install_cyclonedds.sh` builds CycloneDDS with shared memory enabled. To use shared memory, start RouDi before running applications:
+
+```bash
+export LD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib:/opt/cyclonedds-libs/lib:${LD_LIBRARY_PATH}
+iox-roudi
+```
+
+- To check zero copy, use a fixed-size type such as `fixedsized_msgs`. Regular ROS messages that contain a `string` or a variable-length array are not zero copy.
+- `test_shm_zero_copy` checks that plain `publish()` and subscription callbacks go through the shared-memory path (`./test/run_tests_cyclonedds.sh all`).
+- To enforce ACLs strictly, reinstall iceoryx:
+
+  ```bash
+  ./scripts/install_iceoryx.sh --force --strict-acl
+  ./scripts/install_cyclonedds.sh --skip-iceoryx --enable-shm
+  ```
+
+- In a container, mount `/dev/shm` as a tmpfs with ACLs (the host kernel must support POSIX ACLs on tmpfs):
+
+  ```bash
+  docker run --tmpfs /dev/shm:rw,nosuid,nodev,noexec,size=4g,mode=1777,acl <image>
+  ```
+
+### Zenoh
+
+- The backend uses the same scheme as `rmw_zenoh_cpp` (ROS 2 Jazzy): the same key expressions, `@ros2_lv` liveliness tokens, CDR, attachments and REP-2016 `RIHS01` type hashes. Point `ZENOH_ROUTER` at the ROS 2 `rmw_zenohd` router to connect.
+- Type hashes are computed at runtime from the type information that `idlc` embeds in generated code. Custom messages and services get the same hash as in ROS 2, so there is no hash table to maintain. A type without type information uses the zero hash (with a warning; lwrcl-to-lwrcl still works). To set one by hand, use `lwrcl::zenoh_compat::register_type_hash()`.
+- There is one Zenoh session per process, shared by all nodes.
+- `TRANSIENT_LOCAL` needs timestamping, so it is enabled by default (unless you supply your own config with `ZENOH_SESSION_CONFIG_URI`).
+- Only `RELIABLE` + `KEEP_ALL` publishers block under congestion; all others drop.
+- Service callbacks run on a worker thread per service, and never at the same time as the node's other callbacks.
+
+### vsomeip
+
+The backend derives a service ID and event ID from each topic name and sends messages as SOME/IP events. A routing manager is required even on a single host. Set the configuration file with `VSOMEIP_CONFIGURATION` (test example: `test/vsomeip-test.json`).
+
+### Adaptive AUTOSAR
+
+`build_apps.sh adaptive-autosar` scans the application sources for `create_publisher`, `create_subscription`, `create_service` and `create_client` calls. From them it generates the topic mapping, manifests and proxy / skeleton headers. When you change topics or services, rebuild the application to regenerate them.
+
+The generators are installed to `/opt/autosar-ap/bin` by Adaptive-AUTOSAR (`autosar-generate-comm-manifest`, `autosar-generate-proxy-skeleton`). Generated files go to `/opt/autosar-ap-libs/share/lwrcl/autosar/`.
+
+**Switching transports**
+
+The same executable can switch transports at runtime:
+
+```bash
+# DDS (the reference implementation needs the routing manager)
+export ARA_COM_EVENT_BINDING=dds
+export VSOMEIP_CONFIGURATION=/opt/autosar-ap/configuration/vsomeip-rpi.json
+/opt/autosar-ap/bin/autosar_vsomeip_routing_manager &
+
+# iceoryx (shared memory)
+export ARA_COM_EVENT_BINDING=iceoryx
+iox-roudi &
+
+# SOME/IP
+export ARA_COM_EVENT_BINDING=vsomeip
+export VSOMEIP_CONFIGURATION=/opt/autosar-ap/configuration/vsomeip-rpi.json
+/opt/autosar-ap/bin/autosar_vsomeip_routing_manager &
+
+# then start the applications
+apps/install-adaptive-autosar/bin/example_class_sub &
+apps/install-adaptive-autosar/bin/example_class_pub
+```
+
+With iceoryx, trivially copyable types go over the iceoryx path. Other types automatically fall back to normal typed transfer.
+
+**Main environment variables**
+
+| Variable | Purpose |
+|---|---|
+| `ARA_COM_EVENT_BINDING` | Runtime transport (`dds` / `iceoryx` / `vsomeip` / `auto`) |
+| `ARA_COM_BINDING_MANIFEST` | Manifest used when `ARA_COM_EVENT_BINDING` is not set |
+| `ARA_COM_TOPIC_MAPPING` | Topic mapping YAML used at runtime |
+| `ARA_COM_REQUIRE_TOPIC_MAPPING=1` | Treat topics missing from the mapping as errors |
+| `ARA_COM_DISABLE_TOPIC_MAPPING=1` | Ignore the mapping and use DDS topic names as-is |
+| `ARA_COM_ICEORYX_RUNTIME_NAME` / `ARA_COM_ICEORYX_RUNTIME_PREFIX` | iceoryx application name (generated with the PID by default) |
+| `AUTOSAR_APP_SOURCE_ROOT` | Application source directory scanned at build time |
+| `AUTOSAR_EVENT_BINDING` | Default `event_binding` in generated manifests (default `auto`) |
+| `AUTOSAR_GENERATE_BINDING_PROFILES=1` | Also generate one manifest per transport (DDS / iceoryx / vsomeip) |
+| `AUTOSAR_COMM_MANIFEST_GENERATOR` / `AUTOSAR_PROXY_SKELETON_GENERATOR` / `AUTOSAR_ARXML_GENERATOR` | Replace the generator commands |
+
+---
+
+## Performance
+
+### Conditions
+
+- **Host**: Intel Core i7-14700K (28 threads), Ubuntu 24.04.5 LTS, kernel 7.0.0-44, `scaling_governor=powersave`, desktop session running (measured 2026-12-11).
+- **Latency**: C++ ping-pong nodes in one process (`std_msgs::msg::String`, 1 ms period, 10,000 samples, 2,000 warm-up). Pinned to the P-cores with `taskset -c 0-15` to avoid migration between P- and E-cores.
+- **Values**: round-trip time ÷ 2 (one way). Ten runs; the highest and lowest outliers were dropped and the middle five averaged.
+- **CycloneDDS**: UDP configuration without shared memory.
+
+Absolute values are higher than on a tuned, idle host, so compare columns rather than hosts.
+
+### One-Way Latency
+
+| Metric | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + AUTOSAR (iceoryx) | ROS 2 + CycloneDDS | ROS 2 + FastDDS | ROS 2 + Zenoh |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| p50 | 16.5 µs | 10.5 µs | **9.6 µs** | 43.8 µs | 37.1 µs | 45.0 µs | 44.0 µs |
+| p90 | 31.5 µs | 34.3 µs | **19.6 µs** | 81.3 µs | 62.8 µs | 79.3 µs | 75.9 µs |
+| p99 | 74.3 µs | 104.3 µs | **44.4 µs** | 164.8 µs | 114.7 µs | 178.3 µs | 149.0 µs |
+| min | 2.1 µs | 3.5 µs | **1.2 µs** | 6.6 µs | 4.7 µs | 6.0 µs | 6.1 µs |
+
+ROS 2 is Jazzy (`rmw_cyclonedds_cpp`, `rmw_fastrtps_cpp` and `rmw_zenoh_cpp` respectively).
+
+- On the same transport, lwrcl has lower latency than ROS 2 at every percentile. At p50 it is about 4.6x lower with Zenoh, 4.3x with FastDDS and 2.2x with CycloneDDS.
+- Adaptive AUTOSAR (iceoryx) varied a lot between runs on this host (per-run p50 roughly 14–48 µs).
+
+The latency is low mainly because of how lwrcl is built:
+
+- All subscriptions of a node share one WaitSet, so the spin thread wakes once per message.
+- Callbacks are called directly from the spin thread, with no executor in between.
+- A per-node mutex keeps callbacks of the same node from running at the same time.
+
+### Size
+
+| Component | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | ROS 2 + CycloneDDS | ROS 2 + FastDDS | ROS 2 + Zenoh |
+|---|---:|---:|---:|---:|---:|---:|
+| Wrapper (`liblwrcl.so` / `librclcpp.so`) | 256 KB | 268 KB | 248 KB | 2.53 MB | 2.53 MB | 2.98 MB\* |
+| Transport runtime | 2.84 MB | 12.88 MB | 14.41 MB | 2.84 MB | 12.88 MB | 14.41 MB |
+| **Total** | **3.1 MB** | 13.1 MB | 14.7 MB | 5.4 MB | 15.4 MB | 17.4 MB |
+
+\* `librclcpp.so` (2.53 MB) plus `librmw_zenoh_cpp.so` (449 KB). All sizes are stripped.
+
+<details>
+<summary>Size per library and binary</summary>
+
+| File | Release | Stripped |
+|---|---:|---:|
+| `liblwrcl.so` (CycloneDDS) | 330 KB | 256 KB |
+| `liblwrcl.so` (FastDDS) | 344 KB | 268 KB |
+| `liblwrcl.so` (Zenoh) | 314 KB | 248 KB |
+| `liblwrcl.so` (Adaptive AUTOSAR) | 298 KB | 236 KB |
+| `libddsc.so` / `libddscxx.so` (CycloneDDS) | 1.88 MB / 1.56 MB | 1.67 MB / 1.17 MB |
+| `libfastdds.so` / `libfastcdr.so` (FastDDS) | 15.61 MB / 131 KB | 12.78 MB / 99 KB |
+| `libzenohc.so` (Zenoh) | 17.24 MB | 14.41 MB |
+| Benchmark executable (CycloneDDS / FastDDS / Zenoh) | 351 / 227 / 241 KB | 234 / 162 / 174 KB |
+
+</details>
+
+### Memory Usage
+
+A single running node on the FastDDS backend (`lat_lwrcl_fastdds`):
+
+| Metric | Value |
+|---|---:|
+| VmRSS (physical memory in use) | about 20.4 MB |
+| VmSize (virtual memory) | about 327 MB |
+
+VmSize is large because DDS reserves shared-memory segments.
+
+### Raw Transport Performance (CycloneDDS)
+
+CycloneDDS v11.1.0 + iceoryx without lwrcl (`ddsperf -L -D 5`):
+
+| Message size | Latency p50 / p99 | Throughput |
+|---|---:|---:|
+| 12 bytes | 5.2 µs / 15.2 µs | about 2.20 M msg/s (211 Mb/s) |
+| 32 bytes | 2.3 µs / 5.8 µs | about 2.58 M msg/s (661 Mb/s) |
+| 256 bytes | 2.5 µs / 17.3 µs | about 2.38 M msg/s (4.88 Gb/s) |
+
+### Build Time and Code Size
+
+A clean build of lwrcl itself (Debug, `$(nproc)` jobs) takes about 7.8 s with CycloneDDS, 8.4 s with FastDDS and 7.6 s with Zenoh.
+
+C/C++ source lines are listed below. Each backend also uses about 2,830 lines of shared code (`common/`).
+
+| Backend | Backend-specific | Total with shared code |
+|---|---:|---:|
+| CycloneDDS | about 3,500 | about 6,330 |
+| FastDDS | about 5,290 | about 8,120 |
+| RTI Connext DDS | about 3,420 | about 6,250 |
+| Zenoh | about 3,930 | about 6,760 |
+| vsomeip | about 2,970 | about 5,800 |
+| Adaptive AUTOSAR | about 3,400 | about 6,230 |
+
+### Reproducing
+
+```bash
+./benchmarks/latency/build_lwrcl.sh
+./benchmarks/latency/build_ros2.sh
+./benchmarks/latency/run_all.sh 10        # 10 runs, pinned to CPUs 0-15 by default (change with BENCH_CPUS)
+```
+
+See [benchmarks/latency/README.md](benchmarks/latency/README.md) for details.
+
+---
+
+## Feature Support
+
+| Feature | lwrcl | rclcpp |
+|---|:---:|:---:|
+| Node / namespace | ✅ | ✅ |
+| Publisher / subscription | ✅ | ✅ |
+| Service / client | ✅ | ✅ |
+| Timer (`create_timer` / `create_wall_timer`) | ✅ | ✅ |
+| Executors (single / multi-threaded), WaitSet | ✅ | ✅ |
+| QoS (history, reliability, durability) | ✅ (coverage depends on the backend) | ✅ |
+| QoS (deadline, lifespan, liveliness) | ⚠️ depends on the backend | ✅ |
+| QoS presets (`SensorDataQoS`, `ClockQoS`, …) | ✅ | ✅ |
+| Parameters (declare / get / set) | ✅ | ✅ |
+| Parameter files (YAML), `--ros-args -p` | ✅ | ✅ |
+| Time / Duration / Clock / Rate | ✅ | ✅ |
+| Simulation time (`use_sim_time`, `/clock`) | ✅ | ✅ |
+| Logging (`RCLCPP_DEBUG` to `RCLCPP_ERROR`) | ✅ | ✅ |
+| Serialization / deserialization | ✅ | ✅ |
+| Loaned messages (zero copy) | ⚠️ depends on the backend, type and transport | ✅ |
+| Intra-process communication | ✅ (via the transport) | ✅ |
+| tf2 / tf2_ros | ✅ | ✅ |
+| Lifecycle nodes | ❌ | ✅ |
+| Actions | ❌ | ✅ |
+| Components | ❌ | ✅ |
+| Topic statistics | ❌ | ✅ |
+
+---
+
+## Repository Layout
+
+```
+lwrcl/
+├── lwrcl/                       # the library
+│   ├── common/                  # shared by all backends (Clock, Timer, QoS, Parameter, rclcpp headers)
+│   ├── fastdds/ cyclonedds/ rtidds/ zenoh/ vsomeip/ adaptive-autosar/
+│   │                            # per-backend implementations (fastdds also has lwrcl_ffi for Dart)
+│   ├── tf2/ tf2_ros/            # coordinate transforms
+│   └── CMakeLists.txt
+├── data_types/src/              # ROS 2 compatible message types (submodules)
+│   ├── ros-data-types-cyclonedds/      # for CycloneDDS / Zenoh / vsomeip / Adaptive AUTOSAR
+│   ├── ros-data-types-for-fastdds/
+│   └── ros-data-types-for-rtidds/
+├── libraries/src/               # yaml-cpp (submodule) and others
+├── apps/                        # sample applications (apps/android is an Android Studio project)
+├── test/                        # gtest suites and per-backend runners
+├── benchmarks/latency/          # latency benchmarks
+├── scripts/                     # helper scripts, such as transport installers
+├── packages/lwrcl_dart/         # Dart / Flutter FFI bindings (experimental)
+├── build_all.sh  build_libraries.sh  build_data_types.sh  build_lwrcl.sh  build_apps.sh
+├── *_qnx.sh  *_android.sh       # QNX / Android build and deploy scripts
+└── run_smoke_local.sh
+```
+
+---
+
+## Dart / Flutter (Experimental)
+
+`packages/lwrcl_dart/` contains Dart FFI bindings (FastDDS backend). The FFI library isn't built by default; build it with:
 
 ```bash
 BUILD_FFI=ON ./build_lwrcl.sh fastdds install
 ```
 
-See `packages/lwrcl_dart/` for details.
-
 ---
 
 ## Related Projects
 
-- [Fast-DDS](https://github.com/eProsima/Fast-DDS) — DDS implementation by eProsima
-- [CycloneDDS](https://github.com/eclipse-cyclonedds/cyclonedds) — DDS implementation by Eclipse
-- [vsomeip](https://github.com/COVESA/vsomeip) — SOME/IP implementation by COVESA
-- [yaml-cpp](https://github.com/jbeder/yaml-cpp) — YAML parser
-- [geometry2](https://github.com/ros2/geometry2) — Original tf2/tf2_ros project
-
----
+- [Fast-DDS](https://github.com/eProsima/Fast-DDS): eProsima's DDS implementation
+- [CycloneDDS](https://github.com/eclipse-cyclonedds/cyclonedds): Eclipse DDS implementation
+- [Zenoh](https://github.com/eclipse-zenoh/zenoh-cpp): Eclipse Zenoh C++ API
+- [vsomeip](https://github.com/COVESA/vsomeip): COVESA SOME/IP implementation
+- [Adaptive-AUTOSAR](https://github.com/tatsuyai713/Adaptive-AUTOSAR): `ara::com` runtime
+- [yaml-cpp](https://github.com/jbeder/yaml-cpp): YAML parser
+- [geometry2](https://github.com/ros2/geometry2): origin of tf2 / tf2_ros
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE) for details.
+Apache License 2.0. See [LICENSE](LICENSE).
