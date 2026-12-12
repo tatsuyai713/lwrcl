@@ -119,7 +119,11 @@ start_routing_manager() {
 
     for _ in {1..200}; do
         if ! kill -0 "${ROUTING_MANAGER_PID}" 2>/dev/null; then
-            echo "[ERROR] routingmanagerd failed to start. See /tmp/lwrcl_test_vsomeip_routingmanagerd.log" >&2
+            local rc=0
+            wait "${ROUTING_MANAGER_PID}" 2>/dev/null || rc=$?
+            ROUTING_MANAGER_PID=""
+            echo "[ERROR] routingmanagerd failed to start (exit ${rc}). See /tmp/lwrcl_test_vsomeip_routingmanagerd.log" >&2
+            tail -n 8 /tmp/lwrcl_test_vsomeip_routingmanagerd.log 2>/dev/null | sed 's/^/[ERROR] routingmanagerd: /' >&2 || true
             return 1
         fi
         if grep -Eq "SOME/IP routing ready|Application\\(routingmanagerd, 0001\\) is initialized|Starting vsomeip application \"routingmanagerd\"" /tmp/lwrcl_test_vsomeip_routingmanagerd.log 2>/dev/null; then
