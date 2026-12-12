@@ -12,6 +12,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  CYCLONEDDS_VERSION: "11.1.0"
+  DDS_PREFIX: /opt/cyclonedds
   ZENOH_PREFIX: /opt/zenoh
   LWRCL_PREFIX: /opt/zenoh-libs
 
@@ -54,7 +56,30 @@ jobs:
           rustup show active-toolchain || rustup default stable
           cargo --version
 
-      # ── zenoh-c / zenoh-cpp / CDR + idlc ─────────────────────────────
+      # ── Cyclone DDS (idlc code generator only; no runtime dependency) ─
+      - name: Cache Cyclone DDS (idlc)
+        id: cache-cyclonedds
+        uses: actions/cache@v4
+        with:
+          path: /opt/cyclonedds
+          key: cyclonedds-${{ env.CYCLONEDDS_VERSION }}-noshm-${{ runner.os }}-${{ runner.arch }}-zenoh-v1
+
+      - name: Build & install Cyclone DDS (idlc)
+        if: steps.cache-cyclonedds.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          ./scripts/install_cyclonedds.sh \
+            --prefix "$DDS_PREFIX" \
+            --tag "${CYCLONEDDS_VERSION}" \
+            --cxx-tag "${CYCLONEDDS_VERSION}" \
+            --build-dir "$RUNNER_TEMP/dds_build" \
+            --disable-shm \
+            --skip-iceoryx \
+            --skip-system-deps \
+            --force
+          test -x "$DDS_PREFIX/bin/idlc"
+
+      # ── zenoh-c / zenoh-cpp / CDR ─────────────────────────────
       - name: Cache zenoh
         id: cache-zenoh
         uses: actions/cache@v4
@@ -74,6 +99,7 @@ jobs:
           sudo mkdir -p "$LWRCL_PREFIX"
           sudo chown "$(id -u):$(id -g)" "$LWRCL_PREFIX"
           echo "$ZENOH_PREFIX/bin" >> "$GITHUB_PATH"
+          echo "$DDS_PREFIX/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$ZENOH_PREFIX/lib:$LWRCL_PREFIX/lib" >> "$GITHUB_ENV"
           echo "DYLD_LIBRARY_PATH=$ZENOH_PREFIX/lib:$LWRCL_PREFIX/lib" >> "$GITHUB_ENV"
 

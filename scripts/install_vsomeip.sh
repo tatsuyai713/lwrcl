@@ -347,6 +347,7 @@ fi
 echo "--- Creating stub headers ---"
 
 # dds/features.hpp – Minimal feature flags for standalone CDR headers
+mkdir -p "${INSTALL_PREFIX}/include/dds"
 cat > "${INSTALL_PREFIX}/include/dds/features.hpp" << 'FEATURES_HPP'
 #ifndef __OMG_DDS_DDSCXX_FEATURES_HPP__
 #define __OMG_DDS_DDSCXX_FEATURES_HPP__
