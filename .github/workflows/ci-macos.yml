@@ -99,13 +99,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/vsomeip
-          key: macos-vsomeip-3.8.0-${{ runner.os }}-${{ runner.arch }}-v4
+          key: macos-vsomeip-3.8.0-${{ runner.os }}-${{ runner.arch }}-v5
 
       - name: Build & install vsomeip
         if: matrix.backend == 'vsomeip' || matrix.backend == 'adaptive-autosar'
         run: |
           if [ "${{ steps.cache-vsomeip.outputs.cache-hit }}" != "true" ] || [ ! -x "$VSOMEIP_PREFIX/bin/routingmanagerd" ]; then
-            ./scripts/install_vsomeip.sh --force
+            ./scripts/ci_run_annotated.sh "vsomeip build" ./scripts/install_vsomeip.sh --force
           fi
           test -x "$VSOMEIP_PREFIX/bin/routingmanagerd"
 
@@ -153,7 +153,7 @@ jobs:
 
       - name: Build & install lwrcl
         run: |
-          ./build_all.sh "${{ matrix.backend }}" install
+          ./scripts/ci_run_annotated.sh "lwrcl build" ./build_all.sh "${{ matrix.backend }}" install
 
       - name: Verify installed FastDDS runtime profile
         if: matrix.backend == 'fastdds'
@@ -194,10 +194,10 @@ jobs:
       - name: Run tests
         run: |
           case "${{ matrix.backend }}" in
-            fastdds) ./test/run_tests_fastdds.sh all ;;
-            cyclonedds) ./test/run_tests_cyclonedds.sh all ;;
-            vsomeip) ./test/run_tests_vsomeip.sh all ;;
-            adaptive-autosar) AUTOSAR_TEST_TIMEOUT=5 ./test/run_tests_adaptive_autosar.sh all ;;
+            fastdds) ./scripts/ci_run_annotated.sh "tests" ./test/run_tests_fastdds.sh all ;;
+            cyclonedds) ./scripts/ci_run_annotated.sh "tests" ./test/run_tests_cyclonedds.sh all ;;
+            vsomeip) ./scripts/ci_run_annotated.sh "tests" ./test/run_tests_vsomeip.sh all ;;
+            adaptive-autosar) AUTOSAR_TEST_TIMEOUT=5 ./scripts/ci_run_annotated.sh "tests" ./test/run_tests_adaptive_autosar.sh all ;;
           esac
 
       - name: Run Adaptive AUTOSAR smoke

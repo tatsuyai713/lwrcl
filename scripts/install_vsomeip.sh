@@ -170,36 +170,51 @@ git clone --depth 1 --branch "${VSOMEIP_TAG}" https://github.com/COVESA/vsomeip.
 cd vsomeip
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-    find implementation -type f -name '*.cpp' -exec perl -0pi -e '
-        s/pthread_setname_np\(pthread_self\(\),\s*/pthread_setname_np(/g;
-    ' {} +
-    perl -0pi -e '
-        s/#ifndef __QNX__\n#include "\.\.\/include\/credentials\.hpp"/#if !defined(__QNX__) && !defined(__APPLE__)\n#include "..\/include\/credentials.hpp"/;
-        s/#ifndef __QNX__(\n\s+if \(chmod\(_local\.path\(\)\.c_str\(\),)/#if !defined(__QNX__) && !defined(__APPLE__)$1/g;
-        s/#ifndef __QNX__(\n\s+auto its_host = endpoint_host_\.lock\(\);)/#if !defined(__QNX__) && !defined(__APPLE__)$1/;
-        s/#if VSOMEIP_BOOST_VERSION >= 106600\n\s+auto its_storage/#if VSOMEIP_BOOST_VERSION >= 106600 \&\& (defined(__linux__) || defined(ANDROID) || defined(__QNX__))\n        auto its_storage/;
-        s/std::placeholders::_1,\n\s+std::placeholders::_2,\n\s+std::placeholders::_3,\n\s+std::placeholders::_4/std::placeholders::_1,\n                std::placeholders::_2\n#if defined(__linux__) || defined(ANDROID) || defined(__QNX__)\n                ,\n                std::placeholders::_3,\n                std::placeholders::_4\n#endif/g;
-        s/void local_uds_server_endpoint_impl::connection::receive_cbk\(\n\s+boost::system::error_code const &_error, std::size_t _bytes,\n\s+std::uint32_t const &_uid, std::uint32_t const &_gid\)/void local_uds_server_endpoint_impl::connection::receive_cbk(\n        boost::system::error_code const &_error, std::size_t _bytes\n#if defined(__linux__) || defined(ANDROID) || defined(__QNX__)\n        ,\n        std::uint32_t const &_uid, std::uint32_t const &_gid\n#endif\n)/;
-        s/its_sec_client\.user = _uid;\n\s+its_sec_client\.group = _gid;/#if defined(__linux__) || defined(ANDROID) || defined(__QNX__)\n                    its_sec_client.user = _uid;\n                    its_sec_client.group = _gid;\n#else\n                    its_sec_client.user = ANY_UID;\n                    its_sec_client.group = ANY_GID;\n#endif/;
-        s/\nvoid local_uds_server_endpoint_impl::connection::set_bound_sec_client\(/ \n#if defined(__linux__) || defined(ANDROID) || defined(__QNX__)\nvoid local_uds_server_endpoint_impl::connection::set_bound_sec_client(/;
-        s/(void local_uds_server_endpoint_impl::connection::set_bound_sec_client\([\s\S]*?sec_client_ = _sec_client;\n}\n)/$1#endif\n/;
-    ' implementation/endpoints/src/local_uds_server_endpoint_impl.cpp
-    perl -0pi -e 's/defined\(__linux__\) \|\| defined\(ANDROID\) \|\| defined\(__QNX__\)/defined(__linux__) || defined(ANDROID) || defined(__QNX__) || defined(__APPLE__)/g' \
-        implementation/endpoints/src/tp*.cpp
-    perl -0pi -e '
-        s/#ifndef __QNX__\n#include "\.\.\/include\/credentials\.hpp"/#if !defined(__QNX__) && !defined(__APPLE__)\n#include "..\/include\/credentials.hpp"/;
-        s/#ifndef __QNX__/#if !defined(__QNX__) && !defined(__APPLE__)/g;
-    ' implementation/endpoints/src/local_uds_client_endpoint_impl.cpp
-    perl -0pi -e 's/#if defined\(__linux__\) \|\| defined\(__QNX__\)/#if defined(__linux__) || defined(__QNX__) || defined(__APPLE__)/g' \
-        implementation/endpoints/src/endpoint_impl.cpp
-    perl -0pi -e 's/defined\(__linux__\) \|\| defined\(ANDROID\) \|\| defined\(__QNX__\)/defined(__linux__) || defined(ANDROID) || defined(__QNX__) || defined(__APPLE__)/g' \
-        implementation/endpoints/src/client_endpoint_impl.cpp
-    perl -0pi -e 's/#ifdef __linux__/#if defined(__linux__) || defined(__APPLE__)/g' \
-        implementation/endpoints/src/server_endpoint_impl.cpp
-    perl -0pi -e 's/elseif\(\$\{CMAKE_SYSTEM_NAME\} MATCHES "QNX"\)\n    set\(USE_RT ""\)\nelse\(\)/elseif(\${CMAKE_SYSTEM_NAME} MATCHES "QNX")\n    set(USE_RT "")\nelseif(APPLE)\n    set (CMAKE_CXX_FLAGS "\${CMAKE_CXX_FLAGS} \${OS_CXX_FLAGS} -g \${OPTIMIZE} -std=c++14 \${NO_DEPRECATED}")\n    set(USE_RT "")\nelse()/;
-                  s/else \(\)\n    set_target_properties\(\$\{VSOMEIP_NAME\} PROPERTIES LINK_FLAGS "-Wl,-wrap,socket -Wl,-wrap,accept -Wl,-wrap,open"\)\nendif \(\)/elseif (NOT APPLE)\n    set_target_properties(\${VSOMEIP_NAME} PROPERTIES LINK_FLAGS "-Wl,-wrap,socket -Wl,-wrap,accept -Wl,-wrap,open")\nendif ()/;
-                  s/if\(NOT WIN32\)\n    target_link_options\(\$\{VSOMEIP_NAME\} PRIVATE "LINKER:-as-needed"\)\nendif\(\)/if(NOT WIN32 AND NOT APPLE)\n    target_link_options(\${VSOMEIP_NAME} PRIVATE "LINKER:-as-needed")\nendif()/;' \
-        CMakeLists.txt
+    # vsomeip 3.8 only tells Linux/QNX apart from Windows. On macOS, take the
+    # POSIX branch where the alternative is Windows-only code, and keep the
+    # generic (non-Linux) branch for Linux-only features: netlink,
+    # SO_BINDTODEVICE, TCP_USER_TIMEOUT, TIOCOUTQ, thread names and UNIX
+    # domain sockets (local routing falls back to TCP, as on Windows).
+    # Every patch must apply; a silent mismatch would only surface later as
+    # a compile error far away from the cause.
+    darwin_patch() {
+        local file="$1" expr="$2" before
+        before="$(shasum "${file}")"
+        perl -0pi -e "${expr}" "${file}"
+        if [[ "$(shasum "${file}")" == "${before}" ]]; then
+            echo "[ERROR] macOS patch did not apply to ${file} (vsomeip ${VSOMEIP_TAG})" >&2
+            exit 1
+        fi
+    }
+    LQ='#if defined\(__linux__\) \|\| defined\(__QNX__\)'
+    LQA='#if defined(__linux__) || defined(__QNX__) || defined(__APPLE__)'
+
+    # poll() instead of ::WSAPoll()
+    darwin_patch implementation/endpoints/src/tcp_server_endpoint_impl.cpp \
+        "s/${LQ}(\s+int ready_fds_count = ::poll)/${LQA}\$1/"
+    # <arpa/inet.h> instead of <Winsock2.h>
+    darwin_patch implementation/endpoints/src/tp.cpp "s/${LQ}(\s+#include <arpa\/inet\.h>)/${LQA}\$1/"
+    darwin_patch implementation/endpoints/src/tp_message.cpp "s/${LQ}(\s+#include <arpa\/inet\.h>)/${LQA}\$1/"
+    # POSIX headers
+    darwin_patch implementation/routing/src/routing_manager_impl.cpp "s/${LQ}(\s+#include <unistd\.h>)/${LQA}\$1/"
+    darwin_patch implementation/routing/src/routing_manager_client.cpp "s/${LQ}(\s+#include <unistd\.h>)/${LQA}\$1/"
+    darwin_patch implementation/configuration/include/internal.hpp.in "s/${LQ}(\s+#include <pthread\.h>)/${LQA}\$1/"
+    # No netlink on macOS: treat the interface and the SD route as up, as on
+    # Windows/QNX, so service discovery starts.
+    darwin_patch implementation/routing/src/routing_manager_impl.cpp \
+        's/#if defined\(_WIN32\) \|\| defined\(__QNX__\)(\s+if_state_running_ = true;)/#if defined(_WIN32) || defined(__QNX__) || defined(__APPLE__)$1/'
+
+    # CMake: no librt, no GNU ld -wrap/--as-needed, no libstdc++, no UDS sources
+    darwin_patch CMakeLists.txt \
+        's/(\nelse\(\)\n    set\(CMAKE_CXX_FLAGS "\$\{CMAKE_CXX_FLAGS\} \$\{OS_CXX_FLAGS\})/\nelseif(APPLE)\n    set(CMAKE_CXX_FLAGS "\${CMAKE_CXX_FLAGS} -g")\n    set(USE_RT "")$1/'
+    darwin_patch CMakeLists.txt \
+        's/    else \(\)(\n        # add syscall wrappers to deal with CLOEXEC \+ react on certain errors)/    elseif (NOT APPLE)$1/'
+    darwin_patch CMakeLists.txt \
+        's/if\(NOT WIN32\)(\n    target_link_options\(\$\{VSOMEIP_NAME\} PRIVATE "LINKER:-as-needed"\))/if(NOT WIN32 AND NOT APPLE)$1/'
+    darwin_patch CMakeLists.txt \
+        's/if \(WIN32\)(\nlist\(FILTER \$\{VSOMEIP_NAME\}_SRC EXCLUDE REGEX "\.\*uds\.\*"\))/if (WIN32 OR APPLE)$1/'
+    darwin_patch examples/routingmanagerd/CMakeLists.txt \
+        's/if \(CMAKE_CXX_COMPILER_ID MATCHES "Clang"\)/if (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT APPLE)/'
 fi
 
 mkdir -p build && cd build
