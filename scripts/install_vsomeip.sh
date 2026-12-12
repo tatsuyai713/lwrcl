@@ -201,12 +201,14 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     darwin_patch implementation/configuration/include/internal.hpp.in "s/${LQ}(\s+#include <pthread\.h>)/${LQA}\$1/"
     # UDP socket options: the UDP server uses them outside of Linux/QNX guards
     # (only #ifndef _WIN32), so declare and implement them on macOS too.
-    # SO_BINDTODEVICE does not exist there; setsockopt() then fails at run
-    # time, which only happens when a device is configured.
+    # SO_BINDTODEVICE and SO_RCVBUFFORCE do not exist there; the templates
+    # still name them, so define them as invalid options. setsockopt() would
+    # then fail at run time, which only happens when a device is configured
+    # (SO_RCVBUFFORCE is only used on Linux).
     darwin_patch implementation/endpoints/include/socket_options.hpp \
         "s/${LQ}(\s+#pragma once)/${LQA}\$1/"
     darwin_patch implementation/endpoints/include/socket_options.hpp \
-        's/(#include <sys\/time\.h>\n)/$1\n#if defined(__APPLE__) && !defined(SO_BINDTODEVICE)\n#define SO_BINDTODEVICE (-1)\n#endif\n/'
+        's/(#include <sys\/time\.h>\n)/$1\n#if defined(__APPLE__)\n#ifndef SO_BINDTODEVICE\n#define SO_BINDTODEVICE (-1)\n#endif\n#ifndef SO_RCVBUFFORCE\n#define SO_RCVBUFFORCE (-1)\n#endif\n#endif\n/'
     darwin_patch implementation/endpoints/include/udp_socket.hpp \
         "s/${LQ}(\s+virtual void set_option\(udp_bind_to_device)/${LQA}\$1/"
     darwin_patch implementation/endpoints/include/asio_udp_socket.hpp \
