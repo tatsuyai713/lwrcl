@@ -70,6 +70,7 @@ target_link_libraries(ffmpeg_image_transport_msgs
     ddsc
     ddscxx
     std_msgs
+    builtin_interfaces
 )
 
 set_target_properties(ffmpeg_image_transport_msgs PROPERTIES

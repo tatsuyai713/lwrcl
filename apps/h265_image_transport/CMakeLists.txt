@@ -70,6 +70,7 @@ target_link_libraries(h265_image_transport
     ddsc
     ddscxx
     std_msgs
+    builtin_interfaces
 )
 
 set_target_properties(h265_image_transport PROPERTIES
