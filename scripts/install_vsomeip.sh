@@ -217,6 +217,11 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     # Windows/QNX, so service discovery starts.
     darwin_patch implementation/routing/src/routing_manager_impl.cpp \
         's/#if defined\(_WIN32\) \|\| defined\(__QNX__\)(\s+if_state_running_ = true;)/#if defined(_WIN32) || defined(__QNX__) || defined(__APPLE__)$1/'
+    # The routing lock file's struct flock is initialized in Linux field
+    # order; macOS orders the fields differently (l_type would be 0 and
+    # fcntl fails), so routingmanagerd never becomes the routing manager.
+    darwin_patch implementation/utility/src/utility.cpp \
+        's/struct flock its_lock_data = \{F_WRLCK, SEEK_SET, 0, 0, 0\};/struct flock its_lock_data {};\n    its_lock_data.l_type = F_WRLCK;\n    its_lock_data.l_whence = SEEK_SET;/'
 
     # CMake: no librt, no GNU ld -wrap/--as-needed, no libstdc++, no UDS sources
     darwin_patch CMakeLists.txt \

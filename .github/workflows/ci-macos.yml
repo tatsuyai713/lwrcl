@@ -99,7 +99,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/vsomeip
-          key: macos-vsomeip-3.8.0-${{ runner.os }}-${{ runner.arch }}-v5
+          key: macos-vsomeip-3.8.0-${{ runner.os }}-${{ runner.arch }}-v6
 
       - name: Build & install vsomeip
         if: matrix.backend == 'vsomeip' || matrix.backend == 'adaptive-autosar'
