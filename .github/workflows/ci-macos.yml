@@ -109,13 +109,27 @@ jobs:
           fi
           test -x "$VSOMEIP_PREFIX/bin/routingmanagerd"
 
+      # Always build the latest Adaptive-AUTOSAR: pin this run to the current
+      # head of ADAPTIVE_AUTOSAR_REF and key the caches on that commit, so a
+      # new upstream commit invalidates them.
+      - name: Resolve Adaptive-AUTOSAR revision
+        id: autosar-rev
+        if: matrix.backend == 'adaptive-autosar'
+        run: |
+          set -euo pipefail
+          sha="$(git ls-remote https://github.com/tatsuyai713/Adaptive-AUTOSAR.git "refs/heads/${ADAPTIVE_AUTOSAR_REF}" | cut -f1)"
+          test -n "$sha"
+          echo "Adaptive-AUTOSAR ${ADAPTIVE_AUTOSAR_REF} = $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "ADAPTIVE_AUTOSAR_SHA=$sha" >> "$GITHUB_ENV"
+
       - name: Cache Adaptive AUTOSAR runtime
         if: matrix.backend == 'adaptive-autosar'
         id: cache-adaptive-autosar
         uses: actions/cache@v4
         with:
           path: /opt/autosar-ap
-          key: macos-adaptive-autosar-${{ env.ADAPTIVE_AUTOSAR_REF }}-${{ runner.os }}-${{ runner.arch }}-v3
+          key: macos-adaptive-autosar-${{ steps.autosar-rev.outputs.sha }}-${{ runner.os }}-${{ runner.arch }}-v4
 
       - name: Build & install Adaptive AUTOSAR runtime
         if: matrix.backend == 'adaptive-autosar'
@@ -126,7 +140,9 @@ jobs:
             mkdir -p "$WORK"
             cd "$WORK"
             if [ ! -d Adaptive-AUTOSAR ]; then
-              git clone --depth 1 --branch "$ADAPTIVE_AUTOSAR_REF" https://github.com/tatsuyai713/Adaptive-AUTOSAR.git
+              git init -q Adaptive-AUTOSAR
+              git -C Adaptive-AUTOSAR fetch -q --depth 1 https://github.com/tatsuyai713/Adaptive-AUTOSAR.git "$ADAPTIVE_AUTOSAR_SHA"
+              git -C Adaptive-AUTOSAR checkout -q FETCH_HEAD
             fi
             cd Adaptive-AUTOSAR
             "$GITHUB_WORKSPACE/scripts/ci_run_annotated.sh" "autosar build" ./scripts/build_and_install_autosar_ap.sh \

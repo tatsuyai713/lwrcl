@@ -37,6 +37,19 @@ jobs:
             libopencv-dev \
             python3 python3-pip
 
+      # Always build the latest Adaptive-AUTOSAR: pin this run to the current
+      # head of ADAPTIVE_AUTOSAR_REF and key the caches on that commit, so a
+      # new upstream commit invalidates them.
+      - name: Resolve Adaptive-AUTOSAR revision
+        id: autosar-rev
+        run: |
+          set -euo pipefail
+          sha="$(git ls-remote https://github.com/tatsuyai713/Adaptive-AUTOSAR.git "refs/heads/${ADAPTIVE_AUTOSAR_REF}" | cut -f1)"
+          test -n "$sha"
+          echo "Adaptive-AUTOSAR ${ADAPTIVE_AUTOSAR_REF} = $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "ADAPTIVE_AUTOSAR_SHA=$sha" >> "$GITHUB_ENV"
+
       - name: Cache middleware stack
         id: cache-middleware-stack
         uses: actions/cache@v4
@@ -45,7 +58,7 @@ jobs:
             /opt/cyclonedds
             /opt/iceoryx
             /opt/vsomeip
-          key: adaptive-autosar-middleware-${{ env.ADAPTIVE_AUTOSAR_REF }}-ubuntu2404-v2
+          key: adaptive-autosar-middleware-${{ steps.autosar-rev.outputs.sha }}-ubuntu2404-v3
 
       - name: Build & install middleware stack (Adaptive-AUTOSAR script)
         run: |
@@ -54,7 +67,9 @@ jobs:
             WORK="$RUNNER_TEMP/adaptive_autosar_build"
             mkdir -p "$WORK" && cd "$WORK"
             if [ ! -d Adaptive-AUTOSAR ]; then
-              git clone --depth 1 --branch ${ADAPTIVE_AUTOSAR_REF} https://github.com/tatsuyai713/Adaptive-AUTOSAR.git
+              git init -q Adaptive-AUTOSAR
+              git -C Adaptive-AUTOSAR fetch -q --depth 1 https://github.com/tatsuyai713/Adaptive-AUTOSAR.git "$ADAPTIVE_AUTOSAR_SHA"
+              git -C Adaptive-AUTOSAR checkout -q FETCH_HEAD
             fi
             cd Adaptive-AUTOSAR
             ./scripts/install_middleware_stack.sh \
@@ -73,7 +88,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/autosar-ap
-          key: adaptive-autosar-runtime-${{ env.ADAPTIVE_AUTOSAR_REF }}-ubuntu2404-v5
+          key: adaptive-autosar-runtime-${{ steps.autosar-rev.outputs.sha }}-ubuntu2404-v6
 
       - name: Build & install Adaptive AUTOSAR runtime
         run: |
@@ -82,7 +97,9 @@ jobs:
             WORK="$RUNNER_TEMP/adaptive_autosar_build"
             mkdir -p "$WORK" && cd "$WORK"
             if [ ! -d Adaptive-AUTOSAR ]; then
-              git clone --depth 1 --branch ${ADAPTIVE_AUTOSAR_REF} https://github.com/tatsuyai713/Adaptive-AUTOSAR.git
+              git init -q Adaptive-AUTOSAR
+              git -C Adaptive-AUTOSAR fetch -q --depth 1 https://github.com/tatsuyai713/Adaptive-AUTOSAR.git "$ADAPTIVE_AUTOSAR_SHA"
+              git -C Adaptive-AUTOSAR checkout -q FETCH_HEAD
             fi
             cd Adaptive-AUTOSAR
             ./scripts/build_and_install_autosar_ap.sh \
