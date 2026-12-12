@@ -199,6 +199,18 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     darwin_patch implementation/routing/src/routing_manager_impl.cpp "s/${LQ}(\s+#include <unistd\.h>)/${LQA}\$1/"
     darwin_patch implementation/routing/src/routing_manager_client.cpp "s/${LQ}(\s+#include <unistd\.h>)/${LQA}\$1/"
     darwin_patch implementation/configuration/include/internal.hpp.in "s/${LQ}(\s+#include <pthread\.h>)/${LQA}\$1/"
+    # UDP socket options: the UDP server uses them outside of Linux/QNX guards
+    # (only #ifndef _WIN32), so declare and implement them on macOS too.
+    # SO_BINDTODEVICE does not exist there; setsockopt() then fails at run
+    # time, which only happens when a device is configured.
+    darwin_patch implementation/endpoints/include/socket_options.hpp \
+        "s/${LQ}(\s+#pragma once)/${LQA}\$1/"
+    darwin_patch implementation/endpoints/include/socket_options.hpp \
+        's/(#include <sys\/time\.h>\n)/$1\n#if defined(__APPLE__) && !defined(SO_BINDTODEVICE)\n#define SO_BINDTODEVICE (-1)\n#endif\n/'
+    darwin_patch implementation/endpoints/include/udp_socket.hpp \
+        "s/${LQ}(\s+virtual void set_option\(udp_bind_to_device)/${LQA}\$1/"
+    darwin_patch implementation/endpoints/include/asio_udp_socket.hpp \
+        "s/${LQ}(\s+void set_option\(udp_bind_to_device)/${LQA}\$1/"
     # No netlink on macOS: treat the interface and the SD route as up, as on
     # Windows/QNX, so service discovery starts.
     darwin_patch implementation/routing/src/routing_manager_impl.cpp \
@@ -221,7 +233,8 @@ mkdir -p build && cd build
 
 CMAKE_EXTRA_ARGS=()
 if [[ "$(uname -s)" == "Darwin" ]]; then
-    CMAKE_CXX_FLAGS_EXTRA="-DVSOMEIP_INTERNAL_BASE_PORT=51234 -DIPV6_PKTINFO=0 -DIPV6_RECVPKTINFO=0"
+    # __APPLE_USE_RFC_3542 exposes IPV6_PKTINFO / IPV6_RECVPKTINFO
+    CMAKE_CXX_FLAGS_EXTRA="-DVSOMEIP_INTERNAL_BASE_PORT=51234 -D__APPLE_USE_RFC_3542"
 else
     CMAKE_CXX_FLAGS_EXTRA="-Wno-stringop-overflow"
 fi
