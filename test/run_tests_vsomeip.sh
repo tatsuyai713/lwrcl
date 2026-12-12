@@ -30,6 +30,19 @@ export PATH="${VSOMEIP_PREFIX}/bin:${DDS_PREFIX}/bin:${PATH}"
 export VSOMEIP_CONFIGURATION="${SCRIPT_DIR}/vsomeip-test.json"
 
 # ---------------------------------------------------------------------------
+# GNU timeout is not available on macOS by default.
+run_with_timeout() {
+    local seconds="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "${seconds}" "$@"
+    elif command -v gtimeout >/dev/null 2>&1; then
+        gtimeout "${seconds}" "$@"
+    else
+        perl -e 'alarm shift; exec @ARGV or die "exec $ARGV[0]: $!\n"' "${seconds}" "$@"
+    fi
+}
+
 cleanup_runtime() {
     if [ -n "${ROUTING_MANAGER_PID}" ] && kill -0 "${ROUTING_MANAGER_PID}" 2>/dev/null; then
         kill -TERM "${ROUTING_MANAGER_PID}" 2>/dev/null || true
@@ -202,10 +215,17 @@ do_run() {
                 log="${log//\//_}"
 
                 echo "== RUN ${test_name} --gtest_filter=${filter}"
-                if start_routing_manager "${total}" && timeout "${VSOMEIP_TEST_TIMEOUT}" "./${test_name}" "--gtest_filter=${filter}" > "$log" 2>&1; then
+                rc=0
+                if start_routing_manager "${total}"; then
+                    run_with_timeout "${VSOMEIP_TEST_TIMEOUT}" "./${test_name}" "--gtest_filter=${filter}" > "$log" 2>&1 || rc=$?
+                else
+                    rc=1
+                fi
+                if [ "${rc}" -eq 0 ]; then
                     echo "[ OK ] ${filter}"
                 else
                     echo "[FAIL] ${filter}"
+                    echo "[ERROR] ${filter} failed (exit ${rc}): $(tail -n 1 "$log" 2>/dev/null)"
                     echo "       log: ${log}"
                     sed -n '1,220p' "$log" 2>/dev/null || true
                     RESULT=1
