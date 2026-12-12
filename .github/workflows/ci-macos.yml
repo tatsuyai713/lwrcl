@@ -129,7 +129,7 @@ jobs:
               git clone --depth 1 --branch "$ADAPTIVE_AUTOSAR_REF" https://github.com/tatsuyai713/Adaptive-AUTOSAR.git
             fi
             cd Adaptive-AUTOSAR
-            ./scripts/build_and_install_autosar_ap.sh \
+            "$GITHUB_WORKSPACE/scripts/ci_run_annotated.sh" "autosar build" ./scripts/build_and_install_autosar_ap.sh \
               --prefix "$AUTOSAR_AP_PREFIX" \
               --build-dir build-ci \
               --without-platform-app \
