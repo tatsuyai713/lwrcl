@@ -2,13 +2,14 @@
 
 [English](README.md)
 
-`meta-lwrcl` は、lwrcl と、lwrcl が使うミドルウェアをビルドする Yocto レイヤです。対応バックエンドは次の 3 つです。
+`meta-lwrcl` は、lwrcl と、lwrcl が使うミドルウェアをビルドする Yocto レイヤです。対応バックエンドは次の 4 つです。
 
 | レシピ | バックエンド | インストール先 |
 |---|---|---|
 | `lwrcl-cyclonedds` | Cyclone DDS 11.1.0 + iceoryx 2.0.8（共有メモリによるゼロコピー） | `/opt/cyclonedds-libs` |
 | `lwrcl-fastdds` | Fast DDS 3.6.3 | `/opt/fast-dds-libs` |
 | `lwrcl-zenoh` | zenoh-c / zenoh-cpp 1.10.1 | `/opt/zenoh-libs`（zenoh 本体は `/opt/zenoh`） |
+| `lwrcl-native-ipc` | Native IPC（UDS・共有メモリ） | `/opt/native-libs` |
 
 ミドルウェアのバージョンは lwrcl のインストールスクリプト（`scripts/install_*.sh`）と同じです。Yocto のイメージでも、Linux・macOS・QNX と同じ構成で動きます。
 
@@ -32,7 +33,7 @@ pip install kas
 kas build yocto/kas/lwrcl-qemuarm64.yml
 ```
 
-`qemuarm64`・`nodistro` 向けに、3 つの lwrcl レシピをビルドします。
+`qemuarm64`・`nodistro` 向けに、4 つの lwrcl レシピをビルドします。
 
 ## 既存のビルド環境に追加する
 
@@ -53,6 +54,7 @@ lwrcl のレシピは、レイヤが置かれている lwrcl のチェックア�
 | レシピ | ビルドするもの |
 |---|---|
 | `lwrcl-cyclonedds`、`lwrcl-fastdds`、`lwrcl-zenoh` | `libraries/`（yaml-cpp、tf2 など）、`data_types/`（ROS のメッセージ型）、`lwrcl/` の 3 段階。`build_all.sh` と同じ手順です |
+| `lwrcl-native-ipc` | yaml-cpp、IDL 生成型、単体 CDR、`liblwrcl_native.so`。アプリは Native 配下のメッセージライブラリと `-llwrcl_native` をリンクします。 |
 | `cyclonedds`、`cyclonedds-cxx` | Cyclone DDS の C と C++。ターゲット向けには iceoryx の PSMX プラグイン（`psmx_iox`）も入ります。native 版は `idlc` と C++ の生成器を提供します |
 | `iceoryx`、`cpptoml` | iceoryx 2.0.8。`iceoryx-roudi` パッケージに `iox-roudi` と、その systemd ユニット・SysV init スクリプトが入ります |
 | `fastdds`、`fastcdr`、`foonathan-memory`、`fastdds-tinyxml2` | Fast DDS 3.6.3 と、インストールスクリプトが使う依存ライブラリ |
@@ -79,7 +81,7 @@ qemuarm64 のビルド結果を GitHub Container Registry で公開している�
 
 | イメージ | 中身 |
 |---|---|
-| `ghcr.io/tatsuyai713/lwrcl-yocto` | 実行用ルートファイルシステム（linux/arm64、圧縮で約 66MB）。3 つのバックエンドと `iox-roudi` 入り |
+| `ghcr.io/tatsuyai713/lwrcl-yocto` | 実行用ルートファイルシステム（linux/arm64）。4 つのバックエンドと `iox-roudi` 入り |
 | `ghcr.io/tatsuyai713/lwrcl-yocto-sdk` | SDK を `/opt/lwrcl-sdk` にインストールし、環境を読み込み済みの Ubuntu 24.04（linux/amd64、約 5GB） |
 
 タグは `latest` と、ビルドしたコミットを表す `wrynose-<commit>` です。
@@ -111,13 +113,13 @@ docker build -f <lwrcl>/yocto/docker/Dockerfile.sdk -t ghcr.io/tatsuyai713/lwrcl
 
 ## コンテナと開発環境
 
-`lwrcl-image` は、3 つのバックエンドと `iox-roudi` を入れた小さなイメージです。
+`lwrcl-image` は、4 つのバックエンドと `iox-roudi` を入れた小さなイメージです。
 
 ```bash
 kas build yocto/kas/lwrcl-qemuarm64.yml    # または bitbake lwrcl-image
 ```
 
-ディスクイメージに加えて、ルートファイルシステムを `tmp/deploy/images/<machine>/lwrcl-image-<machine>.rootfs.tar.zst`（qemuarm64 で約 66MB、展開後 210MB）として出力します。docker や podman で、ターゲットのアーキテクチャのイメージとして取り込めます。
+ディスクイメージに加えて、ルートファイルシステムを `tmp/deploy/images/<machine>/lwrcl-image-<machine>.rootfs.tar.zst`として出力します。docker や podman で、ターゲットのアーキテクチャのイメージとして取り込めます。
 
 ```bash
 zstd -dc lwrcl-image-qemuarm64.rootfs.tar.zst | docker import --platform linux/arm64 - lwrcl:yocto
@@ -136,6 +138,15 @@ P=$OECORE_TARGET_SYSROOT/opt/cyclonedds-libs
 $CXX -std=c++17 main.cpp -I$P/include -I$OECORE_TARGET_SYSROOT/usr/include/ddscxx \
     -L$P/lib -llwrcl -lstd_msgs -lbuiltin_interfaces -lddscxx -lddsc \
     -Wl,-rpath-link,$P/lib -Wl,-rpath,/opt/cyclonedds-libs/lib -o app
+```
+
+Native IPC で String を使う場合は、同じ SDK 環境で次のようにビルドします。
+
+```bash
+P=$OECORE_TARGET_SYSROOT/opt/native-libs
+$CXX -std=c++17 -pthread main.cpp -I$P/include -L$P/lib \
+    -llwrcl_native -lstd_msgs -lbuiltin_interfaces -lyaml-cpp -llwrcl_cdr \
+    -Wl,-rpath-link,$P/lib -Wl,-rpath,/opt/native-libs/lib -o app
 ```
 
 別のビルドディレクトリや CI のコンテナでビルド結果を再利用するときは、`DL_DIR`（ソース、約 10GB）と `SSTATE_DIR`（ビルド結果、SDK を含めて約 7.5GB）を共有します。`tmp/`（20〜45GB）は不要で、BitBake が shared state から復元します。

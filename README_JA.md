@@ -61,7 +61,7 @@ DDS バックエンドと Zenoh バックエンドは、ROS 2 のノードとそ
 
 | バックエンド | 通信方式 | ROS 2 との直接通信 | 対応プラットフォーム | インストール先 |
 |---|---|---|---|---|
-| **Native** | IPC (UDS / SHM) | ❌ | Linux | `/opt/native-libs` |
+| **Native** | IPC (UDS / SHM) | ❌ | Linux / Yocto | `/opt/native-libs` |
 | **CycloneDDS** | DDS/RTPS（iceoryx による共有メモリ可） | ✅ | Linux / macOS / QNX / Yocto | `/opt/cyclonedds-libs` |
 | **FastDDS** | DDS/RTPS（共有メモリ・DataSharing 可） | ✅ | Linux / macOS / QNX / Android / Yocto | `/opt/fast-dds-libs` |
 | **RTI Connext DDS** | DDS/RTPS（商用、ライセンス必要） | ✅ | Linux x86_64（7.3.0 で確認） | `/opt/rtidds-libs` |
@@ -270,7 +270,7 @@ Android では `RCLCPP_*` のログが logcat にも出力されます（タグ�
 
 ### Yocto
 
-`yocto/meta-lwrcl` は Yocto 6.0（wrynose）向けのレイヤです。CycloneDDS（iceoryx 付き）・FastDDS・Zenoh の各バックエンドと、そのミドルウェアのレシピを、インストールスクリプトと同じバージョンで提供します。
+`yocto/meta-lwrcl` は Yocto 6.0（wrynose）向けのレイヤです。CycloneDDS（iceoryx 付き）・FastDDS・Native IPC・Zenoh の各バックエンドと、そのミドルウェアのレシピを、インストールスクリプトと同じバージョンで提供します。
 
 ```bash
 kas build yocto/kas/lwrcl-qemuarm64.yml

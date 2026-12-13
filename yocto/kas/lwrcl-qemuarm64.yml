@@ -17,6 +17,7 @@ target:
   - lwrcl-cyclonedds
   - lwrcl-fastdds
   - lwrcl-zenoh
+  - lwrcl-native-ipc
 
 repos:
   lwrcl:

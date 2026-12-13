@@ -61,7 +61,7 @@ The DDS and Zenoh backends talk to ROS 2 nodes directly.
 
 | Backend | Transport | Direct ROS 2 interop | Platforms | Install prefix |
 |---|---|---|---|---|
-| **Native** | IPC (UDS / SHM) | ❌ | Linux | `/opt/native-libs` |
+| **Native** | IPC (UDS / SHM) | ❌ | Linux / Yocto | `/opt/native-libs` |
 | **CycloneDDS** | DDS/RTPS (optional shared memory via iceoryx) | ✅ | Linux / macOS / QNX / Yocto | `/opt/cyclonedds-libs` |
 | **FastDDS** | DDS/RTPS (optional shared memory / DataSharing) | ✅ | Linux / macOS / QNX / Android / Yocto | `/opt/fast-dds-libs` |
 | **RTI Connext DDS** | DDS/RTPS (commercial, license required) | ✅ | Linux x86_64 (verified with 7.3.0) | `/opt/rtidds-libs` |
@@ -270,7 +270,7 @@ To run the steps one at a time, use the scripts that mirror the QNX ones: `build
 
 ### Yocto
 
-`yocto/meta-lwrcl` is a Yocto 6.0 (wrynose) layer with recipes for the CycloneDDS (with iceoryx), FastDDS and Zenoh backends and their middleware, at the versions the install scripts use.
+`yocto/meta-lwrcl` is a Yocto 6.0 (wrynose) layer with recipes for the CycloneDDS (with iceoryx), FastDDS, Native IPC and Zenoh backends and their middleware, at the versions the install scripts use.
 
 ```bash
 kas build yocto/kas/lwrcl-qemuarm64.yml

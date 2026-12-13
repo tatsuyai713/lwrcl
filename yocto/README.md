@@ -2,13 +2,14 @@
 
 [日本語](README_JA.md)
 
-`meta-lwrcl` is a Yocto layer that builds lwrcl and the middleware it runs on. It covers three backends:
+`meta-lwrcl` is a Yocto layer that builds lwrcl and the middleware it runs on. It covers four backends:
 
 | Recipe | Backend | Installed to |
 |---|---|---|
 | `lwrcl-cyclonedds` | Cyclone DDS 11.1.0 + iceoryx 2.0.8 (shared-memory zero copy) | `/opt/cyclonedds-libs` |
 | `lwrcl-fastdds` | Fast DDS 3.6.3 | `/opt/fast-dds-libs` |
 | `lwrcl-zenoh` | zenoh-c / zenoh-cpp 1.10.1 | `/opt/zenoh-libs` (zenoh in `/opt/zenoh`) |
+| `lwrcl-native-ipc` | Native IPC (UDS and shared memory) | `/opt/native-libs` |
 
 The middleware versions are the ones lwrcl's install scripts (`scripts/install_*.sh`) use, so a Yocto image runs the same stack as the Linux, macOS and QNX builds.
 
@@ -32,7 +33,7 @@ pip install kas
 kas build yocto/kas/lwrcl-qemuarm64.yml
 ```
 
-This builds the three lwrcl recipes for `qemuarm64` with `nodistro`.
+This builds the four lwrcl recipes for `qemuarm64` with `nodistro`.
 
 ## Adding the layer to an existing build
 
@@ -53,6 +54,7 @@ The lwrcl recipes build the lwrcl checkout the layer lives in (`yocto/meta-lwrcl
 | Recipe | What it builds |
 |---|---|
 | `lwrcl-cyclonedds`, `lwrcl-fastdds`, `lwrcl-zenoh` | `libraries/` (yaml-cpp, tf2 and so on), `data_types/` (ROS message types) and `lwrcl/`, the same three steps as `build_all.sh` |
+| `lwrcl-native-ipc` | yaml-cpp, IDL-generated types, standalone CDR and `liblwrcl_native.so`. Link with `-llwrcl_native` and the message libraries from the Native prefix. |
 | `cyclonedds`, `cyclonedds-cxx` | Cyclone DDS C and C++. The target build has the iceoryx PSMX plug-in (`psmx_iox`). The native build provides `idlc` and the C++ generator. |
 | `iceoryx`, `cpptoml` | iceoryx 2.0.8. The `iceoryx-roudi` package holds `iox-roudi` with a systemd unit and a SysV init script. |
 | `fastdds`, `fastcdr`, `foonathan-memory`, `fastdds-tinyxml2` | Fast DDS 3.6.3 and the dependencies its install script uses |
@@ -79,7 +81,7 @@ The qemuarm64 build is published on the GitHub Container Registry, so you do not
 
 | Image | Contents |
 |---|---|
-| `ghcr.io/tatsuyai713/lwrcl-yocto` | Runtime root file system (linux/arm64, about 66 MB compressed) with the three backends and `iox-roudi` |
+| `ghcr.io/tatsuyai713/lwrcl-yocto` | Runtime root file system (linux/arm64) with the four backends and `iox-roudi` |
 | `ghcr.io/tatsuyai713/lwrcl-yocto-sdk` | Ubuntu 24.04 (linux/amd64) with the SDK installed in `/opt/lwrcl-sdk` and its environment loaded (about 5 GB) |
 
 Tags: `latest` and `wrynose-<commit>` for the commit the images were built from.
@@ -111,13 +113,13 @@ Tag both images `latest` as well and `docker push` them.
 
 ## Containers and development environments
 
-`lwrcl-image` is a small image with the three backends and `iox-roudi`:
+`lwrcl-image` is a small image with the four backends and `iox-roudi`:
 
 ```bash
 kas build yocto/kas/lwrcl-qemuarm64.yml    # or: bitbake lwrcl-image
 ```
 
-Besides the disk image it writes the root file system as `tmp/deploy/images/<machine>/lwrcl-image-<machine>.rootfs.tar.zst` (about 66 MB, 210 MB unpacked for qemuarm64), which docker or podman can import as an image of the target architecture:
+Besides the disk image it writes the root file system as `tmp/deploy/images/<machine>/lwrcl-image-<machine>.rootfs.tar.zst`, which docker or podman can import as an image of the target architecture:
 
 ```bash
 zstd -dc lwrcl-image-qemuarm64.rootfs.tar.zst | docker import --platform linux/arm64 - lwrcl:yocto
@@ -136,6 +138,15 @@ P=$OECORE_TARGET_SYSROOT/opt/cyclonedds-libs
 $CXX -std=c++17 main.cpp -I$P/include -I$OECORE_TARGET_SYSROOT/usr/include/ddscxx \
     -L$P/lib -llwrcl -lstd_msgs -lbuiltin_interfaces -lddscxx -lddsc \
     -Wl,-rpath-link,$P/lib -Wl,-rpath,/opt/cyclonedds-libs/lib -o app
+```
+
+For a Native IPC application using String, use the same SDK environment and the Native prefix.
+
+```bash
+P=$OECORE_TARGET_SYSROOT/opt/native-libs
+$CXX -std=c++17 -pthread main.cpp -I$P/include -L$P/lib \
+    -llwrcl_native -lstd_msgs -lbuiltin_interfaces -lyaml-cpp -llwrcl_cdr \
+    -Wl,-rpath-link,$P/lib -Wl,-rpath,/opt/native-libs/lib -o app
 ```
 
 To reuse the build in another build directory or a CI container, share `DL_DIR` (sources, about 10 GB) and `SSTATE_DIR` (build results, about 7.5 GB including the SDK). `tmp/` (20–45 GB) is not needed: BitBake restores it from the shared state.
