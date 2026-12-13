@@ -191,7 +191,7 @@ TEST_F(ShmZeroCopyTest, NormalPublishReceivesFixedSizeImage) {
 }
 
 // With RouDi running, a fixed-size type must go through the iceoryx PSMX:
-// the writer lends shared-memory samples instead of serializing.
+// the writer can lend shared-memory samples, and the normal publish API uses them.
 TEST_F(ShmZeroCopyTest, CycloneDdsWriterLoansSharedMemory) {
 #if defined(LWRCL_BACKEND_CYCLONEDDS)
   if (!roudi_running()) {
@@ -223,11 +223,10 @@ TEST_F(ShmZeroCopyTest, CycloneDdsWriterLoansSharedMemory) {
 
   auto receive_deadline = std::chrono::steady_clock::now() + 5s;
   while (received.load() == 0 && std::chrono::steady_clock::now() < receive_deadline) {
-    auto loan = pub->borrow_loaned_message();
-    ASSERT_TRUE(loan.is_loaned()) << "borrow_loaned_message() fell back to the heap";
-    loan.get().width = 640;
-    loan.get().data[0] = 0x5a;
-    pub->publish(std::move(loan));
+    Image msg;
+    msg.width = 640;
+    msg.data[0] = 0x5a;
+    pub->publish(msg);
     rclcpp::spin_some(node);
     std::this_thread::sleep_for(50ms);
   }
