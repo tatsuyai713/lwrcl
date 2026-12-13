@@ -14,6 +14,12 @@
 #include <thread>
 #include <vector>
 
+#if defined(LWRCL_BACKEND_CYCLONEDDS)
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
+
 #include "fixedsized_msgs/msg/fixed_image_vga_mono8.hpp"
 #include "rclcpp/rclcpp.hpp"
 
@@ -63,6 +69,22 @@ std::string first_readable_path(const std::vector<std::string>& candidates) {
   }
   return "";
 }
+
+#if defined(LWRCL_BACKEND_CYCLONEDDS)
+bool roudi_running() {
+  const int fd = ::socket(AF_UNIX, SOCK_DGRAM, 0);
+  if (fd < 0) {
+    return false;
+  }
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  const std::string path = "/tmp/roudi";
+  path.copy(addr.sun_path, sizeof(addr.sun_path) - 1);
+  const bool running = ::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0;
+  ::close(fd);
+  return running;
+}
+#endif
 
 }  // namespace
 
@@ -166,4 +188,51 @@ TEST_F(ShmZeroCopyTest, NormalPublishReceivesFixedSizeImage) {
   EXPECT_GE(received.load(), 1);
   EXPECT_EQ(rx_width, 640u);
   EXPECT_EQ(rx_first_byte, 0x42u);
+}
+
+// With RouDi running, a fixed-size type must go through the iceoryx PSMX:
+// the writer lends shared-memory samples instead of serializing.
+TEST_F(ShmZeroCopyTest, CycloneDdsWriterLoansSharedMemory) {
+#if defined(LWRCL_BACKEND_CYCLONEDDS)
+  if (!roudi_running()) {
+    GTEST_SKIP() << "iceoryx RouDi is not running";
+  }
+  using Image = fixedsized_msgs::msg::FixedImageVgaMono8;
+
+  auto node = rclcpp::Node::make_shared("shm_loan_test");
+  std::atomic<int> received{0};
+  auto sub = node->create_subscription<Image>(
+      "shm_loan_image", rclcpp::SensorDataQoS(),
+      [&](Image::SharedPtr msg) {
+        if (msg->data[0] == 0x5a) {
+          received++;
+        }
+      });
+  auto pub = node->create_publisher<Image>("shm_loan_image", rclcpp::SensorDataQoS());
+
+  ASSERT_TRUE(pub->is_native_loan_supported())
+      << "CycloneDDS did not enable the iceoryx PSMX for a fixed-size type (CYCLONEDDS_URI="
+      << env_value("CYCLONEDDS_URI") << ")";
+
+  auto discovery_deadline = std::chrono::steady_clock::now() + 5s;
+  while ((pub->get_subscription_count() == 0 || sub->get_publisher_count() == 0) &&
+         std::chrono::steady_clock::now() < discovery_deadline) {
+    rclcpp::spin_some(node);
+    std::this_thread::sleep_for(50ms);
+  }
+
+  auto receive_deadline = std::chrono::steady_clock::now() + 5s;
+  while (received.load() == 0 && std::chrono::steady_clock::now() < receive_deadline) {
+    auto loan = pub->borrow_loaned_message();
+    ASSERT_TRUE(loan.is_loaned()) << "borrow_loaned_message() fell back to the heap";
+    loan.get().width = 640;
+    loan.get().data[0] = 0x5a;
+    pub->publish(std::move(loan));
+    rclcpp::spin_some(node);
+    std::this_thread::sleep_for(50ms);
+  }
+  EXPECT_GE(received.load(), 1);
+#else
+  GTEST_SKIP() << "CycloneDDS only";
+#endif
 }

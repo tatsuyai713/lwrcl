@@ -417,7 +417,7 @@ if [[ "${ENABLE_SHM}" == "ON" ]]; then
   <Domain Id="any">
     <General>
       <Interfaces>
-        <PubSubMessageExchange name="iox" library="psmx_iox" config="LOG_LEVEL=WARN;"/>
+        <PubSubMessageExchange type="iox" library="psmx_iox" config="LOG_LEVEL=WARN;"/>
       </Interfaces>
     </General>
   </Domain>

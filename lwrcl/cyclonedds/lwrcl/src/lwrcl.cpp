@@ -17,6 +17,11 @@
 #include <utility>
 #include <vector>
 
+#include <fstream>
+#include <sstream>
+
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 namespace lwrcl
@@ -93,6 +98,38 @@ namespace lwrcl
       return path != nullptr && ::access(path, R_OK) == 0;
     }
 
+    bool config_uses_iceoryx(const char *path)
+    {
+      std::ifstream file(path);
+      std::stringstream xml;
+      xml << file.rdbuf();
+      return xml.str().find("psmx_iox") != std::string::npos;
+    }
+
+    // iceoryx 2.x clients reach RouDi through the datagram Unix domain socket
+    // /tmp/roudi on every POSIX platform (Linux, macOS, QNX). connect() only
+    // succeeds while RouDi is bound to it.
+    bool iceoryx_roudi_running()
+    {
+      const int fd = ::socket(AF_UNIX, SOCK_DGRAM, 0);
+      if (fd < 0)
+      {
+        return false;
+      }
+      sockaddr_un addr{};
+      addr.sun_family = AF_UNIX;
+      static const char roudi_path[] = "/tmp/roudi";
+      std::copy(roudi_path, roudi_path + sizeof(roudi_path), addr.sun_path);
+      const bool running =
+          ::connect(fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0;
+      ::close(fd);
+      return running;
+    }
+
+    // Use lwrcl's CycloneDDS profile, which turns on the iceoryx PSMX
+    // (shared-memory zero copy), unless CYCLONEDDS_URI is already set. An
+    // iceoryx participant waits for RouDi forever, so the profile is only
+    // used while RouDi runs; otherwise CycloneDDS runs without shared memory.
     void configure_cyclonedds_shm_once()
     {
       static std::once_flag init_flag;
@@ -110,12 +147,20 @@ namespace lwrcl
         };
         for (const char *candidate : config_candidates)
         {
-          if (file_exists(candidate))
+          if (!file_exists(candidate))
           {
-            std::string uri = std::string("file://") + candidate;
-            ::setenv("CYCLONEDDS_URI", uri.c_str(), 0);
+            continue;
+          }
+          if (config_uses_iceoryx(candidate) && !iceoryx_roudi_running())
+          {
+            std::cerr << "[lwrcl] iceoryx RouDi is not running: CycloneDDS starts without "
+                         "shared memory. Start iox-roudi for zero-copy transport ("
+                      << candidate << ")." << std::endl;
             return;
           }
+          std::string uri = std::string("file://") + candidate;
+          ::setenv("CYCLONEDDS_URI", uri.c_str(), 0);
+          return;
         }
       });
     }

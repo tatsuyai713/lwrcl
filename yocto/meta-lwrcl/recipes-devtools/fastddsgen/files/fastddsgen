@@ -1,0 +1,6 @@
+#!/bin/sh
+# fastddsgen launcher: runs the jar with the JDK from temurin-jdk-bin-native,
+# found relative to this script so it works from any sysroot.
+here="$(cd "$(dirname "$0")" && pwd)"
+prefix="$(dirname "$here")"
+exec "$prefix/lib/jvm/temurin-jdk/bin/java" -jar "$prefix/share/fastddsgen/java/fastddsgen.jar" "$@"

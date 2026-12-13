@@ -1,0 +1,42 @@
+# Build lwrcl for Yocto 6.0 (wrynose) on qemuarm64.
+#
+#   kas build yocto/kas/lwrcl-qemuarm64.yml
+#
+# The upstream layers are pinned to the same openembedded-core, bitbake and
+# meta-openembedded commits as pollen-robotics/microduck_yocto (kas/microduck.yml),
+# so meta-lwrcl is built and tested on exactly the base Microduck uses.
+# poky has no wrynose branch: oe-core and bitbake are separate repos.
+
+header:
+  version: 14
+
+machine: qemuarm64
+distro: nodistro
+
+target:
+  - lwrcl-cyclonedds
+  - lwrcl-fastdds
+  - lwrcl-zenoh
+
+repos:
+  lwrcl:
+    layers:
+      yocto/meta-lwrcl:
+
+  openembedded-core:
+    url: https://git.openembedded.org/openembedded-core
+    branch: wrynose
+    commit: ae5a301091f5b0574ea7444aab40b309b6d9f3f2
+    layers:
+      meta:
+
+  bitbake:
+    url: https://git.openembedded.org/bitbake
+    branch: "2.18"
+    commit: 6e260eb6ab1631607ea414d9ff8ede1155faa5d9
+    layers:
+      .: disabled
+
+local_conf_header:
+  lwrcl: |
+    INHERIT += "rm_work"

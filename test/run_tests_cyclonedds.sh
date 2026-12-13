@@ -96,9 +96,6 @@ write_no_shm_config() {
       </Interfaces>
       <AllowMulticast>true</AllowMulticast>
     </General>
-    <SharedMemory>
-      <Enable>false</Enable>
-    </SharedMemory>
   </Domain>
 </CycloneDDS>
 CYCLONEDDS_XML
@@ -113,13 +110,10 @@ write_shm_config() {
     <General>
       <Interfaces>
         <NetworkInterface address="127.0.0.1" multicast="true" />
+        <PubSubMessageExchange type="iox" library="psmx_iox" config="LOG_LEVEL=WARN;"/>
       </Interfaces>
       <AllowMulticast>true</AllowMulticast>
     </General>
-    <SharedMemory>
-      <Enable>true</Enable>
-      <LogLevel>warn</LogLevel>
-    </SharedMemory>
   </Domain>
 </CycloneDDS>
 CYCLONEDDS_XML

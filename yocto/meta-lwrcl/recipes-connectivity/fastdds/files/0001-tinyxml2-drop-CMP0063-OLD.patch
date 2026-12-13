@@ -1,0 +1,21 @@
+From: lwrcl <lwrcl@users.noreply.github.com>
+Subject: [PATCH] CMake: do not set policy CMP0063 to OLD
+
+CMake 4 no longer supports the OLD behavior of CMP0063 and fails to
+configure. With the NEW behavior the visibility preset also applies to
+static libraries; the shared library this recipe builds is unchanged.
+
+Upstream-Status: Inappropriate [old release kept for Fast DDS]
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -7,9 +7,6 @@
+ ENDIF(BIICODE)
+ cmake_minimum_required(VERSION 2.6 FATAL_ERROR)
+ cmake_policy(VERSION 2.6)
+-if(POLICY CMP0063)
+-	cmake_policy(SET CMP0063 OLD)
+-endif()
+ 
+ project(tinyxml2)
+ include(GNUInstallDirs)

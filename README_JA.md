@@ -43,7 +43,7 @@ DDS バックエンドと Zenoh バックエンドは、ROS 2 のノードとそ
 - **ROS 2 と相互通信**：DDS / Zenoh バックエンドは、同じ Domain 上の ROS 2 ノードと直接通信できます。
 - **軽量**：ラッパー本体（`liblwrcl.so`）はストリップ後 約 240〜270 KB で、ROS 2 Jazzy の `librclcpp.so`（2.53 MB）の約 1/10 です。依存は通信ライブラリと yaml-cpp だけです。
 - **低レイテンシ**：同じ通信ライブラリを使う ROS 2 Jazzy と比べて、片道レイテンシの中央値は 2〜4 倍程度小さくなります（[パフォーマンス](#パフォーマンス)）。
-- **マルチプラットフォーム**：Linux、macOS、QNX 8.0、Android（NDK）に対応しています。
+- **マルチプラットフォーム**：Linux、macOS、QNX 8.0、Android（NDK）、Yocto（meta-lwrcl）に対応しています。
 - **シミュレーション時間**：`use_sim_time` と `/clock` で、Gazebo や `ros2 bag play --clock` の時刻に合わせて動かせます。
 - **tf2 / tf2_ros 同梱**：座標変換を追加の依存なしで使えます。
 
@@ -53,10 +53,10 @@ DDS バックエンドと Zenoh バックエンドは、ROS 2 のノードとそ
 
 | バックエンド | 通信方式 | ROS 2 との直接通信 | 対応プラットフォーム | インストール先 |
 |---|---|---|---|---|
-| **CycloneDDS** | DDS/RTPS（iceoryx による共有メモリ可） | ✅ | Linux / macOS / QNX | `/opt/cyclonedds-libs` |
-| **FastDDS** | DDS/RTPS（共有メモリ・DataSharing 可） | ✅ | Linux / macOS / QNX / Android | `/opt/fast-dds-libs` |
+| **CycloneDDS** | DDS/RTPS（iceoryx による共有メモリ可） | ✅ | Linux / macOS / QNX / Yocto | `/opt/cyclonedds-libs` |
+| **FastDDS** | DDS/RTPS（共有メモリ・DataSharing 可） | ✅ | Linux / macOS / QNX / Android / Yocto | `/opt/fast-dds-libs` |
 | **RTI Connext DDS** | DDS/RTPS（商用、ライセンス必要） | ✅ | Linux x86_64（7.3.0 で確認） | `/opt/rtidds-libs` |
-| **Zenoh** | Zenoh（`rmw_zenoh_cpp` と互換） | ✅（`rmw_zenoh_cpp` と） | Linux / macOS / Android | `/opt/zenoh-libs` |
+| **Zenoh** | Zenoh（`rmw_zenoh_cpp` と互換） | ✅（`rmw_zenoh_cpp` と） | Linux / macOS / Android / Yocto | `/opt/zenoh-libs` |
 | **vsomeip** | SOME/IP | ❌（ブリッジが必要） | Linux / macOS / QNX | `/opt/vsomeip-libs` |
 | **Adaptive AUTOSAR** | `ara::com`（DDS / iceoryx / SOME/IP を実行時に選択） | ❌（マッピングかブリッジが必要） | Linux / macOS / QNX | `/opt/autosar-ap-libs` |
 
@@ -249,6 +249,16 @@ Android での開発方法は 2 つあります。
 Android では `RCLCPP_*` のログが logcat にも出力されます（タグはノード名）。
 
 個別に実行する場合は、QNX と同じ構成のスクリプト（`build_libraries_android.sh`、`build_data_types_android.sh`、`build_lwrcl_android.sh`、`build_apps_android.sh`、`deploy_android.sh`）を使います。
+
+### Yocto
+
+`yocto/meta-lwrcl` は Yocto 6.0（wrynose）向けのレイヤです。CycloneDDS（iceoryx 付き）・FastDDS・Zenoh の各バックエンドと、そのミドルウェアのレシピを、インストールスクリプトと同じバージョンで提供します。
+
+```bash
+kas build yocto/kas/lwrcl-qemuarm64.yml
+```
+
+詳しくは [yocto/README_JA.md](yocto/README_JA.md) を参照してください。
 
 ---
 
@@ -497,15 +507,17 @@ RTI の共有メモリ転送とゼロコピーは別物です。可変長の型�
 
 ### CycloneDDS の共有メモリ（iceoryx）
 
-`install_cyclonedds.sh` は既定で、共有メモリを有効にして CycloneDDS をビルドします。共有メモリを使うときは、実行前に RouDi を起動します。
+`install_cyclonedds.sh` は既定で、共有メモリを有効にして CycloneDDS をビルドします（Linux・macOS・QNX）。Yocto の `cyclonedds` レシピも同様です。共有メモリを使うときは、実行前に RouDi を起動します。
 
 ```bash
 export LD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib:/opt/cyclonedds-libs/lib:${LD_LIBRARY_PATH}
 iox-roudi
 ```
 
+- lwrcl が `cyclonedds-lwrcl.xml` を読み込むのは RouDi が動いているときだけです。RouDi が無いときは、RouDi を待たずにメッセージを表示し、共有メモリを使わずに CycloneDDS を起動します。
+- `TRANSIENT_LOCAL` のトピック（`/tf_static` など）は共有メモリを使いません。iceoryx の PSMX は後から参加した subscriber 向けの履歴を持たないため、lwrcl はこれらをネットワーク経由で送ります。
 - ゼロコピーを確かめるときは、`fixedsized_msgs` のような固定長の型を使ってください。`string` や可変長配列を含む通常の ROS メッセージでは、ゼロコピーになりません。
-- `test_shm_zero_copy` は、通常の `publish()` と subscription コールバックのまま、共有メモリ経路で届くことを確認します（`./test/run_tests_cyclonedds.sh all`）。
+- `test_shm_zero_copy` は、writer が共有メモリから loan できること、および通常の `publish()` と subscription コールバックのまま、共有メモリ経路で届くことを確認します（`./test/run_tests_cyclonedds.sh all`）。
 - ACL を厳密に適用したい場合は、iceoryx を入れ直します。
 
   ```bash

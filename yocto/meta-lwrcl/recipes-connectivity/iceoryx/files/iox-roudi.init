@@ -1,0 +1,34 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          iox-roudi
+# Required-Start:    $local_fs
+# Required-Stop:     $local_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: iceoryx RouDi shared memory daemon
+### END INIT INFO
+
+DAEMON=@BINDIR@/iox-roudi
+PIDFILE=/var/run/iox-roudi.pid
+
+case "$1" in
+  start)
+    echo "Starting iox-roudi"
+    start-stop-daemon -S -b -m -p "$PIDFILE" -x "$DAEMON"
+    ;;
+  stop)
+    echo "Stopping iox-roudi"
+    start-stop-daemon -K -p "$PIDFILE" -s INT
+    rm -f "$PIDFILE"
+    ;;
+  restart)
+    "$0" stop
+    sleep 1
+    "$0" start
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart}"
+    exit 1
+    ;;
+esac
+exit 0

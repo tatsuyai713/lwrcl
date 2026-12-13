@@ -1,0 +1,24 @@
+From: lwrcl <lwrcl@users.noreply.github.com>
+Subject: [PATCH] posix_wrapper: continue when the shm file system has no ACLs
+
+Some kernels mount /dev/shm without POSIX ACL support, where acl_set_fd
+fails with ENOTSUP and RouDi refuses to start. Continue with the default
+permissions instead, as scripts/install_iceoryx.sh does.
+
+Upstream-Status: Inappropriate [configuration]
+
+--- a/iceoryx_hoofs/source/posix_wrapper/access_control.cpp
++++ b/iceoryx_hoofs/source/posix_wrapper/access_control.cpp
+@@ -70,6 +70,12 @@ bool AccessController::writePermissionsToFile(const int32_t f_fileDescriptor) c
+     auto aclSetFdCall = posixCall(acl_set_fd)(f_fileDescriptor, workingACL.get()).successReturnValue(0).evaluate();
+     if (aclSetFdCall.has_error())
+     {
++        const auto aclErrno = aclSetFdCall.get_error().errnum;
++        if (aclErrno == ENOTSUP || aclErrno == EOPNOTSUPP)
++        {
++            std::cerr << "Warning: ACL is not supported in this environment. Continuing without ACL enforcement." << std::endl;
++            return true;
++        }
+         std::cerr << "Error: Could not set file ACL." << std::endl;
+         return false;
+     }

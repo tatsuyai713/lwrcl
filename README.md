@@ -43,7 +43,7 @@ The DDS and Zenoh backends talk to ROS 2 nodes directly.
 - **Interoperates with ROS 2**: the DDS and Zenoh backends communicate directly with ROS 2 nodes on the same domain.
 - **Lightweight**: the wrapper (`liblwrcl.so`) is about 240–270 KB stripped, about 1/10 of ROS 2 Jazzy's `librclcpp.so` (2.53 MB). The only dependencies are the transport library and yaml-cpp.
 - **Low latency**: median one-way latency is roughly 2–4x lower than ROS 2 Jazzy on the same transport (see [Performance](#performance)).
-- **Multi-platform**: Linux, macOS, QNX 8.0 and Android (NDK).
+- **Multi-platform**: Linux, macOS, QNX 8.0, Android (NDK) and Yocto (meta-lwrcl).
 - **Simulation time**: `use_sim_time` and `/clock` let nodes follow Gazebo or `ros2 bag play --clock`.
 - **tf2 / tf2_ros included**: coordinate transforms with no extra dependencies.
 
@@ -53,10 +53,10 @@ The DDS and Zenoh backends talk to ROS 2 nodes directly.
 
 | Backend | Transport | Direct ROS 2 interop | Platforms | Install prefix |
 |---|---|---|---|---|
-| **CycloneDDS** | DDS/RTPS (optional shared memory via iceoryx) | ✅ | Linux / macOS / QNX | `/opt/cyclonedds-libs` |
-| **FastDDS** | DDS/RTPS (optional shared memory / DataSharing) | ✅ | Linux / macOS / QNX / Android | `/opt/fast-dds-libs` |
+| **CycloneDDS** | DDS/RTPS (optional shared memory via iceoryx) | ✅ | Linux / macOS / QNX / Yocto | `/opt/cyclonedds-libs` |
+| **FastDDS** | DDS/RTPS (optional shared memory / DataSharing) | ✅ | Linux / macOS / QNX / Android / Yocto | `/opt/fast-dds-libs` |
 | **RTI Connext DDS** | DDS/RTPS (commercial, license required) | ✅ | Linux x86_64 (verified with 7.3.0) | `/opt/rtidds-libs` |
-| **Zenoh** | Zenoh (compatible with `rmw_zenoh_cpp`) | ✅ (with `rmw_zenoh_cpp`) | Linux / macOS / Android | `/opt/zenoh-libs` |
+| **Zenoh** | Zenoh (compatible with `rmw_zenoh_cpp`) | ✅ (with `rmw_zenoh_cpp`) | Linux / macOS / Android / Yocto | `/opt/zenoh-libs` |
 | **vsomeip** | SOME/IP | ❌ (needs a bridge) | Linux / macOS / QNX | `/opt/vsomeip-libs` |
 | **Adaptive AUTOSAR** | `ara::com` (DDS / iceoryx / SOME/IP selected at runtime) | ❌ (needs a mapping or bridge) | Linux / macOS / QNX | `/opt/autosar-ap-libs` |
 
@@ -249,6 +249,16 @@ There are two ways to develop for Android:
 On Android, `RCLCPP_*` logs also go to logcat, tagged with the node name.
 
 To run the steps one at a time, use the scripts that mirror the QNX ones: `build_libraries_android.sh`, `build_data_types_android.sh`, `build_lwrcl_android.sh`, `build_apps_android.sh` and `deploy_android.sh`.
+
+### Yocto
+
+`yocto/meta-lwrcl` is a Yocto 6.0 (wrynose) layer with recipes for the CycloneDDS (with iceoryx), FastDDS and Zenoh backends and their middleware, at the versions the install scripts use.
+
+```bash
+kas build yocto/kas/lwrcl-qemuarm64.yml
+```
+
+See [yocto/README.md](yocto/README.md).
 
 ---
 
@@ -506,15 +516,17 @@ RTI shared-memory transport is not the same as zero copy. Variable-size types ca
 
 ### CycloneDDS Shared Memory (iceoryx)
 
-By default `install_cyclonedds.sh` builds CycloneDDS with shared memory enabled. To use shared memory, start RouDi before running applications:
+By default `install_cyclonedds.sh` builds CycloneDDS with shared memory enabled on Linux, macOS and QNX, and the Yocto `cyclonedds` recipe does the same. To use shared memory, start RouDi before running applications:
 
 ```bash
 export LD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib:/opt/cyclonedds-libs/lib:${LD_LIBRARY_PATH}
 iox-roudi
 ```
 
+- lwrcl loads `cyclonedds-lwrcl.xml` only while RouDi is running. Without RouDi it prints a message and starts CycloneDDS without shared memory, instead of waiting for RouDi.
+- Topics with `TRANSIENT_LOCAL` durability (for example `/tf_static`) do not use shared memory: the iceoryx PSMX keeps no history for subscribers that join later, so lwrcl sends them over the network.
 - To check zero copy, use a fixed-size type such as `fixedsized_msgs`. Regular ROS messages that contain a `string` or a variable-length array are not zero copy.
-- `test_shm_zero_copy` checks that plain `publish()` and subscription callbacks go through the shared-memory path (`./test/run_tests_cyclonedds.sh all`).
+- `test_shm_zero_copy` checks that writers loan from shared memory and that plain `publish()` and subscription callbacks go through the shared-memory path (`./test/run_tests_cyclonedds.sh all`).
 - To enforce ACLs strictly, reinstall iceoryx:
 
   ```bash

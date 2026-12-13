@@ -674,6 +674,9 @@ namespace lwrcl
         else
         {
           reader_qos << dds::core::policy::Durability::TransientLocal();
+          // The iceoryx PSMX does not keep history for late-joining readers,
+          // so transient-local data (e.g. /tf_static) goes over the network.
+          reader_qos << dds::core::policy::PSMXInstances(dds::core::StringSeq{});
         }
 
         const auto deadline = qos.get_deadline();

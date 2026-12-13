@@ -1,0 +1,11 @@
+[Unit]
+Description=iceoryx RouDi shared memory daemon
+Documentation=https://iceoryx.io
+
+[Service]
+Type=simple
+ExecStart=@BINDIR@/iox-roudi
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
