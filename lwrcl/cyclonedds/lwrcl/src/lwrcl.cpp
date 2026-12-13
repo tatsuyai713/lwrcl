@@ -1,3 +1,4 @@
+#include "core/executor.hpp"
 #include <dds/dds.h>
 #include "lwrcl.hpp"
 #include "../../../common/src/sim_time_support.hpp"
@@ -264,18 +265,9 @@ namespace lwrcl
 
     void SingleThreadedExecutor::spin_some()
     {
-      std::vector<Node::SharedPtr> nodes_snapshot;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        nodes_snapshot = nodes_;
-      }
-      for (const auto &node : nodes_snapshot)
-      {
-        if (node != nullptr && !node->closed_.load(std::memory_order_acquire))
-        {
-          lwrcl::spin_some(node);
-        }
-      }
+      core::dispatch_nodes(mutex_, nodes_, [](const Node::SharedPtr &node) {
+        if (node && !node->closed_.load(std::memory_order_acquire)) lwrcl::spin_some(node);
+      });
     }
 
     MultiThreadedExecutor::MultiThreadedExecutor(size_t number_of_threads)
@@ -400,18 +392,9 @@ namespace lwrcl
 
     void MultiThreadedExecutor::spin_some()
     {
-      std::vector<Node::SharedPtr> nodes_snapshot;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        nodes_snapshot = nodes_;
-      }
-      for (const auto &node : nodes_snapshot)
-      {
-        if (node != nullptr && !node->closed_.load(std::memory_order_acquire))
-        {
-          lwrcl::spin_some(node);
-        }
-      }
+      core::dispatch_nodes(mutex_, nodes_, [](const Node::SharedPtr &node) {
+        if (node && !node->closed_.load(std::memory_order_acquire)) lwrcl::spin_some(node);
+      });
     }
 
     int MultiThreadedExecutor::get_number_of_threads() const

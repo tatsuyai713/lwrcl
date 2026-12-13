@@ -1,0 +1,16 @@
+run,backend,jobs,seconds
+1,zenoh,2,3.753
+1,cyclonedds,2,3.27
+1,fastdds,2,3.329
+1,adaptive-autosar,2,3.878
+2,adaptive-autosar,2,3.856
+2,fastdds,2,3.524
+2,zenoh,2,3.696
+2,cyclonedds,2,3.332
+3,fastdds,2,3.355
+3,zenoh,2,3.709
+3,adaptive-autosar,2,3.883
+3,cyclonedds,2,3.306
+1,native,2,3.369
+2,native,2,3.369
+3,native,2,3.323

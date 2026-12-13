@@ -12,6 +12,18 @@ elif [ "$(uname -s)" = "Darwin" ]; then
 else
     JOBS=4
 fi
+if [ "$BACKEND" = native ]; then
+    if [ "$ACTION" = clean ]; then exit 0; fi
+    LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/native-libs}"
+    if [[ ! -d "$LWRCL_PREFIX" ]]; then
+        mkdir -p "$LWRCL_PREFIX" 2>/dev/null || sudo install -d -o "$(id -u)" -g "$(id -g)" "$LWRCL_PREFIX"
+    fi
+    if [[ ! -w "$LWRCL_PREFIX" ]]; then
+        echo "Set LWRCL_PREFIX to a writable Native installation directory" >&2
+        exit 1
+    fi
+    exec "$SCRIPT_DIR/scripts/install_lwrcl_cdr.sh" --prefix "$LWRCL_PREFIX"
+fi
 CMAKE_DDS_BACKEND="$BACKEND"
 BREW_PREFIX="$(brew --prefix 2>/dev/null || true)"
 
@@ -52,7 +64,7 @@ elif [ "$BACKEND" = "zenoh" ]; then
     ZENOH_PREFIX="${ZENOH_PREFIX:-/opt/zenoh}"
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/zenoh-libs}"
 else
-    echo "Usage: $0 <fastdds|cyclonedds|rtidds|adaptive-autosar|vsomeip|zenoh> [install|clean]"
+    echo "Usage: $0 <native|fastdds|cyclonedds|rtidds|adaptive-autosar|vsomeip|zenoh> [install|clean]"
     exit 1
 fi
 

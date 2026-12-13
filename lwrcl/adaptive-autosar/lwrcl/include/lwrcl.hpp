@@ -24,7 +24,8 @@
 #include <ara/core/initialization.h>
 #include <org/eclipse/cyclonedds/core/cdr/basic_cdr_ser.hpp>
 
-#include "callback_helpers.hpp"
+#include "core/node_topics.hpp"
+#include "core/node_entities.hpp"
 #include "clock_time_duration.hpp"
 #include "logger.hpp"
 #include "parameter.hpp"
@@ -54,7 +55,9 @@ namespace lwrcl
   void sleep_for(const lwrcl::Duration &duration);
   void spin_some(std::shared_ptr<lwrcl::Node> node);
 
-  class Node : public std::enable_shared_from_this<Node>
+  class Node : public std::enable_shared_from_this<Node>,
+               public core::MiddlewareTopics<Node, Publisher, Subscription>,
+               public core::NodeEntities<Node, Service, Client>
   {
   public:
     using SharedPtr = std::shared_ptr<Node>;
@@ -105,170 +108,49 @@ namespace lwrcl
     const NodeOptions &get_node_options() const;
     Logger get_logger() const;
 
-    template <typename T>
-    std::shared_ptr<Publisher<T>> create_publisher(const std::string &topic, const uint16_t &depth)
-    {
-      return create_publisher<T>(topic, QoS(depth));
-    }
+  private:
+    friend class core::NodeTopics<Node, Publisher, Subscription>;
 
     template <typename T>
-    std::shared_ptr<Publisher<T>> create_publisher(const std::string &topic, const QoS &qos)
+    std::shared_ptr<Publisher<T>> make_transport_publisher(
+        const std::string &full_topic, const QoS &qos)
     {
       auto publisher =
-          std::make_shared<Publisher<T>>(participant_.get(), resolve_topic_name(topic), qos);
-      {
-        std::lock_guard<std::mutex> lock(entity_list_mutex_);
-        publisher_list_.push_front(publisher);
-      }
+          std::make_shared<Publisher<T>>(participant_.get(), full_topic, qos);
       return publisher;
     }
 
-    template <typename T, typename... Args>
-    std::shared_ptr<Publisher<T>> create_publisher(const std::string &topic, const QoS &qos, Args &&...)
-    {
-      return create_publisher<T>(topic, qos);
-    }
-
     template <typename T>
-    std::shared_ptr<Subscription<T>> create_subscription(
-        const std::string &topic, const uint16_t &depth,
-        std::function<void(std::shared_ptr<T>)> callback_function)
-    {
-      return create_subscription<T>(topic, QoS(depth), std::move(callback_function));
-    }
-
-    template <typename T>
-    std::shared_ptr<Subscription<T>> create_subscription(
-        const std::string &topic, const QoS &qos,
+    std::shared_ptr<Subscription<T>> make_transport_subscription(
+        const std::string &full_topic, const QoS &qos,
         std::function<void(std::shared_ptr<T>)> callback_function)
     {
       auto subscription = std::make_shared<Subscription<T>>(
-          participant_.get(), resolve_topic_name(topic), qos, std::move(callback_function), callback_mutex_);
-      {
-        std::lock_guard<std::mutex> lock(entity_list_mutex_);
-        subscription_list_.push_front(subscription);
-        entity_generation_.fetch_add(1, std::memory_order_acq_rel);
-      }
+          participant_.get(), full_topic, qos, std::move(callback_function), callback_mutex_);
       return subscription;
     }
 
-    template <typename T, typename CallbackT, typename... Args>
-    std::shared_ptr<Subscription<T>> create_subscription(
-        const std::string &topic, const QoS &qos, CallbackT &&callback_function, Args &&...)
-    {
-      auto callback = detail::make_subscription_callback<T>(std::forward<CallbackT>(callback_function));
-      return create_subscription<T>(topic, qos, std::move(callback));
-    }
+    void notify_spin_wakeup() {} // Wait set rebuilt on the next spin.
 
-    template <typename T, typename CallbackT, typename... Args>
-    std::shared_ptr<Subscription<T>> create_subscription(
-        const std::string &topic, const uint16_t &depth, CallbackT &&callback_function, Args &&... args)
-    {
-      return create_subscription<T>(
-          topic, QoS(depth), std::forward<CallbackT>(callback_function), std::forward<Args>(args)...);
-    }
+    friend class core::NodeEntities<Node, Service, Client>;
 
     template <typename T>
-    std::shared_ptr<Service<T>> create_service(
-        const std::string &service_name,
-        std::function<void(std::shared_ptr<typename T::Request>, std::shared_ptr<typename T::Response>)>
-            callback_function)
+    std::shared_ptr<Service<T>> make_transport_service(const std::string &resolved,
+        std::function<void(std::shared_ptr<typename T::Request>, std::shared_ptr<typename T::Response>)> callback_function)
     {
-      auto service = std::make_shared<Service<T>>(
-          participant_.get(), resolve_service_name(service_name),
+      return std::make_shared<Service<T>>(
+          participant_.get(), resolved,
           std::move(callback_function), callback_mutex_);
-      {
-        std::lock_guard<std::mutex> lock(entity_list_mutex_);
-        service_list_.push_front(service);
-      }
-      return service;
-    }
-
-    template <typename T, typename CallbackT, typename... Args>
-    std::shared_ptr<Service<T>> create_service(
-        const std::string &service_name, CallbackT &&callback_function, Args &&...)
-    {
-      using Request = typename T::Request;
-      using Response = typename T::Response;
-      using Callback = std::decay_t<CallbackT>;
-      std::function<void(std::shared_ptr<Request>, std::shared_ptr<Response>)> callback =
-          [callback = Callback(std::forward<CallbackT>(callback_function))](
-              std::shared_ptr<Request> request, std::shared_ptr<Response> response) mutable {
-            callback(request, response);
-          };
-      return create_service<T>(service_name, std::move(callback));
     }
 
     template <typename T>
-    std::shared_ptr<Client<T>> create_client(const std::string &service_name)
+    std::shared_ptr<Client<T>> make_transport_client(const std::string &resolved)
     {
-      auto client = std::make_shared<Client<T>>(
-          participant_.get(), resolve_service_name(service_name), callback_mutex_);
-      {
-        std::lock_guard<std::mutex> lock(entity_list_mutex_);
-        client_list_.push_front(client);
-      }
-      return client;
+      return std::make_shared<Client<T>>(
+          participant_.get(), resolved, callback_mutex_);
     }
 
-    template <typename T, typename... Args>
-    std::shared_ptr<Client<T>> create_client(const std::string &service_name, const QoS &, Args &&...)
-    {
-      return create_client<T>(service_name);
-    }
-
-    template <typename Rep, typename Period>
-    std::shared_ptr<TimerBase> create_timer(
-        std::chrono::duration<Rep, Period> period, std::function<void()> callback_function)
-    {
-      auto duration = Duration(period);
-      auto timer = std::make_shared<TimerBase>(
-          duration, std::move(callback_function), callback_mutex_, *clock_);
-      {
-        std::lock_guard<std::mutex> lock(timer_list_mutex_);
-        timer_list_.push_front(timer);
-        entity_generation_.fetch_add(1, std::memory_order_acq_rel);
-      }
-      return timer;
-    }
-
-    template <typename Rep, typename Period, typename CallbackT, typename... Args>
-    std::shared_ptr<TimerBase> create_timer(
-        std::chrono::duration<Rep, Period> period, CallbackT &&callback_function, Args &&...)
-    {
-      using Callback = std::decay_t<CallbackT>;
-      std::function<void()> callback = [callback = Callback(std::forward<CallbackT>(callback_function))]() mutable {
-        callback();
-      };
-      return create_timer(period, std::move(callback));
-    }
-
-    template <typename Rep, typename Period>
-    std::shared_ptr<TimerBase> create_wall_timer(
-        std::chrono::duration<Rep, Period> period, std::function<void()> callback_function)
-    {
-      auto duration = Duration(period);
-      auto timer = std::make_shared<TimerBase>(
-          duration, std::move(callback_function), callback_mutex_, Clock::ClockType::STEADY_TIME);
-      {
-        std::lock_guard<std::mutex> lock(timer_list_mutex_);
-        timer_list_.push_front(timer);
-        entity_generation_.fetch_add(1, std::memory_order_acq_rel);
-      }
-      return timer;
-    }
-
-    template <typename Rep, typename Period, typename CallbackT, typename... Args>
-    std::shared_ptr<TimerBase> create_wall_timer(
-        std::chrono::duration<Rep, Period> period, CallbackT &&callback_function, Args &&...)
-    {
-      using Callback = std::decay_t<CallbackT>;
-      std::function<void()> callback = [callback = Callback(std::forward<CallbackT>(callback_function))]() mutable {
-        callback();
-      };
-      return create_wall_timer(period, std::move(callback));
-    }
-
+  public:
     static std::shared_ptr<Node> make_shared(int domain_id);
     static std::shared_ptr<Node> make_shared(int domain_id, const std::string &name);
     static std::shared_ptr<Node> make_shared(int domain_id, const std::string &name, const std::string &ns);

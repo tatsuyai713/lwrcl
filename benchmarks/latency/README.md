@@ -1,4 +1,111 @@
-# Latency Benchmarks
+# Same-host delivery and runtime footprint
+
+[Measured results](results/same-host/summary.md) · [Trial CSV](results/same-host/delivery.csv) · [ELF manifest](results/same-host/footprint.csv)
+
+## Reproduce on Linux
+
+Install current Release builds of lwrcl with generated IDL for the selected stacks, yaml-cpp, GNU binutils, Python 3.9+, util-linux and ROS 2 Jazzy with the selected RMWs. The full run needs Zenoh, rmw_zenoh_cpp, the Adaptive AUTOSAR AP with its generated topic manifest and iceoryx RouDi. Run on an isolated host with no other RouDi or Zenoh router listening on TCP 7447. Use a clean environment without application-specific middleware profiles. Run from the repository root with a fresh output directory.
+
+```bash
+set -e
+bench=./benchmarks/latency
+"$bench/build_delivery.sh" cyclonedds
+"$bench/build_delivery.sh" fastdds
+"$bench/build_delivery.sh" native
+"$bench/build_delivery.sh" zenoh
+"$bench/build_delivery.sh" autosar
+"$bench/build_ros2.sh"
+source /opt/ros/jazzy/setup.bash
+mkdir run-delivery
+ROS_DOMAIN_ID=42 BENCH_CPUS=0-15 "$bench/profile_native.py" \
+  --modes cyclone fast native zenoh autosar ros-c ros-f ros-z --runs 5 \
+  --output run-delivery/delivery.csv
+"$bench/footprint.py" run-delivery/delivery.csv.maps --output run-delivery/footprint.csv
+"$bench/report.py" run-delivery > run-delivery/summary.md
+```
+
+For a Native-only run, build only native and use `--modes native`. Without ROS, omit the ros-* modes and skip ROS build and setup. To include lwrcl Zenoh alone, supply a compatible router in ZENOH_ROUTER_BIN. Set `BENCH_CPUS` to an allowed CPU list or an empty string to disable affinity. For staged builds set `LWRCL_PREFIX` and `DDS_PREFIX` per build, and set `CYCLONEDDS_LD`, `FASTDDS_LD`, `ZENOH_LD`, `AUTOSAR_LD` and `NATIVE_LD` to the corresponding library search paths at runtime. Keep `BIN_DIR` consistent through footprint collection. Run it before changing installed files. The intermediate `.maps` contains absolute local paths.
+
+### In-process String latency and memory
+
+Use the same executables and environment as above. The focused test runs the eight stacks in a shuffled order within each block, with a fresh process for every trial. The application publishes a 64-byte String at 1 kHz while a second thread spins the executor. Timing includes the wakeup and dispatch of the callback. The producer does not execute the callback itself.
+
+```bash
+bench=./benchmarks/latency
+mkdir run-string
+ROS_DOMAIN_ID=42 BENCH_CPUS=0-15 "$bench/profile_native.py" --local-string \
+  --modes cyclone native fast zenoh autosar ros-c ros-f ros-z --runs 5 \
+  --output run-string/delivery.csv
+"$bench/footprint.py" run-string/delivery.csv.maps --output run-string/footprint.csv
+"$bench/report.py" run-string --local-string > run-string/summary.md
+```
+
+For a Native-only check use `--modes native`. The application needs no CPU isolation, scheduling priority or busy-wait loop. On an idle system, CPU power management and scheduler wakeups can account for much of the observed latency. Report p99, missed transmit slots and loss alongside the median.
+
+### Inter-process latency and memory
+
+Use the same installations as the full run. Each trial starts the subscriber and publisher in separate processes and checks discovery before sending. The Native callback verifies the actual path for each sample. The 64-byte String uses a Unix datagram and the 640×480 mono8 Image uses sealed shared memory. The [fixed-size image test](#fixed-vga-ipc) includes the time to allocate or borrow and fill the image.
+
+```bash
+bench=./benchmarks/latency
+mkdir run-ipc
+ROS_DOMAIN_ID=42 BENCH_CPUS=0-15 "$bench/profile_native.py" --ipc-only \
+  --modes native zenoh cyclone fast autosar ros-c ros-f ros-z --runs 5 \
+  --output run-ipc/delivery.csv
+"$bench/footprint.py" run-ipc/delivery.csv.maps --output run-ipc/footprint.csv
+"$bench/report.py" run-ipc --ipc-only > run-ipc/summary.md
+```
+
+### Zenoh and Adaptive AUTOSAR
+
+For just the two Zenoh stacks use `--modes zenoh ros-z`. Both use [the same session config](zenoh-client.json5), client mode, TCP loopback and a fresh local rmw_zenohd for each trial. This avoids direct peer discovery between processes. In one process, Zenoh can deliver locally. Both installations reported Zenoh C 1.10.1, with different binary sizes. The Jazzy run used rmw_zenoh_cpp 0.2.13. Its image tests logged a warning that Zenoh SHM watchdog threads could not raise scheduling priority. No claim is made that every sample traversed TCP.
+
+The AUTOSAR mode sets `ARA_COM_EVENT_BINDING=iceoryx` and launches `/opt/iceoryx/bin/iox-roudi` per trial (override with `ROUDI_BIN`). Use an isolated deployment with the installed manifest mapping `/chatter` and `/camera/image`. AUTOSAR reports an offered event instead of a measured reader count and takes QoS from deployment. The receiver starts first and observed data are required. AUTOSAR loads the DDS and vsomeip libraries even with iceoryx selected. RouDi uses its built-in pool sizes. Its PSS includes those preallocated pools. Middleware internals can differ despite identical application code.
+
+Each daemon inherits the driver’s CPU affinity. Only the endpoints are pinned by BENCH_CPUS. CPU and three memory snapshots are recorded separately for each daemon. Combined values add the two trial statistics before taking medians across runs. On-disk totals exclude the router and RouDi. Their resident code may share pages with the endpoints.
+
+### Clean build timing
+
+Run `benchmarks/latency/build_time.py --runs 3 --jobs 2 --output run-delivery/build.csv` outside the latency test. This uses temporary build trees, builds just the wrapper target in Release and cleans it before every trial. Elapsed time includes compiler and linker execution. Filesystem caches are left warm. Set `NATIVE_LWRCL_PREFIX` for a non-default Native installation. Other backend prefixes follow the same convention, with hyphens replaced by underscores.
+
+## What the numbers mean
+
+The [same source](src/delivery.cpp) drives every mode. The `native` executable uses standalone CDR with no DDS runtime. The driver rejects a Native trial if middleware libraries are observed. `ros-c` and `ros-f` use the same ROS executable with rmw_cyclonedds_cpp and rmw_fastrtps_cpp respectively. ROS uses its default intra-process setting. CycloneDDS runs without the iceoryx profile. Fast DDS uses defaults. The middleware label makes no assertion about its internal data path.
+
+- **Topology** — One publisher and one subscriber with best effort and depth 10. Local uses a single node with a spinning thread and a separate producer thread. IPC uses two processes on one host. Trials use fresh processes, a private Native directory and random topic names except for AUTOSAR. The publisher must report exactly one match before sending, subject to the AUTOSAR limitation above.
+- **Payload** — A 64-byte String at 1,000 Hz or a 640 × 480 mono8 Image at 30 Hz. Both include an eight-digit sequence in their data. Sizes exclude metadata and wire overhead. The producer passes a unique pointer and the callback reads a const shared pointer. Native callbacks additionally check MessageInfo for local, UDS or SHM. The variable-length Image uses serialization for Native IPC, including when a memfd carries the bytes. This does not measure a fixed IDL loan.
+- **Timing** — Linux monotonic timestamps immediately before publish and at callback entry are joined by sequence after the trial. This includes scheduling and callback dispatch. Allocation and preparation affect CPU and missed slots but precede the timestamp. No echo or clock synchronization across hosts is involved.
+- **Load** — A fixed schedule starts after discovery. Discard the first second, measure four seconds, then allow 250 ms to drain. Count fully expired send slots as missed instead of sending catch-up bursts. Lost means published without a matching callback by shutdown. Late means received at or after the next scheduled slot. Late samples remain in latency statistics. Delivered Hz is unique deliveries divided by four seconds at this offered load. Saturation throughput requires a separate test.
+- **Statistics** — Each of five blocks runs the selected cases serially in shuffled order (Python seed 42). Use nearest-rank percentiles of unique deliveries per trial, then the median of each statistic across trials without trimming. Counts are summed. Each image trial has at most 120 observations, so p99 is sensitive to individual frames. The report shows trial p50 ranges. Individual p99s and minima are in the CSV. A failed trial aborts the run. The report checks all four conditions and run numbers per mode. Use matching `--runs` if changed.
+- **Resources** — Count process CPU time over the timed window across all threads and both endpoints, with 100% equal to one logical CPU. Take the median of three snapshots at 25%, 50% and 75% of the window, summing processes first. PSS apportions shared pages, summed RSS can count them twice and VmSize includes reservations. Endpoint tables exclude the driver and external services.
+- **Footprint** — Direct dependencies come from ELF DT_NEEDED. At the end of each timed window collect the union of mapped shared objects from both endpoints, including runtime plugins, the loader and system libraries. Count each resolved path once per mode across all trials. Report file bytes before and after GNU strip --strip-unneeded on temporary copies. Totals include the executable once. They describe observed files, excluding headers, tools, unused plugins and other installation files.
+
+The local String and IPC workloads each use a separate session with all eight configurations interleaved. Local Image uses separate sessions for DDS, Native, Zenoh and AUTOSAR on the same host. Both Zenoh configurations ran in the same session. Host load can affect cross-session comparisons.
+
+The host used an Intel Core i7-14700K, CPUs 0–15, powersave governor, Ubuntu 24.04.5, kernel 7.0.0-44-generic and GCC 13.3 with C++17 and -O2 for all delivery applications. The host was running a desktop session. DDS libraries differ across installations. Check the ELF manifest before attributing differences to the API layer.
+
+## Fixed VGA IPC
+
+[Fixed results](results/same-host/fixed.md) · [Trials](results/same-host/fixed.csv) · [ELF files](results/same-host/fixed-files.csv)
+
+The existing FixedImageVgaMono8 IDL allows a separate comparison of CycloneDDS (fixed-c), Native with a unique pointer (native-fixed) and Native with a mapped loan (native-loan). All use the same IDL generated by idlc with the corresponding runtime, two processes and 30 Hz. The clock starts before allocation or borrowing and filling the array. This captures the producer cost of preparing a loan. Compare these three cases with each other. The callback checks the sequence, size and last byte without reading the full frame. An image processing workload that touches every page may incur additional costs.
+
+```bash
+bench=./benchmarks/latency
+"$bench/build_delivery.sh" cyclonedds --fixed-ipc
+"$bench/build_delivery.sh" native --fixed-ipc
+ROS_DOMAIN_ID=42 "$bench/profile_native.py" --fixed-ipc --output run-delivery/fixed.csv
+"$bench/footprint.py" run-delivery/fixed.csv.maps --output run-delivery/fixed-files.csv
+"$bench/report.py" --fixed-ipc run-delivery > run-delivery/fixed.md
+```
+
+## CI
+
+`profile_native.py --smoke --modes native` exercises all four combinations with shorter windows. Invalid payload markers, absent delivery, unexpected routes and duplicate delivery fail the check. Timing is diagnostic on shared runners. Run `python3 -m unittest discover -s benchmarks/latency` to test the accounting and aggregation.
+
+## Ping-pong latency (half RTT)
+
+The ping-pong programs report half of the measured round-trip time. These estimates use a receive-count stopping rule and are excluded from the one-way delivery tables.
 
 Intra-process ping-pong latency measurement. `run_all.sh` runs every pattern whose binary is built:
 
@@ -10,12 +117,12 @@ Intra-process ping-pong latency measurement. `run_all.sh` runs every pattern who
 - **ROS 2 + FastDDS** (`rmw_fastrtps_cpp`)
 - **ROS 2 + Zenoh** (`rmw_zenoh_cpp`; `run_all.sh` starts `rmw_zenohd` for the run)
 
-## Methodology
+### Methodology
 
 - Single node: ping publisher, pong publisher, ping subscriber, pong subscriber
 - 1 ms wall timer fires each ping with current `steady_clock` timestamp in payload
 - Pong subscriber echoes message back immediately
-- Ping subscriber receives echo and computes one-way latency = (t2 − t1) / 2
+- Ping subscriber receives echo and computes half RTT = (t2 − t1) / 2
 - 2000 warm-up samples discarded; 10000 samples collected
 - Results reported as the mean of the middle 5 out of 10 independent runs (trimmed mean)
 - Pinned to CPUs 0-15 (the P-cores of an i7-14700K) with `taskset`; override with `BENCH_CPUS`
@@ -32,7 +139,7 @@ Other `run_all.sh` environment variables:
 `build_lwrcl.sh` accepts `CYCLONEDDS_LIBS_PREFIX`, `FASTDDS_PREFIX`, `FASTDDS_LIBS_PREFIX`,
 `ZENOH_PREFIX`, `ZENOH_LIBS_PREFIX` and `AUTOSAR_AP_LIBS_PREFIX` to build against a non-default install.
 
-## Files
+### Files
 
 ```
 src/
@@ -43,8 +150,6 @@ build_ros2.sh         — Build ROS 2 binary (single binary, rmw selected at run
 run_all.sh            — Run all patterns and print a summary table
 bin/                  — Built binaries (created by build scripts)
 ```
-
-## Usage
 
 ### 1. Build
 
@@ -102,11 +207,3 @@ source /opt/ros/humble/setup.bash
 RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
   ./benchmarks/latency/bin/lat_ros2
 ```
-
-## Notes
-
-- On hybrid P-core/E-core CPUs (e.g. Intel 13th/14th gen), pinning to P-cores (`taskset -c 0-15 ./benchmarks/latency/run_all.sh 10`) eliminates OS core-migration jitter on light 1 ms timer workloads.
-- In Docker containers, **p99 is dominated by OS scheduler jitter** (~450–625 µs for all
-  backends). p50 and p90 are more representative of typical middleware behavior.
-- The ROS 2 binary is a single executable; the backend is selected at runtime via
-  `RMW_IMPLEMENTATION` environment variable.

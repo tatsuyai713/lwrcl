@@ -2,13 +2,24 @@ cmake_minimum_required(VERSION 3.16.3)
 project(lwrcl)
 
 set(DDS_BACKEND "fastdds" CACHE STRING "DDS backend to use")
-set_property(CACHE DDS_BACKEND PROPERTY STRINGS "fastdds" "cyclonedds" "rtidds" "vsomeip" "zenoh" "adaptive-autosar")
+set_property(CACHE DDS_BACKEND PROPERTY STRINGS "native" "fastdds" "cyclonedds" "rtidds" "vsomeip" "zenoh" "adaptive-autosar")
 
 option(BUILD_FFI "Build FFI bindings for Dart/Flutter" OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(LWRCL_NATIVE_IPC AND NOT DDS_BACKEND STREQUAL "native")
+    message(FATAL_ERROR "Native IPC requires -DDDS_BACKEND=native")
+endif()
+if(DDS_BACKEND STREQUAL "native")
+    if(NATIVE_TESTS)
+        enable_testing()
+    endif()
+    add_subdirectory(native)
+    return()
+endif()
 
 if(APPLE)
     set(CMAKE_MACOSX_RPATH ON)

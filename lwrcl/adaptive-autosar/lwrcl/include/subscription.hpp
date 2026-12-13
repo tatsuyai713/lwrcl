@@ -1,6 +1,7 @@
 #ifndef LWRCL_SUBSCRIBER_HPP_
 #define LWRCL_SUBSCRIBER_HPP_
 
+#include "core/subscription_types.hpp"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -129,29 +130,6 @@ namespace lwrcl
     ara::com::SamplePtr<T> sample_;
     std::unique_ptr<T> mutable_copy_;
     bool is_valid_ = false;
-  };
-
-  struct MessageInfo
-  {
-    std::chrono::system_clock::time_point source_timestamp;
-    bool from_intra_process = false;
-  };
-
-  enum class WaitResultKind
-  {
-    Ready,
-    Timeout,
-    Error
-  };
-
-  class WaitResult
-  {
-  public:
-    explicit WaitResult(WaitResultKind k) : kind_(k) {}
-    WaitResultKind kind() const { return kind_; }
-
-  private:
-    WaitResultKind kind_;
   };
 
   struct SubscriptionHolder

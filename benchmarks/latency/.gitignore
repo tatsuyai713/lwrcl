@@ -4,3 +4,4 @@ bin/lat_*
 build_ros2/
 # Adaptive AUTOSAR generated artifacts
 autosar-gen/
+/bin/delivery_*

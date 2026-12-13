@@ -41,6 +41,17 @@ cmake_install() {
     fi
 }
 
+if [ "$BACKEND" = native ]; then
+    LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/native-libs}"
+    BUILD_DIR="$SCRIPT_DIR/lwrcl/build-native"
+    if [ "$ACTION" = clean ]; then rm -rf "$BUILD_DIR"; exit 0; fi
+    cmake -S "$SCRIPT_DIR/lwrcl/native" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}" \
+        -DLWRCL_INSTALL_PREFIX="$LWRCL_PREFIX" -DNATIVE_TESTS="${NATIVE_TESTS:-OFF}"
+    cmake --build "$BUILD_DIR" -j "$JOBS"
+    if [ "$ACTION" = install ]; then cmake_install "$BUILD_DIR" "$LWRCL_PREFIX"; fi
+    exit 0
+fi
+
 # Check if BUILD_FFI is set (default OFF)
 BUILD_FFI_OPTION="${BUILD_FFI:-OFF}"
 
@@ -63,7 +74,7 @@ elif [ "$BACKEND" = "adaptive-autosar" ]; then
     DDS_PREFIX="${DDS_PREFIX:-/opt/cyclonedds}"
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/autosar-ap-libs}"
 else
-    echo "Usage: $0 <fastdds|cyclonedds|rtidds|vsomeip|adaptive-autosar> [install|clean]"
+    echo "Usage: $0 <native|fastdds|cyclonedds|rtidds|vsomeip|adaptive-autosar> [install|clean]"
     exit 1
 fi
 

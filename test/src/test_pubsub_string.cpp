@@ -10,6 +10,8 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <future>
+#include <vector>
 #include <thread>
 
 #include "rclcpp/rclcpp.hpp"
@@ -103,3 +105,42 @@ TEST_F(PubSubStringTest, SubscriberAndPublisherCount) {
   EXPECT_GE(pub->get_subscriber_count(), 1);
   EXPECT_GE(sub->get_publisher_count(), 1);
 }
+
+#ifdef LWRCL_NATIVE_RUNTIME
+TEST_F(PubSubStringTest, NativeBurstsStayOrderedOnTheExecutorThread) {
+  using Message = std_msgs::msg::String;
+  constexpr int count = 4096;
+  auto node = rclcpp::Node::make_shared("native_string_burst");
+  auto writer = node->create_publisher<Message>("native_string_burst", count);
+  std::promise<void> drained;
+  auto done = drained.get_future();
+  std::vector<int> seen;
+  seen.reserve(count);
+  const auto producer = std::this_thread::get_id();
+  auto reader = node->create_subscription<Message>(
+      "native_string_burst", count,
+      [&](Message::ConstSharedPtr message, const rclcpp::MessageInfo &info) {
+        EXPECT_NE(std::this_thread::get_id(), producer);
+        EXPECT_TRUE(info.from_intra_process);
+        EXPECT_EQ(info.sequence_number, seen.size() + 1);
+        seen.push_back(std::stoi(message->data));
+        if (seen.size() == count) drained.set_value();
+      });
+
+  // Build a backlog before starting the executor, then publish concurrently.
+  auto send = [&](int n) {
+    auto message = std::make_unique<Message>();
+    message->data = std::to_string(n);
+    writer->publish(std::move(message));
+  };
+  for (int i = 0; i < count / 2; ++i) send(i);
+  std::thread spin([&] { rclcpp::spin(node); });
+  for (int i = count / 2; i < count; ++i) send(i);
+  const auto status = done.wait_for(5s);
+  rclcpp::shutdown();
+  spin.join();
+  ASSERT_EQ(status, std::future_status::ready);
+  ASSERT_EQ(seen.size(), count);
+  for (int i = 0; i < count; ++i) ASSERT_EQ(seen[i], i);
+}
+#endif

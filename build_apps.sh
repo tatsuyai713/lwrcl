@@ -72,7 +72,10 @@ resolve_fastddsgen() {
     return 1
 }
 
-if [ "$BACKEND" = "fastdds" ]; then
+if [ "$BACKEND" = "native" ]; then
+    LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/native-libs}"
+    DDS_PREFIX="$LWRCL_PREFIX"
+elif [ "$BACKEND" = "fastdds" ]; then
     DDS_PREFIX="${DDS_PREFIX:-/opt/fast-dds}"
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/fast-dds-libs}"
 elif [ "$BACKEND" = "cyclonedds" ]; then
@@ -98,7 +101,7 @@ elif [ "$BACKEND" = "adaptive-autosar" ]; then
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/autosar-ap-libs}"
     AUTOSAR_APP_SOURCE_ROOT="${AUTOSAR_APP_SOURCE_ROOT:-${SCRIPT_DIR}/apps}"
 else
-    echo "Usage: $0 <fastdds|cyclonedds|rtidds|vsomeip|zenoh|adaptive-autosar> [install|clean]"
+    echo "Usage: $0 <native|fastdds|cyclonedds|rtidds|vsomeip|zenoh|adaptive-autosar> [install|clean]"
     exit 1
 fi
 
@@ -131,6 +134,7 @@ CMAKE_ARGS=(
     -B "$BUILD_DIR"
     -DCMAKE_BUILD_TYPE=Debug
     -DDDS_BACKEND="$BACKEND"
+    -DLWRCL_NATIVE_IPC="${LWRCL_NATIVE_IPC:-OFF}"
     -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR"
     -DLWRCL_INSTALL_PREFIX="$LWRCL_PREFIX"
 )

@@ -1,4 +1,5 @@
 [![FastDDS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-fastdds.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-fastdds.yml)
+[![Native CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-native.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-native.yml)
 [![CycloneDDS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-cyclonedds.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-cyclonedds.yml)
 [![Zenoh CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-zenoh.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-zenoh.yml)
 [![vsomeip CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-vsomeip.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-vsomeip.yml)
@@ -11,8 +12,15 @@
 
 lwrcl は、ROS 2 の rclcpp と同じ API で書ける軽量な通信ライブラリです。ROS 2 をインストールせずに、`rclcpp::Node`、Publisher / Subscription、Service、Timer、Parameter などを使ったコードをビルド・実行できます。
 
-通信バックエンドはビルド時に次の 6 種類から選べます。
+**NativeはLinuxの同一ホスト内通信に特化した軽量バックエンドです。** 同一Contextではメッセージの参照を共有し、別プロセスではUnixドメインソケットと共有メモリを自動選択します。DDSランタイムは不要です。
 
+[同一プロセスのString試験](#パフォーマンス)（64バイト、1 kHz）での片道遅延は **p50 10.0 µs、p99 43.7 µs**、CPU使用率は **1.88%**（1コア基準）、メモリ使用量（PSS）は **2.2 MiB** です。この条件では4指標とも比較した8構成で最小で、送信予定の20,000件すべてが次の送信予定時刻までに届きました。
+
+同じホストの別プロセスへ送る場合も、[Stringの片道遅延](#別プロセスでの配送とリソース使用量)は **p50 23.0 µs、p99 94.4 µs** です。送受信を合わせたPSSは **2.5 MiB** です。
+
+通信バックエンドはビルド時に次の 7 種類から選べます。
+
+- **Native**（Linux）：プロセス内参照共有 / UDS / SHM
 - **DDS**：CycloneDDS、FastDDS、RTI Connext DDS
 - **Zenoh**：ROS 2 の `rmw_zenoh_cpp` と通信できます
 - **SOME/IP**：vsomeip
@@ -41,8 +49,8 @@ DDS バックエンドと Zenoh バックエンドは、ROS 2 のノードとそ
 
 - **rclcpp 互換 API**：`rclcpp` 名前空間をそのまま使えるため、既存の ROS 2 コードを少ない変更で移植できます。`RCLCPP_INFO` などのログマクロも使えます。
 - **ROS 2 と相互通信**：DDS / Zenoh バックエンドは、同じ Domain 上の ROS 2 ノードと直接通信できます。
-- **軽量**：ラッパー本体（`liblwrcl.so`）はストリップ後 約 240〜270 KB で、ROS 2 Jazzy の `librclcpp.so`（2.53 MB）の約 1/10 です。依存は通信ライブラリと yaml-cpp だけです。
-- **低レイテンシ**：同じ通信ライブラリを使う ROS 2 Jazzy と比べて、片道レイテンシの中央値は 2〜4 倍程度小さくなります（[パフォーマンス](#パフォーマンス)）。
+- **Native IPC（Linux・実験機能）** は `./build_all.sh native install` でビルドします。DDSへのフォールバックはありません。既存の `rclcpp` コードのまま、同一Context内の参照共有、UDS、SHMを自動選択します。Nativeのトピックは同一ホスト専用で、ROS 2ノードと直接通信できません。[通信経路と設定](docs/common_core_ja.md)
+- [パフォーマンス](#パフォーマンス)で遅延、配送件数、CPU、メモリ、依存ライブラリ、ファイルサイズを比較しています。
 - **マルチプラットフォーム**：Linux、macOS、QNX 8.0、Android（NDK）、Yocto（meta-lwrcl）に対応しています。
 - **シミュレーション時間**：`use_sim_time` と `/clock` で、Gazebo や `ros2 bag play --clock` の時刻に合わせて動かせます。
 - **tf2 / tf2_ros 同梱**：座標変換を追加の依存なしで使えます。
@@ -53,6 +61,7 @@ DDS バックエンドと Zenoh バックエンドは、ROS 2 のノードとそ
 
 | バックエンド | 通信方式 | ROS 2 との直接通信 | 対応プラットフォーム | インストール先 |
 |---|---|---|---|---|
+| **Native** | IPC (UDS / SHM) | ❌ | Linux | `/opt/native-libs` |
 | **CycloneDDS** | DDS/RTPS（iceoryx による共有メモリ可） | ✅ | Linux / macOS / QNX / Yocto | `/opt/cyclonedds-libs` |
 | **FastDDS** | DDS/RTPS（共有メモリ・DataSharing 可） | ✅ | Linux / macOS / QNX / Android / Yocto | `/opt/fast-dds-libs` |
 | **RTI Connext DDS** | DDS/RTPS（商用、ライセンス必要） | ✅ | Linux x86_64（7.3.0 で確認） | `/opt/rtidds-libs` |
@@ -110,13 +119,24 @@ Subscriber 側に `I heard: 'Hello, world! ...'` と表示されれば成功で�
 
 `./build_all.sh <backend> install` を使うと、1〜4 をまとめて実行します。
 
-- `<backend>` には `cyclonedds`、`fastdds`、`rtidds`、`zenoh`、`vsomeip`、`adaptive-autosar` のいずれかを指定します。
+- `<backend>` には `native`、`cyclonedds`、`fastdds`、`rtidds`、`zenoh`、`vsomeip`、`adaptive-autosar` のいずれかを指定します。
 - 第 2 引数を `clean` にすると、ビルドディレクトリを削除します。ビルドディレクトリはバックエンドごとに分かれているので、バックエンドを切り替えるときに clean する必要はありません。
 - lwrcl を更新したときは、データ型から入れ直してください（`build_data_types.sh` → `build_lwrcl.sh` → `build_apps.sh`）。データ型が古いままだと、`build_lwrcl.sh` が「rosgraph_msgs is not installed」と表示して止まります。
 
 ### バックエンドのインストール
 
 使うバックエンドの通信ライブラリを先にインストールします。どれも `/opt` 配下に入ります。
+
+**Native**
+
+Linuxでは `libyaml-cpp-dev` と、ビルド時にC++用プラグイン付きの `idlc` が必要です。既存のツールがあれば `IDLC_PREFIX` を指定します。実行環境にDDSは不要です。Nativeでは単体CDR、IDL生成型、`liblwrcl_native.so`、基本サンプルをビルドします。tf2とFFIは含みません。
+
+```bash
+./scripts/install_cyclonedds.sh --disable-shm --skip-iceoryx  # only if idlc is missing
+./build_all.sh native install
+export LD_LIBRARY_PATH=/opt/native-libs/lib
+apps/install-native/bin/example_class_pubsub_executor
+```
 
 **CycloneDDS**
 
@@ -132,8 +152,6 @@ iceoryx（共有メモリ通信）があるかを自動で調べ、無ければ�
 ./scripts/install_fast_dds.sh             # Arch Linux では install_fast_dds_archlinux.sh
 ./scripts/install_fast_dds_gen.sh         # 型生成ツール fastddsgen
 ```
-
-**Zenoh**
 
 ```bash
 ./scripts/install_zenoh.sh
@@ -441,18 +459,19 @@ executor.spin();
 
 ### アーキテクチャ
 
-| 項目 | FastDDS | CycloneDDS | RTI Connext DDS | Zenoh | vsomeip | Adaptive AUTOSAR |
-|---|---|---|---|---|---|---|
-| 通信モデル | DDS/RTPS | DDS/RTPS | DDS/RTPS | Zenoh pub/sub・query | SOME/IP event / method | `ara::com` service / event |
-| 使用する API | eProsima Fast DDS | OMG DDS C++（`dds::`） | RTI Modern C++ | `zenoh-cpp` | COVESA `vsomeip` | `ara::com` proxy / skeleton |
-| Topic の実装 | DDS Topic | DDS Topic | DDS Topic | キー式 `<domain>/<topic>/<type>/<hash>` | トピック名から求めた service ID と event | 生成した service instance と event |
-| Service の実装 | request / response 用 Topic | request / response 用 Topic | request / response 用 Topic | Zenoh queryable | SOME/IP method | 生成した event を request / response に使用 |
-| Discovery | DDS | DDS | DDS | Zenoh（scouting / ルーター）と liveliness | SOME/IP-SD | `ara::com`（binding による） |
+| 項目 | Native | FastDDS | CycloneDDS | RTI Connext DDS | Zenoh | vsomeip | Adaptive AUTOSAR |
+|---|---|---|---|---|---|---|---|
+| 通信モデル | 同一ホスト | DDS/RTPS | DDS/RTPS | DDS/RTPS | Zenoh pub/sub・query | SOME/IP event / method | `ara::com` service / event |
+| 使用する API | Linux UDS / SHM | eProsima Fast DDS | OMG DDS C++（`dds::`） | RTI Modern C++ | `zenoh-cpp` | COVESA `vsomeip` | `ara::com` proxy / skeleton |
+| Topic の実装 | トピック名と型 | DDS Topic | DDS Topic | DDS Topic | キー式 `<domain>/<topic>/<type>/<hash>` | トピック名から求めた service ID と event | 生成した service instance と event |
+| Service の実装 | 要求・応答用トピック | request / response 用 Topic | request / response 用 Topic | request / response 用 Topic | Zenoh queryable | SOME/IP method | 生成した event を request / response に使用 |
+| Discovery | IPCディレクトリ | DDS | DDS | DDS | Zenoh（scouting / ルーター）と liveliness | SOME/IP-SD | `ara::com`（binding による） |
 
 ### 型生成とシリアライズ
 
 | バックエンド | 型生成 | シリアライズ |
 |---|---|---|
+| Native | `idlc -l cxx` | 単体CDR、対応する固定長型は共有メモリ上で直接参照 |
 | FastDDS | `fastddsgen -typeros2` | Fast CDR |
 | CycloneDDS | `idlc -l cxx` | CycloneDDS CDR |
 | RTI Connext DDS | `rtiddsgen -language C++11 -unboundedSupport` | RTI TypeSupport |
@@ -469,12 +488,12 @@ executor.spin();
 
 ### QoS の反映範囲
 
-| QoS | FastDDS | CycloneDDS / RTI | Zenoh | vsomeip | Adaptive AUTOSAR |
-|---|---|---|---|---|---|
-| History / depth | ✅ | ✅ | ✅ | 受信バッファの上限として使用 | 受信バッファに反映（通信は binding による） |
-| Reliability | ✅ | ✅ | ✅（輻輳時にブロックするか破棄するか） | 反映しない | binding / 配備設定による |
-| Durability | ✅ | ✅ | ✅（`TRANSIENT_LOCAL` は advanced publisher のキャッシュ） | 反映しない | binding / 配備設定による |
-| Deadline / Lifespan / Liveliness | ✅ | API で値を保持するのみ | API で値を保持するのみ | API で値を保持するのみ | 配備設定による |
+| QoS | Native | FastDDS | CycloneDDS / RTI | Zenoh | vsomeip | Adaptive AUTOSAR |
+|---|---|---|---|---|---|---|
+| History / depth | 受信キューに反映 | ✅ | ✅ | ✅ | 受信バッファの上限として使用 | 受信バッファに反映（通信は binding による） |
+| Reliability | Best effort | ✅ | ✅ | ✅（輻輳時にブロックするか破棄するか） | 反映しない | binding / 配備設定による |
+| Durability | Volatile | ✅ | ✅ | ✅（`TRANSIENT_LOCAL` は advanced publisher のキャッシュ） | 反映しない | binding / 配備設定による |
+| Deadline / Lifespan / Liveliness | 未対応 | ✅ | API で値を保持するのみ | API で値を保持するのみ | API で値を保持するのみ | 配備設定による |
 
 ### Loaned Message とゼロコピー
 
@@ -482,6 +501,7 @@ executor.spin();
 
 | バックエンド | 送信側 | 受信側 | 条件 |
 |---|---|---|---|
+| Native | 対応する型を共有メモリに直接構築 | 読み取り専用の参照を共有 | 自己完結した固定長IDL型、同一ABI、SHM経路 |
 | FastDDS | `DataWriter::loan_sample()`（失敗時はヒープ） | DataReader の loan | Fast DDS の transport・メモリ設定・型による |
 | CycloneDDS | writer loan（失敗時はヒープ） | `dds::sub::LoanedSamples<T>` | 共有メモリでのゼロコピーには iceoryx と固定長の型が必要 |
 | RTI Connext DDS | 固定長の型は `DataWriter::get_loan()`（失敗時はヒープ） | `LoanedSamples<T>` | 固定長の型は `SHMEM_REF` として生成。`string` / `sequence` を含む型は通常の転送 |
@@ -498,6 +518,7 @@ RTI の共有メモリ転送とゼロコピーは別物です。可変長の型�
 
 | バックエンド | 主な設定 |
 |---|---|
+| Native | 既定は自動選択。IPCディレクトリは `LWRCL_IPC_DIR`、トピック別の設定は [`LWRCL_NATIVE_CONFIG`](docs/common_core_ja.md) で指定します。 |
 | FastDDS | `/opt/fast-dds-libs/etc/fastdds.xml` を自動で読み込みます（`FASTDDS_DEFAULT_PROFILES_FILE` で上書き）。同一ホストでは共有メモリ / DataSharing、別ホストとは UDP で通信します。 |
 | CycloneDDS | `/opt/cyclonedds-libs/etc/cyclonedds-lwrcl.xml` を自動で読み込みます（`CYCLONEDDS_URI` で上書き）。共有メモリを使う場合は先に `iox-roudi` を起動します。 |
 | RTI Connext DDS | RTI の QoS プロファイル、`NDDSHOME`、`CONNEXTDDS_ARCH`、`RTI_LICENSE_FILE` |
@@ -595,105 +616,227 @@ iceoryx を使う場合、trivially copyable な型は iceoryx の経路で送�
 
 ## パフォーマンス
 
-### 計測条件
+表は `publish()` の直前から受信コールバック開始までの**片道遅延 p50 / p99（µs）**です。p50は中央値、p99は受信したメッセージの99%が到着するまでの時間を示します。IPCは同じLinuxホスト上の別プロセス間通信です。
 
-- **ホスト**：Intel Core i7-14700K（28 スレッド）、Ubuntu 24.04.5 LTS、kernel 7.0.0-44、`scaling_governor=powersave`、デスクトップセッション稼働中（2026-12-11 計測）
-- **レイテンシ**：同一プロセス内の C++ ピンポンノード（`std_msgs::msg::String`、1 ms 周期、10,000 サンプル、ウォームアップ 2,000）。P コア / E コア間の移動を避けるため、`taskset -c 0-15` で P コアに固定しています。
-- **値**：往復時間 ÷ 2（片道）です。10 回計測し、上下の外れ値を除いた中央 5 回を平均しました。
-- **CycloneDDS**：共有メモリを使わない UDP 設定です。
+- **負荷**　送信者・受信者各1。64バイトのStringを1 kHz、640×480のmono8 Imageを30 Hzで送信。Best Effort、深さ10を指定し、AUTOSARはマニフェストの設定を使用します。
+- **集計**　各条件で1秒間のウォームアップと4秒間の測定を5回実施し、各回のパーセンタイルの中央値を表示します。画像は各回最大120枚で、p99は少数のフレームに左右されます。
+- **環境**　Intel Core i7-14700K、CPU 0–15、Ubuntu 24.04.5、GCC 13.3、`-O2`。測定セッションによるホスト負荷の差を含みます。Zenohの2構成は同一ホストの `rmw_zenohd` に接続します。
 
-チューニングしたアイドル状態のホストより絶対値は大きくなるので、ホスト間ではなく列同士で比べてください。
+| 構成 | 同一プロセス String | 同一プロセス Image | IPC String | IPC Image |
+|---|---:|---:|---:|---:|
+| Native | 10.0 / 43.7 | 31.9 / 108.8 | 23.0 / 94.4 | 482.0 / 1350.1 |
+| lwrcl CycloneDDS | 14.5 / 75.2 | 194.9 / 339.9 | 41.0 / 180.6 | 499.9 / 1412.5 |
+| lwrcl Fast DDS | 16.5 / 81.8 | 121.3 / 275.1 | 41.7 / 173.3 | 331.2 / 594.9 |
+| lwrcl Zenoh | 11.4 / 51.0 | 71.6 / 125.5 | 166.1 / 613.5 | 832.4 / 2693.8 |
+| Adaptive AUTOSAR (iceoryx) | 24.3 / 82.3 | 221.8 / 318.1 | 30.1 / 117.8 | 515.7 / 1244.4 |
+| Jazzy CycloneDDS | 17.9 / 97.9 | 176.8 / 466.5 | 40.5 / 194.4 | 803.2 / 1884.8 |
+| Jazzy Fast DDS | 23.8 / 99.5 | 153.8 / 340.1 | 47.7 / 216.8 | 461.3 / 663.9 |
+| Jazzy Zenoh | 19.6 / 83.3 | 105.8 / 189.3 | 159.6 / 605.4 | 871.2 / 2081.1 |
 
-### レイテンシ（片道）
+### 同一プロセスのString配信
 
-| 指標 | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | lwrcl + AUTOSAR (iceoryx) | ROS 2 + CycloneDDS | ROS 2 + FastDDS | ROS 2 + Zenoh |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| p50 | 16.5 µs | 10.5 µs | **9.6 µs** | 43.8 µs | 37.1 µs | 45.0 µs | 44.0 µs |
-| p90 | 31.5 µs | 34.3 µs | **19.6 µs** | 81.3 µs | 62.8 µs | 79.3 µs | 75.9 µs |
-| p99 | 74.3 µs | 104.3 µs | **44.4 µs** | 164.8 µs | 114.7 µs | 178.3 µs | 149.0 µs |
-| 最小 | 2.1 µs | 3.5 µs | **1.2 µs** | 6.6 µs | 4.7 µs | 6.0 µs | 6.1 µs |
+8構成を同じセッションで順番を入れ替えて測定しています。CPUは論理1コアを100%とし、PSSは共有ページを按分したメモリ使用量です。どちらもアプリ本体の値で、ルーターやRouDiは[別集計](benchmarks/latency/results/same-host/summary.md#external-processes)です。各構成の送信予定は20,000件で、遅着は次の送信予定時刻以降の受信を指します。
 
-ROS 2 は Jazzy（それぞれ `rmw_cyclonedds_cpp`、`rmw_fastrtps_cpp`、`rmw_zenoh_cpp`）です。
-
-- 同じ通信ライブラリどうしで比べると、lwrcl は全パーセンタイルで ROS 2 より低レイテンシです。p50 で Zenoh は約 4.6 倍、FastDDS は約 4.3 倍、CycloneDDS は約 2.2 倍小さくなっています。
-- Adaptive AUTOSAR（iceoryx）は、このホストでは計測ごとのばらつきが大きくなりました（1 回ごとの p50 は約 14〜48 µs）。
-
-レイテンシが小さいのは、主に次の作りによるものです。
-- ノード内の全 Subscription を 1 つの WaitSet にまとめ、メッセージ 1 件ごとに spin スレッドが 1 回だけ起きます。
-- コールバックは Executor を介さず、spin スレッドから直接呼び出します。
-- 同じノードのコールバック同士は、ノード単位の mutex で同時に実行されないようにしています。
-
-### サイズ
-
-| コンポーネント | lwrcl + CycloneDDS | lwrcl + FastDDS | lwrcl + Zenoh | ROS 2 + CycloneDDS | ROS 2 + FastDDS | ROS 2 + Zenoh |
+| 構成 | CPU % | PSS MiB | 受信 | 未送信 | 送信後の未受信 | 遅着 |
 |---|---:|---:|---:|---:|---:|---:|
-| ラッパー層（`liblwrcl.so` / `librclcpp.so`） | 256 KB | 268 KB | 248 KB | 2.53 MB | 2.53 MB | 2.98 MB\* |
-| 通信ランタイム | 2.84 MB | 12.88 MB | 14.41 MB | 2.84 MB | 12.88 MB | 14.41 MB |
-| **合計** | **3.1 MB** | 13.1 MB | 14.7 MB | 5.4 MB | 15.4 MB | 17.4 MB |
-
-\* `librclcpp.so`（2.53 MB）と `librmw_zenoh_cpp.so`（449 KB）の合計。サイズはすべてストリップ後です。
+| Native | 1.88 | 2.2 | 20,000 | 0 | 0 | 0 |
+| lwrcl CycloneDDS | 2.57 | 6.3 | 19,998 | 2 | 0 | 1 |
+| lwrcl Fast DDS | 3.01 | 16.6 | 19,999 | 1 | 0 | 1 |
+| lwrcl Zenoh | 2.23 | 10.3 | 20,000 | 0 | 0 | 1 |
+| Adaptive AUTOSAR (iceoryx) | 4.73 | 7.6 | 19,997 | 3 | 0 | 2 |
+| Jazzy CycloneDDS | 3.42 | 13.1 | 20,000 | 0 | 0 | 0 |
+| Jazzy Fast DDS | 4.83 | 24.0 | 19,999 | 1 | 0 | 0 |
+| Jazzy Zenoh | 3.52 | 14.9 | 20,000 | 0 | 0 | 0 |
 
 <details>
-<summary>ライブラリ・バイナリ別のサイズ</summary>
+<summary>遅延の内訳（最小値、p50、p90、p99、試行間の変動）</summary>
 
-| ファイル | Release | ストリップ後 |
-|---|---:|---:|
-| `liblwrcl.so`（CycloneDDS） | 330 KB | 256 KB |
-| `liblwrcl.so`（FastDDS） | 344 KB | 268 KB |
-| `liblwrcl.so`（Zenoh） | 314 KB | 248 KB |
-| `liblwrcl.so`（Adaptive AUTOSAR） | 298 KB | 236 KB |
-| `libddsc.so` / `libddscxx.so`（CycloneDDS） | 1.88 MB / 1.56 MB | 1.67 MB / 1.17 MB |
-| `libfastdds.so` / `libfastcdr.so`（FastDDS） | 15.61 MB / 131 KB | 12.78 MB / 99 KB |
-| `libzenohc.so`（Zenoh） | 17.24 MB | 14.41 MB |
-| ベンチマーク実行ファイル（CycloneDDS / FastDDS / Zenoh） | 351 / 227 / 241 KB | 234 / 162 / 174 KB |
+**同一プロセス / String (µs)**
+
+| 構成 | 最小値 | p50 | p90 | p99 | p50の範囲 |
+|---|---:|---:|---:|---:|---:|
+| Native | 2.3 | 10.0 | 19.1 | 43.7 | 9.2–10.8 |
+| lwrcl CycloneDDS | 3.2 | 14.5 | 27.8 | 75.2 | 12.8–15.3 |
+| lwrcl Fast DDS | 3.7 | 16.5 | 35.0 | 81.8 | 14.5–17.2 |
+| lwrcl Zenoh | 2.5 | 11.4 | 25.1 | 51.0 | 10.0–12.4 |
+| Adaptive AUTOSAR (iceoryx) | 5.3 | 24.3 | 48.9 | 82.3 | 20.1–30.1 |
+| Jazzy CycloneDDS | 3.5 | 17.9 | 34.5 | 97.9 | 15.3–18.2 |
+| Jazzy Fast DDS | 5.1 | 23.8 | 50.0 | 99.5 | 19.8–26.2 |
+| Jazzy Zenoh | 4.3 | 19.6 | 40.6 | 83.3 | 19.0–20.8 |
+
+**同一プロセス / Image (µs)**
+
+| 構成 | 最小値 | p50 | p90 | p99 | p50の範囲 |
+|---|---:|---:|---:|---:|---:|
+| Native | 12.4 | 31.9 | 61.6 | 108.8 | 27.4–39.7 |
+| lwrcl CycloneDDS | 84.8 | 194.9 | 281.5 | 339.9 | 121.9–227.4 |
+| lwrcl Fast DDS | 43.6 | 121.3 | 238.6 | 275.1 | 75.3–174.2 |
+| lwrcl Zenoh | 48.4 | 71.6 | 86.7 | 125.5 | 62.9–75.2 |
+| Adaptive AUTOSAR (iceoryx) | 168.5 | 221.8 | 263.3 | 318.1 | 218.4–227.9 |
+| Jazzy CycloneDDS | 133.1 | 176.8 | 354.4 | 466.5 | 169.2–257.8 |
+| Jazzy Fast DDS | 53.1 | 153.8 | 277.4 | 340.1 | 89.9–190.2 |
+| Jazzy Zenoh | 58.4 | 105.8 | 130.8 | 189.3 | 100.1–109.6 |
+
+**別プロセス / String (µs)**
+
+| 構成 | 最小値 | p50 | p90 | p99 | p50の範囲 |
+|---|---:|---:|---:|---:|---:|
+| Native | 4.2 | 23.0 | 52.8 | 94.4 | 20.9–24.8 |
+| lwrcl CycloneDDS | 7.8 | 41.0 | 97.3 | 180.6 | 33.1–45.9 |
+| lwrcl Fast DDS | 7.1 | 41.7 | 96.4 | 173.3 | 37.8–46.5 |
+| lwrcl Zenoh | 27.6 | 166.1 | 401.0 | 613.5 | 141.9–193.3 |
+| Adaptive AUTOSAR (iceoryx) | 5.5 | 30.1 | 67.9 | 117.8 | 25.5–33.4 |
+| Jazzy CycloneDDS | 7.8 | 40.5 | 104.1 | 194.4 | 34.2–50.8 |
+| Jazzy Fast DDS | 8.2 | 47.7 | 115.1 | 216.8 | 41.0–50.6 |
+| Jazzy Zenoh | 28.2 | 159.6 | 382.9 | 605.4 | 150.6–197.2 |
+
+**別プロセス / Image (µs)**
+
+| 構成 | 最小値 | p50 | p90 | p99 | p50の範囲 |
+|---|---:|---:|---:|---:|---:|
+| Native | 178.2 | 482.0 | 963.2 | 1350.1 | 413.0–825.2 |
+| lwrcl CycloneDDS | 273.5 | 499.9 | 1033.4 | 1412.5 | 478.3–679.3 |
+| lwrcl Fast DDS | 190.6 | 331.2 | 520.2 | 594.9 | 286.9–439.3 |
+| lwrcl Zenoh | 478.6 | 832.4 | 1882.3 | 2693.8 | 716.7–1645.6 |
+| Adaptive AUTOSAR (iceoryx) | 264.9 | 515.7 | 1065.2 | 1244.4 | 273.9–808.6 |
+| Jazzy CycloneDDS | 330.7 | 803.2 | 1492.6 | 1884.8 | 616.4–1211.9 |
+| Jazzy Fast DDS | 209.2 | 461.3 | 593.1 | 663.9 | 322.0–635.9 |
+| Jazzy Zenoh | 412.4 | 871.2 | 1613.7 | 2081.1 | 730.8–1428.3 |
 
 </details>
 
-### メモリ使用量
+**Nativeの通信経路**　同一プロセス内の同じContextではメッセージを参照共有します。この負荷でのプロセス間通信は、StringがUnixドメインソケット（UDS）、可変長Imageが共有メモリ（SHM）です。可変長ImageではSHMでもCDRへの変換と復元が必要です。
 
-FastDDS バックエンドの単一ノード（`lat_lwrcl_fastdds`）の動作中の値：
+### 別プロセスでの配送とリソース使用量
 
-| 指標 | 値 |
-|---|---:|
-| VmRSS（実際に使っている物理メモリ） | 約 20.4 MB |
-| VmSize（仮想メモリ） | 約 327 MB |
+StringはNativeがp50・p99・CPU使用率・PSSのすべてで8構成中最小です。可変長Imageでは、Fast DDSがp50とp99で最短、NativeがPSSで最小です。
 
-VmSize が大きいのは、DDS が共有メモリ領域を予約するためです。
+8構成とも同じセッションで順番を入れ替えて測定しています。各欄は **String / Image** の順です。CPUとPSSは送受信プロセスの合計の中央値で、CPU 100%は論理1コア相当です。件数は全5回の合計（送信予定20,000件 / 600枚）です。期限は次の送信予定時刻です。
 
-### 通信ライブラリ単体の性能（CycloneDDS）
+| 構成 | CPU % | PSS MiB | 送信枠の超過 | 送信後の未受信 | 期限後の受信 |
+|---|---:|---:|---:|---:|---:|
+| Native | 3.56 / 2.28 | 2.5 / 3.0 | 0 / 0 | 0 / 0 | 1 / 0 |
+| lwrcl CycloneDDS | 7.42 / 2.85 | 7.8 / 11.5 | 2 / 0 | 0 / 0 | 6 / 0 |
+| lwrcl Fast DDS | 6.34 / 1.44 | 21.7 / 22.9 | 0 / 0 | 0 / 0 | 4 / 0 |
+| lwrcl Zenoh | 12.37 / 2.86 | 12.6 / 15.5 | 1 / 0 | 0 / 0 | 34 / 0 |
+| Adaptive AUTOSAR (iceoryx) | 5.87 / 2.39 | 10.0 / 11.0 | 2 / 0 | 0 / 0 | 1 / 0 |
+| Jazzy CycloneDDS | 7.10 / 4.24 | 16.6 / 19.2 | 0 / 0 | 0 / 0 | 1 / 0 |
+| Jazzy Fast DDS | 8.40 / 1.97 | 32.6 / 34.4 | 4 / 0 | 0 / 0 | 5 / 0 |
+| Jazzy Zenoh | 13.36 / 2.91 | 20.4 / 49.6 | 10 / 0 | 0 / 0 | 54 / 0 |
 
-lwrcl を通さない CycloneDDS v11.1.0 + iceoryx（`ddsperf -L -D 5`）の値です。
+下表はZenohのルーターとAUTOSARのRouDiを別計測した値です。合計は試行ごとに送受信プロセスと合算してから中央値を求めます。
 
-| メッセージサイズ | レイテンシ p50 / p99 | スループット |
-|---|---:|---:|
-| 12 バイト | 5.2 µs / 15.2 µs | 約 220 万 msg/s（211 Mb/s） |
-| 32 バイト | 2.3 µs / 5.8 µs | 約 258 万 msg/s（661 Mb/s） |
-| 256 バイト | 2.5 µs / 17.3 µs | 約 238 万 msg/s（4.88 Gb/s） |
+| 構成 | 常駐プロセス CPU % | 常駐プロセス PSS MiB | 合計CPU % | 合計PSS MiB |
+|---|---:|---:|---:|---:|
+| lwrcl Zenoh | 13.06 / 2.48 | 11.5 / 12.2 | 25.40 / 5.33 | 24.1 / 27.7 |
+| Jazzy Zenoh | 12.16 / 2.26 | 5.6 / 6.4 | 25.45 / 5.17 | 26.0 / 55.9 |
+| Adaptive AUTOSAR (iceoryx) | 0.10 / 0.10 | 208.7 / 208.5 | 5.96 / 2.50 | 218.7 / 219.5 |
+
+RouDiは起動時に共有メモリプールを確保します。合計PSSには既定のプール容量の影響が含まれます。ZenohのルーターやRouDiを複数のアプリで共有する場合、常駐プロセス分はホスト全体で1回だけ計上してください。
+
+### 固定長画像の別プロセス試験
+
+`fixedsized_msgs::msg::FixedImageVgaMono8` を30 Hzで送信します。貸出コストを含めるため、メモリ確保・貸出の直前から画素の書き込みを経て受信コールバック開始までを測定しています。上の表とは計測開始点が異なります。
+
+| 構成 | p50 / p99 µs | CPU % | PSS MiB | 受信数 / 予定数 |
+|---|---:|---:|---:|---:|
+| lwrcl CycloneDDS | 1005.3 / 2187.9 | 4.35 | 11.4 | 600 / 600 |
+| Native (unique_ptr) | 421.4 / 828.8 | 1.86 | 2.5 | 600 / 600 |
+| Native (borrow_loaned_message) | 371.1 / 974.2 | 1.68 | 2.2 | 600 / 600 |
+
+### 依存関係とファイルサイズ
+
+| 構成 | 直接依存数 | 読込共有ライブラリ数 | 実行ファイル KiB | ラッパー KiB | 合計 MiB |
+|---|---:|---:|---:|---:|---:|
+| Native | 7 | 12 | 162.3 | 373.0 | 7.18 |
+| lwrcl CycloneDDS | 9 | 16 | 366.3 | 482.3 | 16.22 |
+| lwrcl Fast DDS | 7 | 18 | 186.3 | 381.0 | 29.45 |
+| lwrcl Zenoh | 8 | 13 | 246.3 | 433.6 | 21.97 |
+| Adaptive AUTOSAR (iceoryx) | 9 | 25 | 462.4 | 635.1 | 21.48 |
+| Jazzy CycloneDDS | 12 | 69 | 902.6 | 2595.7 | 22.64 |
+| Jazzy Fast DDS | 12 | 80 | 902.6 | 2595.7 | 30.98 |
+| Jazzy Zenoh | 12 | 60 | 902.6 | 2595.7 | 30.12 |
+
+通常のString・Image試験で、strip後の実行ファイルと実際に読み込んだ共有ライブラリ（OS、動的ロード分、ラッパーを含む）を各1回計上します。直接依存数は実行ファイルの `DT_NEEDED` です。Nativeの `rclcpp` アプリは `liblwrcl_native.so`、単体CDRで生成した型ライブラリ、yaml-cppを使用し、DDSランタイムを読み込みません。
+
+ルーターとRouDiのファイルは合計に含みません。ラッパー列はROS 2では `librclcpp.so` のみです。RMWは合計に含みます。
+
+<details>
+<summary>実行ファイル・主要ライブラリの内訳（KiB）</summary>
+
+各行は上の合計に含まれます。AUTOSARではiceoryxを選んでもDDSとvsomeipのライブラリが読み込まれます。
+
+| 構成 | ファイル | strip前 | strip後 |
+|---|---|---:|---:|
+| Native | `delivery_native_normal` | 225.2 | 162.3 |
+| Native | `liblwrcl_native.so` | 470.7 | 373.0 |
+| lwrcl CycloneDDS | `delivery_cyclonedds_normal` | 538.6 | 366.3 |
+| lwrcl CycloneDDS | `libddsc.so.11.1.0` | 1927.7 | 1713.0 |
+| lwrcl CycloneDDS | `libddscxx.so.11.1.0` | 1598.0 | 1197.3 |
+| lwrcl CycloneDDS | `liblwrcl.so` | 642.1 | 482.3 |
+| lwrcl Fast DDS | `delivery_fastdds_normal` | 262.3 | 186.3 |
+| lwrcl Fast DDS | `libfastcdr.so.2.3.8` | 131.3 | 99.0 |
+| lwrcl Fast DDS | `libfastdds.so.3.6.3.0` | 15983.7 | 13090.2 |
+| lwrcl Fast DDS | `liblwrcl.so` | 498.2 | 381.0 |
+| lwrcl Zenoh | `delivery_zenoh_normal` | 333.7 | 246.3 |
+| lwrcl Zenoh | `liblwrcl.so` | 553.4 | 433.6 |
+| lwrcl Zenoh | `libzenohc.so` | 17652.8 | 14755.2 |
+| Adaptive AUTOSAR (iceoryx) | `delivery_autosar_normal` | 662.6 | 462.4 |
+| Adaptive AUTOSAR (iceoryx) | `libddsc.so.11.1.0` | 1927.7 | 1713.0 |
+| Adaptive AUTOSAR (iceoryx) | `libddscxx.so.11.1.0` | 1598.0 | 1197.3 |
+| Adaptive AUTOSAR (iceoryx) | `libiceoryx_hoofs.so` | 359.9 | 296.7 |
+| Adaptive AUTOSAR (iceoryx) | `libiceoryx_platform.so` | 16.6 | 14.1 |
+| Adaptive AUTOSAR (iceoryx) | `libiceoryx_posh.so` | 715.6 | 613.7 |
+| Adaptive AUTOSAR (iceoryx) | `liblwrcl.so` | 835.1 | 635.1 |
+| Adaptive AUTOSAR (iceoryx) | `libvsomeip3.so.3.8.0` | 94226.5 | 3572.0 |
+| Jazzy CycloneDDS | `delivery_ros2` | 1377.8 | 902.6 |
+| Jazzy CycloneDDS | `libddsc.so.0.10.5` | 1380.6 | 1380.6 |
+| Jazzy CycloneDDS | `libiceoryx_binding_c.so` | 183.9 | 183.9 |
+| Jazzy CycloneDDS | `libiceoryx_hoofs.so` | 272.6 | 272.6 |
+| Jazzy CycloneDDS | `libiceoryx_platform.so` | 14.1 | 14.1 |
+| Jazzy CycloneDDS | `libiceoryx_posh.so` | 381.3 | 381.3 |
+| Jazzy CycloneDDS | `librclcpp.so` | 2595.7 | 2595.7 |
+| Jazzy CycloneDDS | `librmw_cyclonedds_cpp.so` | 462.5 | 462.5 |
+| Jazzy Fast DDS | `delivery_ros2` | 1377.8 | 902.6 |
+| Jazzy Fast DDS | `libfastcdr.so.2.2.8` | 95.0 | 95.0 |
+| Jazzy Fast DDS | `libfastrtps.so.2.14.7` | 9044.0 | 9044.0 |
+| Jazzy Fast DDS | `librclcpp.so` | 2595.7 | 2595.7 |
+| Jazzy Fast DDS | `librmw_fastrtps_cpp.so` | 256.3 | 256.3 |
+| Jazzy Zenoh | `delivery_ros2` | 1377.8 | 902.6 |
+| Jazzy Zenoh | `libfastcdr.so.2.2.8` | 95.0 | 95.0 |
+| Jazzy Zenoh | `librclcpp.so` | 2595.7 | 2595.7 |
+| Jazzy Zenoh | `librmw_zenoh_cpp.so` | 448.8 | 448.8 |
+| Jazzy Zenoh | `libzenohc.so` | 15640.0 | 15640.0 |
+
+</details>
+
+Native — standalone CDR. Zenoh C 1.10.1, rmw_zenoh_cpp 0.2.13. lwrcl — CycloneDDS 11.1.0, Fast DDS 3.6.3. ROS 2 Jazzy — CycloneDDS 0.10.5, Fast RTPS 2.14.7.
 
 ### ビルド時間とコード量
 
-lwrcl 本体のクリーンビルド（Debug、`$(nproc)` 並列）は、CycloneDDS 約 7.8 秒、FastDDS 約 8.4 秒、Zenoh 約 7.6 秒です。
+ラッパー単体のReleaseクリーンビルドにかかる時間です。並列数2で各3回、CMake構成、IDL生成、依存ライブラリ、アプリのビルドは除外しています。 [CSV](benchmarks/latency/results/same-host/build.csv)
 
-C/C++ のソース行数は次のとおりです。各バックエンドに、共通部分（`common/`）の約 2,830 行が加わります。
-
-| バックエンド | 固有部分 | 共通部分を含む合計 |
+| 構成 | 中央値（秒） | 範囲（秒） |
 |---|---:|---:|
-| CycloneDDS | 約 3,500 | 約 6,330 |
-| FastDDS | 約 5,290 | 約 8,120 |
-| RTI Connext DDS | 約 3,420 | 約 6,250 |
-| Zenoh | 約 3,930 | 約 6,760 |
-| vsomeip | 約 2,970 | 約 5,800 |
-| Adaptive AUTOSAR | 約 3,400 | 約 6,230 |
+| Native | 3.37 | 3.32–3.37 |
+| lwrcl CycloneDDS | 3.31 | 3.27–3.33 |
+| lwrcl Fast DDS | 3.35 | 3.33–3.52 |
+| lwrcl Zenoh | 3.71 | 3.70–3.75 |
+| Adaptive AUTOSAR (iceoryx) | 3.88 | 3.86–3.88 |
 
-### 再現方法
+共通部分は6,692行です。C/C++のソース、ヘッダー、インクルードファイルのコメント・空行を含む物理行数を示します。
 
-```bash
-./benchmarks/latency/build_lwrcl.sh
-./benchmarks/latency/build_ros2.sh
-./benchmarks/latency/run_all.sh 10        # 10 回計測。既定で CPU 0-15 に固定（BENCH_CPUS で変更）
-```
+| バックエンド | 固有部分（行） | 共通部分を含む合計（行） |
+|---|---:|---:|
+| Native | 410 | 7,102 |
+| CycloneDDS | 3,408 | 10,100 |
+| Fast DDS | 3,757 | 10,449 |
+| Zenoh | 3,876 | 10,568 |
+| Adaptive AUTOSAR | 3,387 | 10,079 |
+| RTI Connext DDS | 3,259 | 9,951 |
+| vsomeip | 2,895 | 9,587 |
 
-詳しくは [benchmarks/latency/README.md](benchmarks/latency/README.md) を参照してください。
+[再現手順](benchmarks/latency/README.md) · [全条件の集計とばらつき](benchmarks/latency/results/same-host/summary.md) · [CSV](benchmarks/latency/results/same-host/delivery.csv) · [ELF](benchmarks/latency/results/same-host/footprint.csv) · [Fixed](benchmarks/latency/results/same-host/fixed.md) · [Fixed CSV](benchmarks/latency/results/same-host/fixed.csv)
 
 ---
 
@@ -716,7 +859,7 @@ C/C++ のソース行数は次のとおりです。各バックエンドに、�
 | ログ（`RCLCPP_DEBUG` 〜 `RCLCPP_ERROR`） | ✅ | ✅ |
 | シリアライズ / デシリアライズ | ✅ | ✅ |
 | Loaned Message（ゼロコピー） | ⚠️ バックエンド・型・転送方式による | ✅ |
-| プロセス内通信 | ✅（通信ライブラリによる） | ✅ |
+| プロセス内通信 | ✅（Nativeでは参照共有） | ✅ |
 | tf2 / tf2_ros | ✅ | ✅ |
 | Lifecycle Node | ❌ | ✅ |
 | Action | ❌ | ✅ |
@@ -731,7 +874,7 @@ C/C++ のソース行数は次のとおりです。各バックエンドに、�
 lwrcl/
 ├── lwrcl/                       # ライブラリ本体
 │   ├── common/                  # 全バックエンド共通（Clock、Timer、QoS、Parameter、rclcpp 互換ヘッダ）
-│   ├── fastdds/ cyclonedds/ rtidds/ zenoh/ vsomeip/ adaptive-autosar/
+│   ├── native/ fastdds/ cyclonedds/ rtidds/ zenoh/ vsomeip/ adaptive-autosar/
 │   │                            # バックエンドごとの実装（fastdds には Dart 用 FFI の lwrcl_ffi も）
 │   ├── tf2/ tf2_ros/            # 座標変換
 │   └── CMakeLists.txt

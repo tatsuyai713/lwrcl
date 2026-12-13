@@ -5,7 +5,7 @@ set -euo pipefail
 # build_all.sh — Build libraries, data_types, and lwrcl in one shot
 #
 # Usage:
-#   ./build_all.sh <fastdds|cyclonedds|rtidds|vsomeip|adaptive-autosar> [install|clean]
+#   ./build_all.sh <native|fastdds|cyclonedds|rtidds|vsomeip|adaptive-autosar> [install|clean]
 #
 # Examples:
 #   ./build_all.sh fastdds install              # Build & install everything (FastDDS)
@@ -20,8 +20,8 @@ set -euo pipefail
 BACKEND="${1:-}"
 ACTION="${2:-}"
 
-if [ "$BACKEND" != "fastdds" ] && [ "$BACKEND" != "cyclonedds" ] && [ "$BACKEND" != "rtidds" ] && [ "$BACKEND" != "vsomeip" ] && [ "$BACKEND" != "zenoh" ] && [ "$BACKEND" != "adaptive-autosar" ]; then
-    echo "Usage: $0 <fastdds|cyclonedds|rtidds|vsomeip|zenoh|adaptive-autosar> [install|clean]"
+if [ "$BACKEND" != "native" ] && [ "$BACKEND" != "fastdds" ] && [ "$BACKEND" != "cyclonedds" ] && [ "$BACKEND" != "rtidds" ] && [ "$BACKEND" != "vsomeip" ] && [ "$BACKEND" != "zenoh" ] && [ "$BACKEND" != "adaptive-autosar" ]; then
+    echo "Usage: $0 <native|fastdds|cyclonedds|rtidds|vsomeip|zenoh|adaptive-autosar> [install|clean]"
     exit 1
 fi
 

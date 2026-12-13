@@ -10,10 +10,15 @@
 #include <string>
 
 #include "lwrcl.hpp"
+#if defined(LWRCL_NATIVE_IPC) && !defined(LWRCL_NATIVE_RUNTIME)
+#error "Native requires the standalone native runtime and IDL. Do not mix middleware headers."
+#endif
 
 namespace rclcpp
 {
+#ifndef LWRCL_NATIVE_IPC
   using DomainParticipant = lwrcl::DomainParticipant;
+#endif
   using Clock = lwrcl::Clock;
   using Node = lwrcl::Node;
   using NodeOptions = lwrcl::Node::NodeOptions;

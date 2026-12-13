@@ -1,0 +1,302 @@
+mode,kind,file,bytes,stripped_bytes,needed
+autosar,exe,delivery_autosar_normal,678472,473472,libbuiltin_interfaces.so libc.so.6 libddsc.so.11 libddscxx.so.11 libgcc_s.so.1 liblwrcl.so libsensor_msgs.so libstd_msgs.so libstdc++.so.6
+autosar,so,ld-linux-x86-64.so.2,236616,236616,
+autosar,so,libacl.so.1.1.2302,38984,38984,libc.so.6
+autosar,so,libboost_filesystem.so.1.83.0,137640,137640,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+autosar,so,libbuiltin_interfaces.so,27904,22824,libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+autosar,so,libc.so.6,2125328,2125328,ld-linux-x86-64.so.2
+autosar,so,libcap.so.2.66,51536,51536,libc.so.6
+autosar,so,libcrypto.so.3,5309400,5309400,libc.so.6
+autosar,so,libddsc.so.11.1.0,1973960,1754152,ld-linux-x86-64.so.2 libc.so.6 libcrypto.so.3 libssl.so.3
+autosar,so,libddscxx.so.11.1.0,1636328,1226056,libc.so.6 libddsc.so.11 libgcc_s.so.1 libstdc++.so.6
+autosar,so,libgcc_s.so.1,183024,183024,ld-linux-x86-64.so.2 libc.so.6
+autosar,so,libgeometry_msgs.so,184896,146064,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstd_msgs.so libstdc++.so.6
+autosar,so,libiceoryx_hoofs.so,368544,303824,libacl.so.1 libc.so.6 libgcc_s.so.1 libiceoryx_platform.so libstdc++.so.6
+autosar,so,libiceoryx_platform.so,17048,14432,libc.so.6
+autosar,so,libiceoryx_posh.so,732824,628408,libc.so.6 libiceoryx_hoofs.so libstdc++.so.6
+autosar,so,liblwrcl.so,855112,650352,ld-linux-x86-64.so.2 libbuiltin_interfaces.so libc.so.6 libddsc.so.11 libddscxx.so.11 libgcc_s.so.1 libiceoryx_hoofs.so libiceoryx_posh.so librosgraph_msgs.so libstdc++.so.6 libvsomeip3.so.3 libyaml-cpp.so.0.9
+autosar,so,libm.so.6,952616,952616,ld-linux-x86-64.so.2 libc.so.6
+autosar,so,libnss_sss.so.2,52144,52144,ld-linux-x86-64.so.2 libc.so.6
+autosar,so,libnss_systemd.so.2,371112,371112,ld-linux-x86-64.so.2 libc.so.6 libcap.so.2 libm.so.6
+autosar,so,librosgraph_msgs.so,22848,18728,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+autosar,so,libsensor_msgs.so,205656,166616,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libgeometry_msgs.so libstd_msgs.so libstdc++.so.6
+autosar,so,libssl.so.3,696512,696512,libc.so.6 libcrypto.so.3
+autosar,so,libstd_msgs.so,206608,162440,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+autosar,so,libstdc++.so.6.0.33,2592224,2592224,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+autosar,so,libvsomeip3.so.3.8.0,96487928,3657768,ld-linux-x86-64.so.2 libboost_filesystem.so.1.83.0 libc.so.6 libgcc_s.so.1 libstdc++.so.6
+autosar,so,libyaml-cpp.so.0.9.0,618464,546160,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+cyclone,exe,delivery_cyclonedds_normal,551496,375112,libbuiltin_interfaces.so libc.so.6 libddsc.so.11 libddscxx.so.11 libgcc_s.so.1 liblwrcl.so libsensor_msgs.so libstd_msgs.so libstdc++.so.6
+cyclone,so,ld-linux-x86-64.so.2,236616,236616,
+cyclone,so,libbuiltin_interfaces.so,27904,22824,libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+cyclone,so,libc.so.6,2125328,2125328,ld-linux-x86-64.so.2
+cyclone,so,libcrypto.so.3,5309400,5309400,libc.so.6
+cyclone,so,libddsc.so.11.1.0,1973960,1754152,ld-linux-x86-64.so.2 libc.so.6 libcrypto.so.3 libssl.so.3
+cyclone,so,libddscxx.so.11.1.0,1636328,1226056,libc.so.6 libddsc.so.11 libgcc_s.so.1 libstdc++.so.6
+cyclone,so,libgcc_s.so.1,183024,183024,ld-linux-x86-64.so.2 libc.so.6
+cyclone,so,libgeometry_msgs.so,184896,146064,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstd_msgs.so libstdc++.so.6
+cyclone,so,liblwrcl.so,657560,493864,ld-linux-x86-64.so.2 libbuiltin_interfaces.so libc.so.6 libddsc.so.11 libddscxx.so.11 libgcc_s.so.1 librosgraph_msgs.so libstdc++.so.6 libyaml-cpp.so.0.9
+cyclone,so,libm.so.6,952616,952616,ld-linux-x86-64.so.2 libc.so.6
+cyclone,so,librosgraph_msgs.so,22848,18728,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+cyclone,so,libsensor_msgs.so,205656,166616,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libgeometry_msgs.so libstd_msgs.so libstdc++.so.6
+cyclone,so,libssl.so.3,696512,696512,libc.so.6 libcrypto.so.3
+cyclone,so,libstd_msgs.so,206608,162440,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+cyclone,so,libstdc++.so.6.0.33,2592224,2592224,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+cyclone,so,libyaml-cpp.so.0.9.0,618464,546160,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+fast,exe,delivery_fastdds_normal,268616,190776,libc.so.6 libfastdds.so.3.6 libgcc_s.so.1 liblwrcl.so libsensor_msgs.so libstd_msgs.so libstdc++.so.6
+fast,so,ld-linux-x86-64.so.2,236616,236616,
+fast,so,libbuiltin_interfaces.so,3213616,129992,libc.so.6 libfastcdr.so.2 libfastdds.so.3.6 libgcc_s.so.1 libstdc++.so.6
+fast,so,libc.so.6,2125328,2125328,ld-linux-x86-64.so.2
+fast,so,libcrypto.so.3,5309400,5309400,libc.so.6
+fast,so,libfastcdr.so.2.3.8,134456,101376,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libstdc++.so.6
+fast,so,libfastdds.so.3.6.3.0,16367352,13404320,ld-linux-x86-64.so.2 libc.so.6 libcrypto.so.3 libfastcdr.so.2 libfoonathan_memory-0.7.4.so libgcc_s.so.1 libm.so.6 libssl.so.3 libstdc++.so.6 libtinyxml2.so.10
+fast,so,libfoonathan_memory-0.7.4.so,386672,265392,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libstdc++.so.6
+fast,so,libgcc_s.so.1,183024,183024,ld-linux-x86-64.so.2 libc.so.6
+fast,so,libgeometry_msgs.so,34181824,1110512,libc.so.6 libfastcdr.so.2 libfastdds.so.3.6 libgcc_s.so.1 libstd_msgs.so libstdc++.so.6
+fast,so,liblwrcl.so,510128,390168,ld-linux-x86-64.so.2 libc.so.6 libfastdds.so.3.6 libgcc_s.so.1 librosgraph_msgs.so libstdc++.so.6 libyaml-cpp.so.0.9
+fast,so,libm.so.6,952616,952616,ld-linux-x86-64.so.2 libc.so.6
+fast,so,librosgraph_msgs.so,2133704,89032,libbuiltin_interfaces.so libc.so.6 libfastcdr.so.2 libfastdds.so.3.6 libgcc_s.so.1 libstdc++.so.6
+fast,so,libsensor_msgs.so,36237688,1368936,libbuiltin_interfaces.so libc.so.6 libfastcdr.so.2 libfastdds.so.3.6 libgcc_s.so.1 libgeometry_msgs.so libstd_msgs.so libstdc++.so.6
+fast,so,libssl.so.3,696512,696512,libc.so.6 libcrypto.so.3
+fast,so,libstd_msgs.so,34265848,1102384,libbuiltin_interfaces.so libc.so.6 libfastcdr.so.2 libfastdds.so.3.6 libgcc_s.so.1 libstdc++.so.6
+fast,so,libstdc++.so.6.0.33,2592224,2592224,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+fast,so,libtinyxml2.so.10.0.0,88712,88712,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+fast,so,libyaml-cpp.so.0.9.0,618464,546160,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+ros-c,exe,delivery_ros2,1410840,924280,libc.so.6 libgcc_s.so.1 liblibstatistics_collector.so librcl.so librclcpp.so librcutils.so librmw.so libsensor_msgs__rosidl_typesupport_cpp.so libstatistics_msgs__rosidl_typesupport_cpp.so libstd_msgs__rosidl_typesupport_cpp.so libstdc++.so.6 libtracetools.so
+ros-c,so,ld-linux-x86-64.so.2,236616,236616,
+ros-c,so,libacl.so.1.1.2302,38984,38984,libc.so.6
+ros-c,so,libament_index_cpp.so,51976,51976,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+ros-c,so,libbuiltin_interfaces__rosidl_generator_c.so,24424,24424,libc.so.6 librcutils.so
+ros-c,so,libbuiltin_interfaces__rosidl_typesupport_introspection_c.so,14936,14936,libbuiltin_interfaces__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_introspection_c.so
+ros-c,so,libbuiltin_interfaces__rosidl_typesupport_introspection_cpp.so,14312,14312,libbuiltin_interfaces__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so
+ros-c,so,libc.so.6,2125328,2125328,ld-linux-x86-64.so.2
+ros-c,so,libcrypto.so.3,5309400,5309400,libc.so.6
+ros-c,so,libddsc.so.0.10.5,1413720,1413720,ld-linux-x86-64.so.2 libc.so.6 libcrypto.so.3 libiceoryx_binding_c.so libssl.so.3
+ros-c,so,libfmt.so.9.1.0,129688,129688,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+ros-c,so,libgcc_s.so.1,183024,183024,ld-linux-x86-64.so.2 libc.so.6
+ros-c,so,libgeometry_msgs__rosidl_generator_c.so,249784,249784,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so libstd_msgs__rosidl_generator_c.so
+ros-c,so,libgeometry_msgs__rosidl_typesupport_introspection_cpp.so,85808,85808,libgcc_s.so.1 libgeometry_msgs__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libstd_msgs__rosidl_typesupport_introspection_cpp.so libstdc++.so.6
+ros-c,so,libiceoryx_binding_c.so,188344,188344,libc.so.6 libiceoryx_hoofs.so libiceoryx_posh.so libstdc++.so.6
+ros-c,so,libiceoryx_hoofs.so,279144,279144,libacl.so.1 libc.so.6 libgcc_s.so.1 libiceoryx_platform.so libstdc++.so.6
+ros-c,so,libiceoryx_platform.so,14440,14440,libc.so.6
+ros-c,so,libiceoryx_posh.so,390488,390488,libc.so.6 libgcc_s.so.1 libiceoryx_hoofs.so libstdc++.so.6
+ros-c,so,liblibstatistics_collector.so,27088,27088,libc.so.6 libgcc_s.so.1 libm.so.6 libstdc++.so.6
+ros-c,so,liblttng-ust-common.so.1.0.0,47800,47800,ld-linux-x86-64.so.2 libc.so.6
+ros-c,so,liblttng-ust-tracepoint.so.1.0.0,51568,51568,ld-linux-x86-64.so.2 libc.so.6 liblttng-ust-common.so.1
+ros-c,so,liblttng-ust.so.1.0.0,500568,500568,ld-linux-x86-64.so.2 libc.so.6 liblttng-ust-common.so.1 liblttng-ust-tracepoint.so.1 libnuma.so.1
+ros-c,so,libm.so.6,952616,952616,ld-linux-x86-64.so.2 libc.so.6
+ros-c,so,libnuma.so.1.0.0,52248,52248,ld-linux-x86-64.so.2 libc.so.6
+ros-c,so,librcl.so,287584,287584,libc.so.6 librcl_interfaces__rosidl_typesupport_c.so librcl_logging_spdlog.so librcl_yaml_param_parser.so librcutils.so librmw.so librmw_implementation.so librosidl_dynamic_typesupport.so librosidl_runtime_c.so libtracetools.so libtype_description_interfaces__rosidl_generator_c.so libtype_description_interfaces__rosidl_typesupport_c.so libyaml-0.so.2
+ros-c,so,librcl_interfaces__rosidl_generator_c.so,301448,301448,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so libservice_msgs__rosidl_generator_c.so
+ros-c,so,librcl_interfaces__rosidl_typesupport_c.so,62376,62376,librcl_interfaces__rosidl_generator_c.so librosidl_typesupport_c.so
+ros-c,so,librcl_interfaces__rosidl_typesupport_cpp.so,104248,104248,libc.so.6 libgcc_s.so.1 librcl_interfaces__rosidl_generator_c.so librosidl_typesupport_cpp.so libstdc++.so.6
+ros-c,so,librcl_interfaces__rosidl_typesupport_introspection_c.so,182264,182264,libbuiltin_interfaces__rosidl_typesupport_introspection_c.so librcl_interfaces__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_introspection_c.so libservice_msgs__rosidl_typesupport_introspection_c.so
+ros-c,so,librcl_interfaces__rosidl_typesupport_introspection_cpp.so,239400,239400,libbuiltin_interfaces__rosidl_typesupport_introspection_cpp.so libc.so.6 libgcc_s.so.1 librcl_interfaces__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libservice_msgs__rosidl_typesupport_introspection_cpp.so libstdc++.so.6
+ros-c,so,librcl_logging_interface.so,14464,14464,libc.so.6 librcutils.so
+ros-c,so,librcl_logging_spdlog.so,39640,39640,libc.so.6 libgcc_s.so.1 librcl_logging_interface.so librcpputils.so librcutils.so libspdlog.so.1.12 libstdc++.so.6
+ros-c,so,librcl_yaml_param_parser.so,43576,43576,libc.so.6 librcutils.so librmw.so libyaml-0.so.2
+ros-c,so,librclcpp.so,2657992,2657992,ld-linux-x86-64.so.2 libament_index_cpp.so libc.so.6 libgcc_s.so.1 liblibstatistics_collector.so libm.so.6 librcl.so librcl_interfaces__rosidl_typesupport_cpp.so librcl_logging_interface.so librcl_yaml_param_parser.so librcpputils.so librcutils.so librmw.so librmw_implementation.so librosgraph_msgs__rosidl_typesupport_cpp.so librosidl_dynamic_typesupport.so librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libstatistics_msgs__rosidl_typesupport_cpp.so libstdc++.so.6 libtracetools.so libtype_description_interfaces__rosidl_typesupport_c.so
+ros-c,so,librcpputils.so,56288,56288,libc.so.6 libgcc_s.so.1 librcutils.so libstdc++.so.6
+ros-c,so,librcutils.so,101752,101752,ld-linux-x86-64.so.2 libc.so.6
+ros-c,so,librmw.so,43456,43456,libc.so.6 librcutils.so
+ros-c,so,librmw_cyclonedds_cpp.so,473592,473592,libc.so.6 libddsc.so.0 libgcc_s.so.1 librcutils.so librmw.so librmw_dds_common.so librmw_dds_common__rosidl_typesupport_cpp.so librosidl_runtime_c.so librosidl_typesupport_introspection_c.so librosidl_typesupport_introspection_cpp.so libstdc++.so.6 libtracetools.so
+ros-c,so,librmw_dds_common.so,130432,130432,libc.so.6 libgcc_s.so.1 librcutils.so librmw.so librosidl_runtime_c.so libstdc++.so.6
+ros-c,so,librmw_dds_common__rosidl_generator_c.so,32728,32728,libc.so.6 librcutils.so librosidl_runtime_c.so
+ros-c,so,librmw_dds_common__rosidl_typesupport_cpp.so,18648,18648,librmw_dds_common__rosidl_generator_c.so librosidl_typesupport_cpp.so
+ros-c,so,librmw_dds_common__rosidl_typesupport_introspection_cpp.so,27928,27928,libc.so.6 libgcc_s.so.1 librmw_dds_common__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libstdc++.so.6
+ros-c,so,librmw_implementation.so,47544,47544,libament_index_cpp.so libc.so.6 libgcc_s.so.1 librcpputils.so librcutils.so libstdc++.so.6
+ros-c,so,librosgraph_msgs__rosidl_generator_c.so,93224,93224,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcl_interfaces__rosidl_generator_c.so librcutils.so librosidl_runtime_c.so
+ros-c,so,librosgraph_msgs__rosidl_typesupport_cpp.so,23192,23192,librosgraph_msgs__rosidl_generator_c.so librosidl_typesupport_cpp.so
+ros-c,so,librosidl_dynamic_typesupport.so,93104,93104,libc.so.6 librcutils.so librosidl_runtime_c.so
+ros-c,so,librosidl_runtime_c.so,121336,121336,libc.so.6 librcutils.so
+ros-c,so,librosidl_typesupport_c.so,18768,18768,libc.so.6 libgcc_s.so.1 librcpputils.so librcutils.so libstdc++.so.6
+ros-c,so,librosidl_typesupport_cpp.so,18768,18768,libc.so.6 librcpputils.so librcutils.so libstdc++.so.6
+ros-c,so,librosidl_typesupport_introspection_c.so,14032,14032,
+ros-c,so,librosidl_typesupport_introspection_cpp.so,14032,14032,
+ros-c,so,libsensor_msgs__rosidl_generator_c.so,274216,274216,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 libgeometry_msgs__rosidl_generator_c.so librcutils.so librosidl_runtime_c.so libservice_msgs__rosidl_generator_c.so libstd_msgs__rosidl_generator_c.so
+ros-c,so,libsensor_msgs__rosidl_typesupport_cpp.so,62064,62064,libc.so.6 libgcc_s.so.1 librosidl_typesupport_cpp.so libsensor_msgs__rosidl_generator_c.so libstdc++.so.6
+ros-c,so,libsensor_msgs__rosidl_typesupport_introspection_cpp.so,163096,163096,libbuiltin_interfaces__rosidl_typesupport_introspection_cpp.so libc.so.6 libgcc_s.so.1 libgeometry_msgs__rosidl_typesupport_introspection_cpp.so librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libsensor_msgs__rosidl_generator_c.so libservice_msgs__rosidl_typesupport_introspection_cpp.so libstd_msgs__rosidl_typesupport_introspection_cpp.so libstdc++.so.6
+ros-c,so,libservice_msgs__rosidl_generator_c.so,16024,16024,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so
+ros-c,so,libservice_msgs__rosidl_typesupport_introspection_c.so,14920,14920,libbuiltin_interfaces__rosidl_typesupport_introspection_c.so librosidl_runtime_c.so librosidl_typesupport_introspection_c.so libservice_msgs__rosidl_generator_c.so
+ros-c,so,libservice_msgs__rosidl_typesupport_introspection_cpp.so,15032,15032,libbuiltin_interfaces__rosidl_typesupport_introspection_cpp.so libc.so.6 librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libservice_msgs__rosidl_generator_c.so
+ros-c,so,libspdlog.so.1.12.0,551288,551288,ld-linux-x86-64.so.2 libc.so.6 libfmt.so.9 libgcc_s.so.1 libstdc++.so.6
+ros-c,so,libssl.so.3,696512,696512,libc.so.6 libcrypto.so.3
+ros-c,so,libstatistics_msgs__rosidl_generator_c.so,35400,35400,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so
+ros-c,so,libstatistics_msgs__rosidl_typesupport_cpp.so,18648,18648,librosidl_typesupport_cpp.so libstatistics_msgs__rosidl_generator_c.so
+ros-c,so,libstd_msgs__rosidl_generator_c.so,197704,197704,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so
+ros-c,so,libstd_msgs__rosidl_typesupport_cpp.so,49272,49272,librosidl_typesupport_cpp.so libstd_msgs__rosidl_generator_c.so
+ros-c,so,libstd_msgs__rosidl_typesupport_introspection_cpp.so,89384,89384,libbuiltin_interfaces__rosidl_typesupport_introspection_cpp.so libc.so.6 libgcc_s.so.1 librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libstd_msgs__rosidl_generator_c.so libstdc++.so.6
+ros-c,so,libstdc++.so.6.0.33,2592224,2592224,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+ros-c,so,libtracetools.so,106896,106896,libc.so.6 liblttng-ust.so.1 libstdc++.so.6
+ros-c,so,libtype_description_interfaces__rosidl_generator_c.so,93560,93560,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so libservice_msgs__rosidl_generator_c.so
+ros-c,so,libtype_description_interfaces__rosidl_typesupport_c.so,27144,27144,librosidl_typesupport_c.so libtype_description_interfaces__rosidl_generator_c.so
+ros-c,so,libtype_description_interfaces__rosidl_typesupport_introspection_c.so,43160,43160,librosidl_runtime_c.so librosidl_typesupport_introspection_c.so libservice_msgs__rosidl_typesupport_introspection_c.so libtype_description_interfaces__rosidl_generator_c.so
+ros-c,so,libyaml-0.so.2.0.9,129016,129016,libc.so.6
+ros-f,exe,delivery_ros2,1410840,924280,libc.so.6 libgcc_s.so.1 liblibstatistics_collector.so librcl.so librclcpp.so librcutils.so librmw.so libsensor_msgs__rosidl_typesupport_cpp.so libstatistics_msgs__rosidl_typesupport_cpp.so libstd_msgs__rosidl_typesupport_cpp.so libstdc++.so.6 libtracetools.so
+ros-f,so,ld-linux-x86-64.so.2,236616,236616,
+ros-f,so,libament_index_cpp.so,51976,51976,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+ros-f,so,libbuiltin_interfaces__rosidl_generator_c.so,24424,24424,libc.so.6 librcutils.so
+ros-f,so,libbuiltin_interfaces__rosidl_typesupport_fastrtps_c.so,18888,18888,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 libfastcdr.so.2 librosidl_runtime_c.so librosidl_typesupport_fastrtps_c.so
+ros-f,so,libbuiltin_interfaces__rosidl_typesupport_fastrtps_cpp.so,18888,18888,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 libfastcdr.so.2 librosidl_runtime_c.so librosidl_typesupport_fastrtps_cpp.so
+ros-f,so,libbuiltin_interfaces__rosidl_typesupport_introspection_c.so,14936,14936,libbuiltin_interfaces__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_introspection_c.so
+ros-f,so,libbuiltin_interfaces__rosidl_typesupport_introspection_cpp.so,14312,14312,libbuiltin_interfaces__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so
+ros-f,so,libc.so.6,2125328,2125328,ld-linux-x86-64.so.2
+ros-f,so,libcrypto.so.3,5309400,5309400,libc.so.6
+ros-f,so,libfastcdr.so.2.2.8,97232,97232,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+ros-f,so,libfastrtps.so.2.14.7,9261024,9261024,ld-linux-x86-64.so.2 libc.so.6 libcrypto.so.3 libfastcdr.so.2 libgcc_s.so.1 libm.so.6 libssl.so.3 libstdc++.so.6 libtinyxml2.so.10
+ros-f,so,libfmt.so.9.1.0,129688,129688,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+ros-f,so,libgcc_s.so.1,183024,183024,ld-linux-x86-64.so.2 libc.so.6
+ros-f,so,libgeometry_msgs__rosidl_generator_c.so,249784,249784,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so libstd_msgs__rosidl_generator_c.so
+ros-f,so,libgeometry_msgs__rosidl_typesupport_fastrtps_cpp.so,155632,155632,libc.so.6 libfastcdr.so.2 libgcc_s.so.1 libgeometry_msgs__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_fastrtps_cpp.so libstd_msgs__rosidl_typesupport_fastrtps_cpp.so libstdc++.so.6
+ros-f,so,libgeometry_msgs__rosidl_typesupport_introspection_cpp.so,85808,85808,libgcc_s.so.1 libgeometry_msgs__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libstd_msgs__rosidl_typesupport_introspection_cpp.so libstdc++.so.6
+ros-f,so,liblibstatistics_collector.so,27088,27088,libc.so.6 libgcc_s.so.1 libm.so.6 libstdc++.so.6
+ros-f,so,liblttng-ust-common.so.1.0.0,47800,47800,ld-linux-x86-64.so.2 libc.so.6
+ros-f,so,liblttng-ust-tracepoint.so.1.0.0,51568,51568,ld-linux-x86-64.so.2 libc.so.6 liblttng-ust-common.so.1
+ros-f,so,liblttng-ust.so.1.0.0,500568,500568,ld-linux-x86-64.so.2 libc.so.6 liblttng-ust-common.so.1 liblttng-ust-tracepoint.so.1 libnuma.so.1
+ros-f,so,libm.so.6,952616,952616,ld-linux-x86-64.so.2 libc.so.6
+ros-f,so,libnuma.so.1.0.0,52248,52248,ld-linux-x86-64.so.2 libc.so.6
+ros-f,so,librcl.so,287584,287584,libc.so.6 librcl_interfaces__rosidl_typesupport_c.so librcl_logging_spdlog.so librcl_yaml_param_parser.so librcutils.so librmw.so librmw_implementation.so librosidl_dynamic_typesupport.so librosidl_runtime_c.so libtracetools.so libtype_description_interfaces__rosidl_generator_c.so libtype_description_interfaces__rosidl_typesupport_c.so libyaml-0.so.2
+ros-f,so,librcl_interfaces__rosidl_generator_c.so,301448,301448,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so libservice_msgs__rosidl_generator_c.so
+ros-f,so,librcl_interfaces__rosidl_typesupport_c.so,62376,62376,librcl_interfaces__rosidl_generator_c.so librosidl_typesupport_c.so
+ros-f,so,librcl_interfaces__rosidl_typesupport_cpp.so,104248,104248,libc.so.6 libgcc_s.so.1 librcl_interfaces__rosidl_generator_c.so librosidl_typesupport_cpp.so libstdc++.so.6
+ros-f,so,librcl_interfaces__rosidl_typesupport_fastrtps_c.so,203200,203200,libbuiltin_interfaces__rosidl_typesupport_fastrtps_c.so libc.so.6 libfastcdr.so.2 libgcc_s.so.1 librcl_interfaces__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_fastrtps_c.so libservice_msgs__rosidl_typesupport_fastrtps_c.so libstdc++.so.6
+ros-f,so,librcl_interfaces__rosidl_typesupport_fastrtps_cpp.so,272768,272768,libbuiltin_interfaces__rosidl_typesupport_fastrtps_cpp.so libc.so.6 libfastcdr.so.2 libgcc_s.so.1 librcl_interfaces__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_fastrtps_cpp.so libservice_msgs__rosidl_typesupport_fastrtps_cpp.so libstdc++.so.6
+ros-f,so,librcl_interfaces__rosidl_typesupport_introspection_c.so,182264,182264,libbuiltin_interfaces__rosidl_typesupport_introspection_c.so librcl_interfaces__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_introspection_c.so libservice_msgs__rosidl_typesupport_introspection_c.so
+ros-f,so,librcl_interfaces__rosidl_typesupport_introspection_cpp.so,239400,239400,libbuiltin_interfaces__rosidl_typesupport_introspection_cpp.so libc.so.6 libgcc_s.so.1 librcl_interfaces__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libservice_msgs__rosidl_typesupport_introspection_cpp.so libstdc++.so.6
+ros-f,so,librcl_logging_interface.so,14464,14464,libc.so.6 librcutils.so
+ros-f,so,librcl_logging_spdlog.so,39640,39640,libc.so.6 libgcc_s.so.1 librcl_logging_interface.so librcpputils.so librcutils.so libspdlog.so.1.12 libstdc++.so.6
+ros-f,so,librcl_yaml_param_parser.so,43576,43576,libc.so.6 librcutils.so librmw.so libyaml-0.so.2
+ros-f,so,librclcpp.so,2657992,2657992,ld-linux-x86-64.so.2 libament_index_cpp.so libc.so.6 libgcc_s.so.1 liblibstatistics_collector.so libm.so.6 librcl.so librcl_interfaces__rosidl_typesupport_cpp.so librcl_logging_interface.so librcl_yaml_param_parser.so librcpputils.so librcutils.so librmw.so librmw_implementation.so librosgraph_msgs__rosidl_typesupport_cpp.so librosidl_dynamic_typesupport.so librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libstatistics_msgs__rosidl_typesupport_cpp.so libstdc++.so.6 libtracetools.so libtype_description_interfaces__rosidl_typesupport_c.so
+ros-f,so,librcpputils.so,56288,56288,libc.so.6 libgcc_s.so.1 librcutils.so libstdc++.so.6
+ros-f,so,librcutils.so,101752,101752,ld-linux-x86-64.so.2 libc.so.6
+ros-f,so,librmw.so,43456,43456,libc.so.6 librcutils.so
+ros-f,so,librmw_dds_common.so,130432,130432,libc.so.6 libgcc_s.so.1 librcutils.so librmw.so librosidl_runtime_c.so libstdc++.so.6
+ros-f,so,librmw_dds_common__rosidl_generator_c.so,32728,32728,libc.so.6 librcutils.so librosidl_runtime_c.so
+ros-f,so,librmw_dds_common__rosidl_typesupport_cpp.so,18648,18648,librmw_dds_common__rosidl_generator_c.so librosidl_typesupport_cpp.so
+ros-f,so,librmw_dds_common__rosidl_typesupport_fastrtps_cpp.so,31632,31632,libc.so.6 libfastcdr.so.2 libgcc_s.so.1 librmw_dds_common__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_fastrtps_cpp.so libstdc++.so.6
+ros-f,so,librmw_dds_common__rosidl_typesupport_introspection_cpp.so,27928,27928,libc.so.6 libgcc_s.so.1 librmw_dds_common__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libstdc++.so.6
+ros-f,so,librmw_fastrtps_cpp.so,262416,262416,libc.so.6 libfastcdr.so.2 libfastrtps.so.2.14 libgcc_s.so.1 librcutils.so librmw.so librmw_dds_common.so librmw_dds_common__rosidl_typesupport_cpp.so librmw_fastrtps_shared_cpp.so librosidl_dynamic_typesupport.so librosidl_dynamic_typesupport_fastrtps.so librosidl_runtime_c.so librosidl_typesupport_fastrtps_c.so librosidl_typesupport_fastrtps_cpp.so libstdc++.so.6 libtracetools.so
+ros-f,so,librmw_fastrtps_shared_cpp.so,480624,480624,libc.so.6 libfastcdr.so.2 libfastrtps.so.2.14 libgcc_s.so.1 librcutils.so librmw.so librmw_dds_common.so librosidl_runtime_c.so librosidl_typesupport_introspection_c.so librosidl_typesupport_introspection_cpp.so libstdc++.so.6 libtracetools.so
+ros-f,so,librmw_implementation.so,47544,47544,libament_index_cpp.so libc.so.6 libgcc_s.so.1 librcpputils.so librcutils.so libstdc++.so.6
+ros-f,so,librosgraph_msgs__rosidl_generator_c.so,93224,93224,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcl_interfaces__rosidl_generator_c.so librcutils.so librosidl_runtime_c.so
+ros-f,so,librosgraph_msgs__rosidl_typesupport_cpp.so,23192,23192,librosgraph_msgs__rosidl_generator_c.so librosidl_typesupport_cpp.so
+ros-f,so,librosidl_dynamic_typesupport.so,93104,93104,libc.so.6 librcutils.so librosidl_runtime_c.so
+ros-f,so,librosidl_dynamic_typesupport_fastrtps.so,204192,204192,libc.so.6 libfastrtps.so.2.14 libgcc_s.so.1 librcutils.so libstdc++.so.6
+ros-f,so,librosidl_runtime_c.so,121336,121336,libc.so.6 librcutils.so
+ros-f,so,librosidl_typesupport_c.so,18768,18768,libc.so.6 libgcc_s.so.1 librcpputils.so librcutils.so libstdc++.so.6
+ros-f,so,librosidl_typesupport_cpp.so,18768,18768,libc.so.6 librcpputils.so librcutils.so libstdc++.so.6
+ros-f,so,librosidl_typesupport_fastrtps_c.so,14424,14424,librosidl_runtime_c.so libstdc++.so.6
+ros-f,so,librosidl_typesupport_fastrtps_cpp.so,14568,14568,libc.so.6 libstdc++.so.6
+ros-f,so,librosidl_typesupport_introspection_c.so,14032,14032,
+ros-f,so,librosidl_typesupport_introspection_cpp.so,14032,14032,
+ros-f,so,libsensor_msgs__rosidl_generator_c.so,274216,274216,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 libgeometry_msgs__rosidl_generator_c.so librcutils.so librosidl_runtime_c.so libservice_msgs__rosidl_generator_c.so libstd_msgs__rosidl_generator_c.so
+ros-f,so,libsensor_msgs__rosidl_typesupport_cpp.so,62064,62064,libc.so.6 libgcc_s.so.1 librosidl_typesupport_cpp.so libsensor_msgs__rosidl_generator_c.so libstdc++.so.6
+ros-f,so,libsensor_msgs__rosidl_typesupport_fastrtps_cpp.so,196680,196680,libbuiltin_interfaces__rosidl_typesupport_fastrtps_cpp.so libc.so.6 libfastcdr.so.2 libgcc_s.so.1 libgeometry_msgs__rosidl_typesupport_fastrtps_cpp.so librosidl_runtime_c.so librosidl_typesupport_fastrtps_cpp.so libsensor_msgs__rosidl_generator_c.so libservice_msgs__rosidl_typesupport_fastrtps_cpp.so libstd_msgs__rosidl_typesupport_fastrtps_cpp.so libstdc++.so.6
+ros-f,so,libsensor_msgs__rosidl_typesupport_introspection_cpp.so,163096,163096,libbuiltin_interfaces__rosidl_typesupport_introspection_cpp.so libc.so.6 libgcc_s.so.1 libgeometry_msgs__rosidl_typesupport_introspection_cpp.so librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libsensor_msgs__rosidl_generator_c.so libservice_msgs__rosidl_typesupport_introspection_cpp.so libstd_msgs__rosidl_typesupport_introspection_cpp.so libstdc++.so.6
+ros-f,so,libservice_msgs__rosidl_generator_c.so,16024,16024,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so
+ros-f,so,libservice_msgs__rosidl_typesupport_fastrtps_c.so,18792,18792,libbuiltin_interfaces__rosidl_typesupport_fastrtps_c.so libc.so.6 libfastcdr.so.2 librosidl_runtime_c.so librosidl_typesupport_fastrtps_c.so libservice_msgs__rosidl_generator_c.so
+ros-f,so,libservice_msgs__rosidl_typesupport_fastrtps_cpp.so,18792,18792,libbuiltin_interfaces__rosidl_typesupport_fastrtps_cpp.so libc.so.6 libfastcdr.so.2 librosidl_runtime_c.so librosidl_typesupport_fastrtps_cpp.so libservice_msgs__rosidl_generator_c.so
+ros-f,so,libservice_msgs__rosidl_typesupport_introspection_c.so,14920,14920,libbuiltin_interfaces__rosidl_typesupport_introspection_c.so librosidl_runtime_c.so librosidl_typesupport_introspection_c.so libservice_msgs__rosidl_generator_c.so
+ros-f,so,libservice_msgs__rosidl_typesupport_introspection_cpp.so,15032,15032,libbuiltin_interfaces__rosidl_typesupport_introspection_cpp.so libc.so.6 librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libservice_msgs__rosidl_generator_c.so
+ros-f,so,libspdlog.so.1.12.0,551288,551288,ld-linux-x86-64.so.2 libc.so.6 libfmt.so.9 libgcc_s.so.1 libstdc++.so.6
+ros-f,so,libssl.so.3,696512,696512,libc.so.6 libcrypto.so.3
+ros-f,so,libstatistics_msgs__rosidl_generator_c.so,35400,35400,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so
+ros-f,so,libstatistics_msgs__rosidl_typesupport_cpp.so,18648,18648,librosidl_typesupport_cpp.so libstatistics_msgs__rosidl_generator_c.so
+ros-f,so,libstd_msgs__rosidl_generator_c.so,197704,197704,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so
+ros-f,so,libstd_msgs__rosidl_typesupport_cpp.so,49272,49272,librosidl_typesupport_cpp.so libstd_msgs__rosidl_generator_c.so
+ros-f,so,libstd_msgs__rosidl_typesupport_fastrtps_cpp.so,159088,159088,libbuiltin_interfaces__rosidl_typesupport_fastrtps_cpp.so libc.so.6 libfastcdr.so.2 libgcc_s.so.1 librosidl_runtime_c.so librosidl_typesupport_fastrtps_cpp.so libstd_msgs__rosidl_generator_c.so libstdc++.so.6
+ros-f,so,libstd_msgs__rosidl_typesupport_introspection_cpp.so,89384,89384,libbuiltin_interfaces__rosidl_typesupport_introspection_cpp.so libc.so.6 libgcc_s.so.1 librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libstd_msgs__rosidl_generator_c.so libstdc++.so.6
+ros-f,so,libstdc++.so.6.0.33,2592224,2592224,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+ros-f,so,libtinyxml2.so.10.0.0,88712,88712,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+ros-f,so,libtracetools.so,106896,106896,libc.so.6 liblttng-ust.so.1 libstdc++.so.6
+ros-f,so,libtype_description_interfaces__rosidl_generator_c.so,93560,93560,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so libservice_msgs__rosidl_generator_c.so
+ros-f,so,libtype_description_interfaces__rosidl_typesupport_c.so,27144,27144,librosidl_typesupport_c.so libtype_description_interfaces__rosidl_generator_c.so
+ros-f,so,libtype_description_interfaces__rosidl_typesupport_fastrtps_c.so,65736,65736,libc.so.6 libfastcdr.so.2 libgcc_s.so.1 librosidl_runtime_c.so librosidl_typesupport_fastrtps_c.so libservice_msgs__rosidl_typesupport_fastrtps_c.so libstdc++.so.6 libtype_description_interfaces__rosidl_generator_c.so
+ros-f,so,libyaml-0.so.2.0.9,129016,129016,libc.so.6
+ros-z,exe,delivery_ros2,1410840,924280,libc.so.6 libgcc_s.so.1 liblibstatistics_collector.so librcl.so librclcpp.so librcutils.so librmw.so libsensor_msgs__rosidl_typesupport_cpp.so libstatistics_msgs__rosidl_typesupport_cpp.so libstd_msgs__rosidl_typesupport_cpp.so libstdc++.so.6 libtracetools.so
+ros-z,so,ld-linux-x86-64.so.2,236616,236616,
+ros-z,so,libament_index_cpp.so,51976,51976,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+ros-z,so,libbuiltin_interfaces__rosidl_generator_c.so,24424,24424,libc.so.6 librcutils.so
+ros-z,so,libbuiltin_interfaces__rosidl_typesupport_fastrtps_c.so,18888,18888,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 libfastcdr.so.2 librosidl_runtime_c.so librosidl_typesupport_fastrtps_c.so
+ros-z,so,libbuiltin_interfaces__rosidl_typesupport_fastrtps_cpp.so,18888,18888,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 libfastcdr.so.2 librosidl_runtime_c.so librosidl_typesupport_fastrtps_cpp.so
+ros-z,so,libc.so.6,2125328,2125328,ld-linux-x86-64.so.2
+ros-z,so,libfastcdr.so.2.2.8,97232,97232,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+ros-z,so,libfmt.so.9.1.0,129688,129688,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+ros-z,so,libgcc_s.so.1,183024,183024,ld-linux-x86-64.so.2 libc.so.6
+ros-z,so,libgeometry_msgs__rosidl_generator_c.so,249784,249784,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so libstd_msgs__rosidl_generator_c.so
+ros-z,so,libgeometry_msgs__rosidl_typesupport_fastrtps_cpp.so,155632,155632,libc.so.6 libfastcdr.so.2 libgcc_s.so.1 libgeometry_msgs__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_fastrtps_cpp.so libstd_msgs__rosidl_typesupport_fastrtps_cpp.so libstdc++.so.6
+ros-z,so,liblibstatistics_collector.so,27088,27088,libc.so.6 libgcc_s.so.1 libm.so.6 libstdc++.so.6
+ros-z,so,liblttng-ust-common.so.1.0.0,47800,47800,ld-linux-x86-64.so.2 libc.so.6
+ros-z,so,liblttng-ust-tracepoint.so.1.0.0,51568,51568,ld-linux-x86-64.so.2 libc.so.6 liblttng-ust-common.so.1
+ros-z,so,liblttng-ust.so.1.0.0,500568,500568,ld-linux-x86-64.so.2 libc.so.6 liblttng-ust-common.so.1 liblttng-ust-tracepoint.so.1 libnuma.so.1
+ros-z,so,libm.so.6,952616,952616,ld-linux-x86-64.so.2 libc.so.6
+ros-z,so,libnuma.so.1.0.0,52248,52248,ld-linux-x86-64.so.2 libc.so.6
+ros-z,so,librcl.so,287584,287584,libc.so.6 librcl_interfaces__rosidl_typesupport_c.so librcl_logging_spdlog.so librcl_yaml_param_parser.so librcutils.so librmw.so librmw_implementation.so librosidl_dynamic_typesupport.so librosidl_runtime_c.so libtracetools.so libtype_description_interfaces__rosidl_generator_c.so libtype_description_interfaces__rosidl_typesupport_c.so libyaml-0.so.2
+ros-z,so,librcl_interfaces__rosidl_generator_c.so,301448,301448,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so libservice_msgs__rosidl_generator_c.so
+ros-z,so,librcl_interfaces__rosidl_typesupport_c.so,62376,62376,librcl_interfaces__rosidl_generator_c.so librosidl_typesupport_c.so
+ros-z,so,librcl_interfaces__rosidl_typesupport_cpp.so,104248,104248,libc.so.6 libgcc_s.so.1 librcl_interfaces__rosidl_generator_c.so librosidl_typesupport_cpp.so libstdc++.so.6
+ros-z,so,librcl_interfaces__rosidl_typesupport_fastrtps_c.so,203200,203200,libbuiltin_interfaces__rosidl_typesupport_fastrtps_c.so libc.so.6 libfastcdr.so.2 libgcc_s.so.1 librcl_interfaces__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_fastrtps_c.so libservice_msgs__rosidl_typesupport_fastrtps_c.so libstdc++.so.6
+ros-z,so,librcl_interfaces__rosidl_typesupport_fastrtps_cpp.so,272768,272768,libbuiltin_interfaces__rosidl_typesupport_fastrtps_cpp.so libc.so.6 libfastcdr.so.2 libgcc_s.so.1 librcl_interfaces__rosidl_generator_c.so librosidl_runtime_c.so librosidl_typesupport_fastrtps_cpp.so libservice_msgs__rosidl_typesupport_fastrtps_cpp.so libstdc++.so.6
+ros-z,so,librcl_logging_interface.so,14464,14464,libc.so.6 librcutils.so
+ros-z,so,librcl_logging_spdlog.so,39640,39640,libc.so.6 libgcc_s.so.1 librcl_logging_interface.so librcpputils.so librcutils.so libspdlog.so.1.12 libstdc++.so.6
+ros-z,so,librcl_yaml_param_parser.so,43576,43576,libc.so.6 librcutils.so librmw.so libyaml-0.so.2
+ros-z,so,librclcpp.so,2657992,2657992,ld-linux-x86-64.so.2 libament_index_cpp.so libc.so.6 libgcc_s.so.1 liblibstatistics_collector.so libm.so.6 librcl.so librcl_interfaces__rosidl_typesupport_cpp.so librcl_logging_interface.so librcl_yaml_param_parser.so librcpputils.so librcutils.so librmw.so librmw_implementation.so librosgraph_msgs__rosidl_typesupport_cpp.so librosidl_dynamic_typesupport.so librosidl_runtime_c.so librosidl_typesupport_introspection_cpp.so libstatistics_msgs__rosidl_typesupport_cpp.so libstdc++.so.6 libtracetools.so libtype_description_interfaces__rosidl_typesupport_c.so
+ros-z,so,librcpputils.so,56288,56288,libc.so.6 libgcc_s.so.1 librcutils.so libstdc++.so.6
+ros-z,so,librcutils.so,101752,101752,ld-linux-x86-64.so.2 libc.so.6
+ros-z,so,librmw.so,43456,43456,libc.so.6 librcutils.so
+ros-z,so,librmw_implementation.so,47544,47544,libament_index_cpp.so libc.so.6 libgcc_s.so.1 librcpputils.so librcutils.so libstdc++.so.6
+ros-z,so,librmw_zenoh_cpp.so,459544,459544,libament_index_cpp.so libc.so.6 libfastcdr.so.2 libgcc_s.so.1 librcutils.so librmw.so librosidl_runtime_c.so librosidl_typesupport_fastrtps_c.so librosidl_typesupport_fastrtps_cpp.so libstdc++.so.6 libtracetools.so libzenohc.so
+ros-z,so,librosgraph_msgs__rosidl_generator_c.so,93224,93224,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcl_interfaces__rosidl_generator_c.so librcutils.so librosidl_runtime_c.so
+ros-z,so,librosgraph_msgs__rosidl_typesupport_cpp.so,23192,23192,librosgraph_msgs__rosidl_generator_c.so librosidl_typesupport_cpp.so
+ros-z,so,librosidl_dynamic_typesupport.so,93104,93104,libc.so.6 librcutils.so librosidl_runtime_c.so
+ros-z,so,librosidl_runtime_c.so,121336,121336,libc.so.6 librcutils.so
+ros-z,so,librosidl_typesupport_c.so,18768,18768,libc.so.6 libgcc_s.so.1 librcpputils.so librcutils.so libstdc++.so.6
+ros-z,so,librosidl_typesupport_cpp.so,18768,18768,libc.so.6 librcpputils.so librcutils.so libstdc++.so.6
+ros-z,so,librosidl_typesupport_fastrtps_c.so,14424,14424,librosidl_runtime_c.so libstdc++.so.6
+ros-z,so,librosidl_typesupport_fastrtps_cpp.so,14568,14568,libc.so.6 libstdc++.so.6
+ros-z,so,librosidl_typesupport_introspection_cpp.so,14032,14032,
+ros-z,so,libsensor_msgs__rosidl_generator_c.so,274216,274216,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 libgeometry_msgs__rosidl_generator_c.so librcutils.so librosidl_runtime_c.so libservice_msgs__rosidl_generator_c.so libstd_msgs__rosidl_generator_c.so
+ros-z,so,libsensor_msgs__rosidl_typesupport_cpp.so,62064,62064,libc.so.6 libgcc_s.so.1 librosidl_typesupport_cpp.so libsensor_msgs__rosidl_generator_c.so libstdc++.so.6
+ros-z,so,libsensor_msgs__rosidl_typesupport_fastrtps_cpp.so,196680,196680,libbuiltin_interfaces__rosidl_typesupport_fastrtps_cpp.so libc.so.6 libfastcdr.so.2 libgcc_s.so.1 libgeometry_msgs__rosidl_typesupport_fastrtps_cpp.so librosidl_runtime_c.so librosidl_typesupport_fastrtps_cpp.so libsensor_msgs__rosidl_generator_c.so libservice_msgs__rosidl_typesupport_fastrtps_cpp.so libstd_msgs__rosidl_typesupport_fastrtps_cpp.so libstdc++.so.6
+ros-z,so,libservice_msgs__rosidl_generator_c.so,16024,16024,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so
+ros-z,so,libservice_msgs__rosidl_typesupport_fastrtps_c.so,18792,18792,libbuiltin_interfaces__rosidl_typesupport_fastrtps_c.so libc.so.6 libfastcdr.so.2 librosidl_runtime_c.so librosidl_typesupport_fastrtps_c.so libservice_msgs__rosidl_generator_c.so
+ros-z,so,libservice_msgs__rosidl_typesupport_fastrtps_cpp.so,18792,18792,libbuiltin_interfaces__rosidl_typesupport_fastrtps_cpp.so libc.so.6 libfastcdr.so.2 librosidl_runtime_c.so librosidl_typesupport_fastrtps_cpp.so libservice_msgs__rosidl_generator_c.so
+ros-z,so,libspdlog.so.1.12.0,551288,551288,ld-linux-x86-64.so.2 libc.so.6 libfmt.so.9 libgcc_s.so.1 libstdc++.so.6
+ros-z,so,libstatistics_msgs__rosidl_generator_c.so,35400,35400,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so
+ros-z,so,libstatistics_msgs__rosidl_typesupport_cpp.so,18648,18648,librosidl_typesupport_cpp.so libstatistics_msgs__rosidl_generator_c.so
+ros-z,so,libstd_msgs__rosidl_generator_c.so,197704,197704,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so
+ros-z,so,libstd_msgs__rosidl_typesupport_cpp.so,49272,49272,librosidl_typesupport_cpp.so libstd_msgs__rosidl_generator_c.so
+ros-z,so,libstd_msgs__rosidl_typesupport_fastrtps_cpp.so,159088,159088,libbuiltin_interfaces__rosidl_typesupport_fastrtps_cpp.so libc.so.6 libfastcdr.so.2 libgcc_s.so.1 librosidl_runtime_c.so librosidl_typesupport_fastrtps_cpp.so libstd_msgs__rosidl_generator_c.so libstdc++.so.6
+ros-z,so,libstdc++.so.6.0.33,2592224,2592224,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+ros-z,so,libtracetools.so,106896,106896,libc.so.6 liblttng-ust.so.1 libstdc++.so.6
+ros-z,so,libtype_description_interfaces__rosidl_generator_c.so,93560,93560,libbuiltin_interfaces__rosidl_generator_c.so libc.so.6 librcutils.so librosidl_runtime_c.so libservice_msgs__rosidl_generator_c.so
+ros-z,so,libtype_description_interfaces__rosidl_typesupport_c.so,27144,27144,librosidl_typesupport_c.so libtype_description_interfaces__rosidl_generator_c.so
+ros-z,so,libtype_description_interfaces__rosidl_typesupport_fastrtps_c.so,65736,65736,libc.so.6 libfastcdr.so.2 libgcc_s.so.1 librosidl_runtime_c.so librosidl_typesupport_fastrtps_c.so libservice_msgs__rosidl_typesupport_fastrtps_c.so libstdc++.so.6 libtype_description_interfaces__rosidl_generator_c.so
+ros-z,so,libyaml-0.so.2.0.9,129016,129016,libc.so.6
+ros-z,so,libzenohc.so,16015360,16015360,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+zenoh,exe,delivery_zenoh_normal,341744,252224,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 liblwrcl.so libsensor_msgs.so libstd_msgs.so libstdc++.so.6 libzenohc.so
+zenoh,so,ld-linux-x86-64.so.2,236616,236616,
+zenoh,so,libbuiltin_interfaces.so,43760,35232,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+zenoh,so,libc.so.6,2125328,2125328,ld-linux-x86-64.so.2
+zenoh,so,libgcc_s.so.1,183024,183024,ld-linux-x86-64.so.2 libc.so.6
+zenoh,so,libgeometry_msgs.so,204792,162576,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstd_msgs.so libstdc++.so.6
+zenoh,so,liblwrcl.so,566704,443968,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 librosgraph_msgs.so libstdc++.so.6 libyaml-cpp.so.0.9 libzenohc.so
+zenoh,so,libm.so.6,952616,952616,ld-linux-x86-64.so.2 libc.so.6
+zenoh,so,librosgraph_msgs.so,42744,35240,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstdc++.so.6
+zenoh,so,libsensor_msgs.so,225424,183112,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libgeometry_msgs.so libstd_msgs.so libstdc++.so.6
+zenoh,so,libstd_msgs.so,230472,183032,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstdc++.so.6
+zenoh,so,libstdc++.so.6.0.33,2592224,2592224,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+zenoh,so,libyaml-cpp.so.0.9.0,618464,546160,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+zenoh,so,libzenohc.so,18076456,15109360,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+native,exe,delivery_native_normal,230656,166216,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 liblwrcl_native.so libsensor_msgs.so libstd_msgs.so libstdc++.so.6
+native,so,ld-linux-x86-64.so.2,236616,236616,
+native,so,libbuiltin_interfaces.so,43808,35280,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native,so,libc.so.6,2125328,2125328,ld-linux-x86-64.so.2
+native,so,libgcc_s.so.1,183024,183024,ld-linux-x86-64.so.2 libc.so.6
+native,so,libgeometry_msgs.so,204840,162624,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstd_msgs.so libstdc++.so.6
+native,so,liblwrcl_native.so,481960,381960,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 librosgraph_msgs.so libstdc++.so.6 libyaml-cpp.so.0.8
+native,so,libm.so.6,952616,952616,ld-linux-x86-64.so.2 libc.so.6
+native,so,librosgraph_msgs.so,42792,35288,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native,so,libsensor_msgs.so,225472,183160,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libgeometry_msgs.so libstd_msgs.so libstdc++.so.6
+native,so,libstd_msgs.so,230520,183080,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native,so,libstdc++.so.6.0.33,2592224,2592224,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+native,so,libyaml-cpp.so.0.8.0,293688,293688,libc.so.6 libgcc_s.so.1 libstdc++.so.6

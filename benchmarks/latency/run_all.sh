@@ -75,15 +75,15 @@ run_bench() {
     local p50s=() p90s=() p99s=() mins=()
     for i in $(seq 1 "${RUNS}"); do
         local out
-        out=$(timeout 90 "${PIN[@]}" "${cmd[@]}" 2>/dev/null || true)
+        out=$(timeout 90 "${PIN[@]}" "${cmd[@]}")
         local p50 p90 p99 mn
         p50=$(echo "$out" | awk '/^p50:/{printf "%.1f", $2}')
         p90=$(echo "$out" | awk '/^p90:/{printf "%.1f", $2}')
         p99=$(echo "$out" | awk '/^p99:/{printf "%.1f", $2}')
         mn=$(echo "$out"  | awk '/^Min:/{printf "%.1f", $2}')
-        if [ -z "${p50}" ]; then
+        if [[ -z "$p50" || -z "$p90" || -z "$p99" || -z "$mn" ]]; then
             echo "  run $i: failed"
-            continue
+            return 1
         fi
         echo "  run $i: p50=${p50} p90=${p90} p99=${p99} Min=${mn} us"
         p50s+=("$p50"); p90s+=("$p90"); p99s+=("$p99"); mins+=("$mn")
@@ -194,7 +194,7 @@ fi
 
 # ── Summary table ─────────────────────────────────────────────────────────────
 echo ""
-echo -e "${BOLD}Latency summary (one-way = round-trip / 2) [µs]${RESET}"
+echo -e "${BOLD}Latency summary (half RTT proxy) [µs]${RESET}"
 printf "%-28s %8s %8s %8s %8s\n" "Pattern" "p50" "p90" "p99" "Min"
 printf "%-28s %8s %8s %8s %8s\n" "----------------------------" "--------" "--------" "--------" "--------"
 for label in "${LABELS[@]}"; do

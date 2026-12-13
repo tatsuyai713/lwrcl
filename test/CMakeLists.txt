@@ -63,6 +63,21 @@ endif()
 
 enable_testing()
 
+add_executable(test_inprocess src/test_inprocess.cpp)
+target_link_libraries(test_inprocess PRIVATE gtest_main gtest)
+add_test(NAME test_inprocess COMMAND test_inprocess)
+set_tests_properties(test_inprocess PROPERTIES TIMEOUT 30)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(test_native_ipc src/test_native_ipc.cpp)
+    target_link_libraries(test_native_ipc PRIVATE gtest_main gtest)
+    add_test(NAME test_native_ipc COMMAND test_native_ipc)
+    set_tests_properties(test_native_ipc PROPERTIES TIMEOUT 30)
+endif()
+option(LWRCL_CORE_ONLY "Run common core tests without middleware" OFF)
+if(LWRCL_CORE_ONLY)
+    return()
+endif()
+
 # --- DDS backend setup ------------------------------------------------------
 if(DDS_BACKEND STREQUAL "fastdds")
     find_package(OpenSSL REQUIRED)
@@ -382,4 +397,8 @@ elseif(DDS_BACKEND STREQUAL "fastdds")
 elseif(DDS_BACKEND STREQUAL "zenoh")
     # 20. rmw_zenoh_cpp wire-protocol compatibility test
     add_lwrcl_test(test_zenoh_compat      src/test_zenoh_compat.cpp)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (DDS_BACKEND STREQUAL "cyclonedds" OR DDS_BACKEND STREQUAL "fastdds"))
+  add_lwrcl_test(test_native_idl src/test_native_idl.cpp)
 endif()

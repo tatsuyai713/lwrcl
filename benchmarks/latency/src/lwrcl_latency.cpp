@@ -1,6 +1,6 @@
 // lwrcl latency benchmark: intra-process ping-pong
 // Single node with ping publisher/subscriber AND pong publisher/subscriber.
-// Measures one-way latency = round-trip / 2.
+// Reports half the round-trip time as a proxy.
 //
 // Build: see benchmarks/latency/build_lwrcl.sh
 // Run:   see benchmarks/latency/run_all.sh
@@ -37,9 +37,9 @@ public:
         pong_sub_ = create_subscription<std_msgs::msg::String>(
             "ping_resp", rclcpp::QoS(1),
             [this](std::shared_ptr<std_msgs::msg::String> msg){
-                auto t2 = steady_clock::now().time_since_epoch().count();
+                auto t2 = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
                 auto t1 = std::stoll(msg->data);
-                double us = (t2 - t1) / 1000.0;
+                double us = (t2 - t1) / 2000.0;  // ns to us, then RTT / 2
                 if (warmup_++ < WARMUP) return;
                 latencies.push_back(us);
                 if ((int)latencies.size() >= MAX_SAMPLES) rclcpp::shutdown();
@@ -49,7 +49,7 @@ public:
         timer_ = create_wall_timer(1ms, [this](){
             if ((int)latencies.size() >= MAX_SAMPLES) return;
             auto msg = std_msgs::msg::String();
-            msg.data = std::to_string(steady_clock::now().time_since_epoch().count());
+            msg.data = std::to_string(duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
             ping_pub_->publish(msg);
         });
     }
@@ -67,7 +67,7 @@ int main(int argc, char** argv) {
 
     std::sort(latencies.begin(), latencies.end());
     int n = latencies.size();
-    if (n < 10) { printf("Only %d samples\n", n); return 1; }
+    if (n != MAX_SAMPLES) { printf("Only %d samples\n", n); return 1; }
     double mean = std::accumulate(latencies.begin(), latencies.end(), 0.0) / n;
     printf("Samples: %d\n", n);
     printf("Mean:  %.1f us\n", mean);

@@ -1,0 +1,93 @@
+name: CI (Native)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Native core without DDS (${{ matrix.config }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Release, Sanitizers]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtest-dev
+
+      - name: Configure the standalone core
+        run: |
+          args=(-DLWRCL_CORE_ONLY=ON)
+          if [[ "${{ matrix.config }}" == Sanitizers ]]; then
+            args+=(-DCMAKE_BUILD_TYPE=Debug
+                   "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer -no-pie")
+          else
+            args+=(-DCMAKE_BUILD_TYPE=Release)
+          fi
+          cmake -S test -B build-native "${args[@]}"
+
+      - name: Test local delivery, IPC, RPC, memory ownership and recovery
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          cmake --build build-native --parallel 2 --target test_inprocess test_native_ipc
+          ctest --test-dir build-native --no-tests=error --output-on-failure
+          python3 -m unittest discover -s benchmarks/latency -p 'test_*.py'
+
+  rclcpp:
+    name: Native rclcpp and standalone IDL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      IDLC_PREFIX: /opt/cyclonedds
+      LWRCL_PREFIX: /opt/native-libs
+      NATIVE_TESTS: "ON"
+      BENCH_CPUS: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake git pkg-config \
+            bison flex strace libssl-dev libboost-dev libyaml-cpp-dev libgtest-dev
+
+      - name: Build the host IDL compiler
+        run: |
+          ./scripts/install_cyclonedds.sh --prefix "$IDLC_PREFIX" --tag 11.1.0 --cxx-tag 11.1.0 \
+            --build-dir "$RUNNER_TEMP/idlc" --disable-shm --skip-iceoryx --skip-system-deps --force
+          echo "CYCLONEDDS_CXX_SRC=$RUNNER_TEMP/idlc/cyclonedds-cxx" >> "$GITHUB_ENV"
+
+      - name: Generate Native message types using standalone CDR
+        run: |
+          ./build_libraries.sh native install
+          LD_LIBRARY_PATH="$IDLC_PREFIX/lib" ./build_data_types.sh native install
+          sudo mv "$IDLC_PREFIX" "$RUNNER_TEMP/host-tools"
+
+      - name: Build and test without the DDS installation
+        run: |
+          ./build_lwrcl.sh native install
+          ./build_apps.sh native install
+          ctest --test-dir lwrcl/build-native --no-tests=error --output-on-failure
+          ./benchmarks/latency/build_delivery.sh native
+          ./benchmarks/latency/build_delivery.sh native --fixed-ipc
+          ./test/check_native.sh "$LWRCL_PREFIX"

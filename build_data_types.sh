@@ -198,6 +198,10 @@ elif [ "$BACKEND" = "vsomeip" ]; then
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/vsomeip-libs}"
     # Override backend to cyclonedds for data type generation pipeline
     BACKEND="cyclonedds"
+elif [ "$BACKEND" = "native" ]; then
+    IDLC_PREFIX="${IDLC_PREFIX:-/opt/cyclonedds}"
+    LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/native-libs}"
+    BACKEND="cyclonedds"
 elif [ "$BACKEND" = "zenoh" ]; then
     # zenoh compiles data types against the standalone CDR library.
     # CycloneDDS is needed ONLY for the idlc code generator tool.
@@ -214,7 +218,7 @@ elif [ "$BACKEND" = "adaptive-autosar" ]; then
     # Override backend to cyclonedds for data type generation pipeline
     BACKEND="cyclonedds"
 else
-    echo "Usage: $0 <fastdds|cyclonedds|rtidds|vsomeip|adaptive-autosar> [install|clean]"
+    echo "Usage: $0 <native|fastdds|cyclonedds|rtidds|vsomeip|adaptive-autosar> [install|clean]"
     exit 1
 fi
 
@@ -223,6 +227,8 @@ BUILD_DIR="${SCRIPT_DIR}/data_types/build-${BACKEND}"
 # For vsomeip/zenoh/adaptive-autosar, override build dir to use backend-specific path
 if [ "${ORIGINAL_BACKEND}" = "vsomeip" ]; then
     BUILD_DIR="${SCRIPT_DIR}/data_types/build-vsomeip"
+elif [ "${ORIGINAL_BACKEND}" = "native" ]; then
+    BUILD_DIR="${SCRIPT_DIR}/data_types/build-native"
 elif [ "${ORIGINAL_BACKEND}" = "zenoh" ]; then
     BUILD_DIR="${SCRIPT_DIR}/data_types/build-zenoh"
 elif [ "${ORIGINAL_BACKEND}" = "adaptive-autosar" ]; then
@@ -301,6 +307,18 @@ elif [ "$BACKEND" = "cyclonedds" ]; then
             -DCMAKE_PREFIX_PATH="${VSOMEIP_PREFIX}/lib/cmake"
             -DCycloneDDS_DIR="${VSOMEIP_PREFIX}/lib/cmake/CycloneDDS"
             -DCycloneDDS-CXX_DIR="${VSOMEIP_PREFIX}/lib/cmake/CycloneDDS-CXX"
+        )
+    elif [ "${ORIGINAL_BACKEND}" = "native" ]; then
+        for file in liblwrcl_cdr.a cmake/CycloneDDS/CycloneDDSConfig.cmake cmake/CycloneDDS-CXX/CycloneDDS-CXXConfig.cmake; do
+            test -f "$LWRCL_PREFIX/lib/$file" || { echo "Missing standalone CDR file $file" >&2; exit 1; }
+        done
+        test -x "$IDLC_PREFIX/bin/idlc" || { echo "Missing IDL generator under $IDLC_PREFIX" >&2; exit 1; }
+        CMAKE_ARGS+=("-DIDLC_REAL_EXECUTABLE=$IDLC_PREFIX/bin/idlc")
+        export PATH="${IDLC_PREFIX}/bin:${PATH}"
+        CMAKE_ARGS+=(
+            -DCMAKE_PREFIX_PATH="${LWRCL_PREFIX}/lib/cmake"
+            -DCycloneDDS_DIR="${LWRCL_PREFIX}/lib/cmake/CycloneDDS"
+            -DCycloneDDS-CXX_DIR="${LWRCL_PREFIX}/lib/cmake/CycloneDDS-CXX"
         )
     elif [ "${ORIGINAL_BACKEND}" = "zenoh" ]; then
         export PATH="${IDLC_PREFIX}/bin:${PATH}"

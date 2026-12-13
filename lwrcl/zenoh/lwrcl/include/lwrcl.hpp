@@ -25,7 +25,8 @@
 
 #include <org/eclipse/cyclonedds/core/cdr/basic_cdr_ser.hpp>
 
-#include "callback_helpers.hpp"
+#include "core/node_topics.hpp"
+#include "core/node_entities.hpp"
 #include "clock_time_duration.hpp"
 #include "logger.hpp"
 #include "parameter.hpp"
@@ -56,48 +57,14 @@ namespace lwrcl
   void sleep_for(const lwrcl::Duration &duration);
   void spin_some(std::shared_ptr<lwrcl::Node> node);
 
-  class Node : public std::enable_shared_from_this<Node>
+  class Node : public std::enable_shared_from_this<Node>,
+               public core::MiddlewareTopics<Node, Publisher, Subscription>,
+               public core::NodeEntities<Node, Service, Client>
   {
   public:
     using SharedPtr = std::shared_ptr<Node>;
 
-    struct NodeOptions
-    {
-      bool use_intra_process_comms_ = false;
-      bool start_parameter_services_ = true;
-      bool start_parameter_event_publisher_ = true;
-      bool allow_undeclared_parameters_ = false;
-      bool automatically_declare_parameters_from_overrides_ = false;
-
-      NodeOptions &set_use_intra_process_comms(bool value) { use_intra_process_comms_ = value; return *this; }
-      NodeOptions &use_intra_process_comms(bool value) { use_intra_process_comms_ = value; return *this; }
-      bool use_intra_process_comms() const { return use_intra_process_comms_; }
-
-      NodeOptions &set_allow_undeclared_parameters(bool value) { allow_undeclared_parameters_ = value; return *this; }
-      NodeOptions &allow_undeclared_parameters(bool value) { allow_undeclared_parameters_ = value; return *this; }
-      bool allow_undeclared_parameters() const { return allow_undeclared_parameters_; }
-
-      NodeOptions &start_parameter_services(bool value) { start_parameter_services_ = value; return *this; }
-      bool start_parameter_services() const { return start_parameter_services_; }
-
-      NodeOptions &start_parameter_event_publisher(bool value) { start_parameter_event_publisher_ = value; return *this; }
-      bool start_parameter_event_publisher() const { return start_parameter_event_publisher_; }
-
-      NodeOptions &automatically_declare_parameters_from_overrides(bool value) { automatically_declare_parameters_from_overrides_ = value; return *this; }
-      bool automatically_declare_parameters_from_overrides() const { return automatically_declare_parameters_from_overrides_; }
-
-      // Parameter values that take precedence over the params file and
-      // command line, e.g. {Parameter("use_sim_time", true)}.
-      NodeOptions &parameter_overrides(const std::vector<Parameter> &value)
-      {
-        parameter_overrides_ = value;
-        return *this;
-      }
-      const std::vector<Parameter> &parameter_overrides() const { return parameter_overrides_; }
-
-    private:
-      std::vector<Parameter> parameter_overrides_;
-    };
+#include "core/node_options.inc"
 
     std::shared_ptr<ZenohParticipant> get_participant() const;
     const std::string &get_name() const;
@@ -106,197 +73,49 @@ namespace lwrcl
     Logger get_logger() const;
     const NodeOptions &get_node_options() const;
 
-    template <typename T>
-    std::shared_ptr<Publisher<T>> create_publisher(const std::string &topic, const uint16_t &depth)
-    {
-      return create_publisher<T>(topic, QoS(depth));
-    }
+  private:
+    friend class core::NodeTopics<Node, Publisher, Subscription>;
 
     template <typename T>
-    std::shared_ptr<Publisher<T>> create_publisher(const std::string &topic, const QoS &qos)
+    std::shared_ptr<Publisher<T>> make_transport_publisher(
+        const std::string &full_topic, const QoS &qos)
     {
-      std::string full_topic = resolve_topic_name(topic);
       auto publisher = std::make_shared<Publisher<T>>(
           participant_, full_topic, qos, node_id_, namespace_, name_);
-      {
-        std::lock_guard<std::mutex> lock(entity_list_mutex_);
-        publisher_list_.push_front(publisher);
-      }
       return publisher;
     }
 
-    template <typename T, typename... Args>
-    std::shared_ptr<Publisher<T>> create_publisher(const std::string &topic, const QoS &qos, Args &&...)
-    {
-      return create_publisher<T>(topic, qos);
-    }
-
     template <typename T>
-    std::shared_ptr<Subscription<T>> create_subscription(
-        const std::string &topic, const uint16_t &depth,
+    std::shared_ptr<Subscription<T>> make_transport_subscription(
+        const std::string &full_topic, const QoS &qos,
         std::function<void(std::shared_ptr<T>)> callback_function)
     {
-      return create_subscription<T>(topic, QoS(depth), std::move(callback_function));
-    }
-
-    template <typename T>
-    std::shared_ptr<Subscription<T>> create_subscription(
-        const std::string &topic, const QoS &qos,
-        std::function<void(std::shared_ptr<T>)> callback_function)
-    {
-      std::string full_topic = resolve_topic_name(topic);
       auto subscription = std::make_shared<Subscription<T>>(
           participant_, full_topic, qos, std::move(callback_function),
           callback_mutex_, node_id_, namespace_, name_);
       subscription->attach_to_node(node_cv_, node_cv_mutex_, node_data_pending_);
-      {
-        std::lock_guard<std::mutex> lock(entity_list_mutex_);
-        subscription_list_.push_front(subscription);
-        entity_generation_.fetch_add(1, std::memory_order_acq_rel);
-      }
-      notify_spin_wakeup();
       return subscription;
     }
 
-    template <typename T, typename CallbackT, typename... Args>
-    std::shared_ptr<Subscription<T>> create_subscription(
-        const std::string &topic, const QoS &qos, CallbackT &&callback_function, Args &&...args)
-    {
-      (void)sizeof...(args);
-      auto callback = detail::make_subscription_callback<T>(std::forward<CallbackT>(callback_function));
-      return create_subscription<T>(topic, qos, std::move(callback));
-    }
-
-    template <typename T, typename CallbackT, typename... Args>
-    std::shared_ptr<Subscription<T>> create_subscription(
-        const std::string &topic, const uint16_t &depth, CallbackT &&callback_function, Args &&...args)
-    {
-      return create_subscription<T>(
-          topic, QoS(depth), std::forward<CallbackT>(callback_function), std::forward<Args>(args)...);
-    }
+    friend class core::NodeEntities<Node, Service, Client>;
 
     template <typename T>
-    std::shared_ptr<Subscription<T>> create_subscription(
-        const std::string &topic, const uint16_t &depth,
-        std::function<void(const T &)> callback_function)
+    std::shared_ptr<Service<T>> make_transport_service(const std::string &resolved,
+        std::function<void(std::shared_ptr<typename T::Request>, std::shared_ptr<typename T::Response>)> callback_function)
     {
-      return create_subscription<T>(topic, QoS(depth), std::move(callback_function));
-    }
-
-    template <typename T>
-    std::shared_ptr<Subscription<T>> create_subscription(
-        const std::string &topic, const QoS &qos,
-        std::function<void(const T &)> callback_function)
-    {
-      auto wrapped = [cb = std::move(callback_function)](std::shared_ptr<T> msg) {
-        if (cb && msg) cb(*msg);
-      };
-      return create_subscription<T>(topic, qos, std::function<void(std::shared_ptr<T>)>(std::move(wrapped)));
-    }
-
-    template <typename T>
-    std::shared_ptr<Service<T>> create_service(
-        const std::string &service_name,
-        std::function<void(std::shared_ptr<typename T::Request>, std::shared_ptr<typename T::Response>)>
-            callback_function)
-    {
-      std::string resolved = resolve_service_name(service_name);
-      auto service = std::make_shared<Service<T>>(
+      return std::make_shared<Service<T>>(
           participant_, resolved, std::move(callback_function),
           callback_mutex_, node_id_, namespace_, name_);
-      {
-        std::lock_guard<std::mutex> lock(entity_list_mutex_);
-        service_list_.push_front(service);
-      }
-      return service;
-    }
-
-    template <typename T, typename CallbackT, typename... Args>
-    std::shared_ptr<Service<T>> create_service(
-        const std::string &service_name, CallbackT &&callback_function, Args &&...)
-    {
-      using Request = typename T::Request;
-      using Response = typename T::Response;
-      using Callback = typename std::decay<CallbackT>::type;
-      std::function<void(std::shared_ptr<Request>, std::shared_ptr<Response>)> callback =
-          [callback = Callback(std::forward<CallbackT>(callback_function))](
-              std::shared_ptr<Request> request, std::shared_ptr<Response> response) mutable {
-            callback(request, response);
-          };
-      return create_service<T>(service_name, std::move(callback));
     }
 
     template <typename T>
-    std::shared_ptr<Client<T>> create_client(const std::string &service_name)
+    std::shared_ptr<Client<T>> make_transport_client(const std::string &resolved)
     {
-      std::string resolved = resolve_service_name(service_name);
-      auto client = std::make_shared<Client<T>>(
+      return std::make_shared<Client<T>>(
           participant_, resolved, callback_mutex_, node_id_, namespace_, name_);
-      {
-        std::lock_guard<std::mutex> lock(entity_list_mutex_);
-        client_list_.push_front(client);
-      }
-      return client;
     }
 
-    template <typename T, typename... Args>
-    std::shared_ptr<Client<T>> create_client(const std::string &service_name, const QoS &, Args &&...)
-    {
-      return create_client<T>(service_name);
-    }
-
-    template <typename Rep, typename Period>
-    std::shared_ptr<TimerBase> create_timer(
-        std::chrono::duration<Rep, Period> period, std::function<void()> callback_function)
-    {
-      auto timer = std::make_shared<TimerBase>(
-          Duration(period), std::move(callback_function), callback_mutex_, *clock_);
-      {
-        std::lock_guard<std::mutex> lock(timer_list_mutex_);
-        timer_list_.push_front(timer);
-        entity_generation_.fetch_add(1, std::memory_order_acq_rel);
-      }
-      notify_spin_wakeup();
-      return timer;
-    }
-
-    template <typename Rep, typename Period, typename CallbackT, typename... Args>
-    std::shared_ptr<TimerBase> create_timer(
-        std::chrono::duration<Rep, Period> period, CallbackT &&callback_function, Args &&...)
-    {
-      using Callback = typename std::decay<CallbackT>::type;
-      std::function<void()> callback = [callback = Callback(std::forward<CallbackT>(callback_function))]() mutable {
-        callback();
-      };
-      return create_timer(period, std::move(callback));
-    }
-
-    template <typename Rep, typename Period>
-    std::shared_ptr<TimerBase> create_wall_timer(
-        std::chrono::duration<Rep, Period> period, std::function<void()> callback_function)
-    {
-      auto timer = std::make_shared<TimerBase>(
-          Duration(period), std::move(callback_function), callback_mutex_, Clock::ClockType::STEADY_TIME);
-      {
-        std::lock_guard<std::mutex> lock(timer_list_mutex_);
-        timer_list_.push_front(timer);
-        entity_generation_.fetch_add(1, std::memory_order_acq_rel);
-      }
-      notify_spin_wakeup();
-      return timer;
-    }
-
-    template <typename Rep, typename Period, typename CallbackT, typename... Args>
-    std::shared_ptr<TimerBase> create_wall_timer(
-        std::chrono::duration<Rep, Period> period, CallbackT &&callback_function, Args &&...)
-    {
-      using Callback = typename std::decay<CallbackT>::type;
-      std::function<void()> callback = [callback = Callback(std::forward<CallbackT>(callback_function))]() mutable {
-        callback();
-      };
-      return create_wall_timer(period, std::move(callback));
-    }
-
+  public:
     static std::shared_ptr<Node> make_shared(int domain_id);
     static std::shared_ptr<Node> make_shared(int domain_id, const std::string &name);
     static std::shared_ptr<Node> make_shared(int domain_id, const std::string &name, const std::string &ns);
@@ -337,96 +156,7 @@ namespace lwrcl
     Node(Node &&) = delete;
     Node &operator=(Node &&) = delete;
 
-    void set_parameters(const std::vector<std::shared_ptr<ParameterBase>> &parameters);
-    void set_parameters(const std::vector<Parameter> &parameters);
-    bool declare_parameter(const std::string &name, const bool &default_value);
-    int declare_parameter(const std::string &name, const int &default_value);
-    int64_t declare_parameter(const std::string &name, const int64_t &default_value);
-    double declare_parameter(const std::string &name, const double &default_value);
-    std::string declare_parameter(const std::string &name, const std::string &default_value);
-    std::string declare_parameter(const std::string &name, const char *default_value);
-    std::vector<bool> declare_parameter(const std::string &name, const std::vector<bool> &default_value);
-    std::vector<int> declare_parameter(const std::string &name, const std::vector<int> &default_value);
-    std::vector<int64_t> declare_parameter(const std::string &name, const std::vector<int64_t> &default_value);
-    std::vector<double> declare_parameter(const std::string &name, const std::vector<double> &default_value);
-    std::vector<std::string> declare_parameter(const std::string &name, const std::vector<std::string> &default_value);
-    std::vector<uint8_t> declare_parameter(const std::string &name, const std::vector<uint8_t> &default_value);
-
-    template <typename T>
-    T declare_parameter(const std::string &name) { return declare_parameter(name, T{}); }
-
-    Parameter get_parameter(const std::string &name) const;
-    bool get_parameter(const std::string &name, bool &bool_data) const;
-    bool get_parameter(const std::string &name, int &int_data) const;
-    bool get_parameter(const std::string &name, int64_t &int_data) const;
-    bool get_parameter(const std::string &name, double &double_data) const;
-    bool get_parameter(const std::string &name, std::string &string_data) const;
-    bool get_parameter(const std::string &name, std::vector<bool> &out) const;
-    bool get_parameter(const std::string &name, std::vector<int> &out) const;
-    bool get_parameter(const std::string &name, std::vector<int64_t> &out) const;
-    bool get_parameter(const std::string &name, std::vector<double> &out) const;
-    bool get_parameter(const std::string &name, std::vector<std::string> &out) const;
-    bool get_parameter(const std::string &name, std::vector<uint8_t> &out) const;
-
-    template <typename T>
-    bool get_parameter_or(const std::string &name, T &value, const T &alternative_value) const
-    {
-      if (get_parameter(name, value)) return true;
-      value = alternative_value;
-      return false;
-    }
-
-    bool has_parameter(const std::string &name) const
-    {
-      std::lock_guard<std::mutex> lock(parameters_mutex_);
-      return parameters_.find(name) != parameters_.end();
-    }
-    void undeclare_parameter(const std::string &name)
-    {
-      std::lock_guard<std::mutex> lock(parameters_mutex_);
-      parameters_.erase(name);
-    }
-    void set_parameter(const Parameter &param)
-    {
-      {
-        std::lock_guard<std::mutex> lock(parameters_mutex_);
-        parameters_[param.get_name()] = param;
-      }
-      on_parameter_set(param);
-    }
-    std::vector<Parameter> get_parameters(const std::vector<std::string> &names) const
-    {
-      std::vector<Parameter> result;
-      result.reserve(names.size());
-      for (const auto &n : names) result.push_back(get_parameter(n));
-      return result;
-    }
-    std::vector<std::string> list_parameters(
-        const std::vector<std::string> &prefixes, uint64_t /*depth*/) const
-    {
-      std::vector<std::string> result;
-      std::lock_guard<std::mutex> lock(parameters_mutex_);
-      for (const auto &kv : parameters_)
-      {
-        if (prefixes.empty())
-        {
-          result.push_back(kv.first);
-        }
-        else
-        {
-          for (const auto &prefix : prefixes)
-          {
-            if (kv.first.size() >= prefix.size() &&
-                kv.first.substr(0, prefix.size()) == prefix)
-            {
-              result.push_back(kv.first);
-              break;
-            }
-          }
-        }
-      }
-      return result;
-    }
+#include "core/parameters.inc"
 
     std::atomic<bool> closed_{false};
     void stop_spin();
@@ -492,62 +222,7 @@ namespace lwrcl
     }
   };
 
-  namespace executors
-  {
-    class SingleThreadedExecutor
-    {
-    public:
-      SingleThreadedExecutor();
-      ~SingleThreadedExecutor();
-
-      SingleThreadedExecutor(const SingleThreadedExecutor &) = delete;
-      SingleThreadedExecutor &operator=(const SingleThreadedExecutor &) = delete;
-      SingleThreadedExecutor(SingleThreadedExecutor &&) = delete;
-      SingleThreadedExecutor &operator=(SingleThreadedExecutor &&) = delete;
-
-      void add_node(Node::SharedPtr node);
-      void remove_node(Node::SharedPtr node);
-      void spin();
-      void spin_some();
-      void clear();
-      void cancel();
-
-    private:
-      std::vector<Node::SharedPtr> nodes_;
-      std::atomic<bool> stop_flag_;
-      std::atomic<bool> cancel_requested_{false};
-      std::mutex mutex_;
-    };
-
-    class MultiThreadedExecutor
-    {
-    public:
-      explicit MultiThreadedExecutor(size_t number_of_threads = 0);
-      ~MultiThreadedExecutor();
-
-      MultiThreadedExecutor(const MultiThreadedExecutor &) = delete;
-      MultiThreadedExecutor &operator=(const MultiThreadedExecutor &) = delete;
-      MultiThreadedExecutor(MultiThreadedExecutor &&) = delete;
-      MultiThreadedExecutor &operator=(MultiThreadedExecutor &&) = delete;
-
-      void add_node(Node::SharedPtr node);
-      void remove_node(Node::SharedPtr node);
-      void spin();
-      void spin_some();
-      void cancel();
-      void clear();
-      int get_number_of_threads() const;
-
-    private:
-      std::vector<Node::SharedPtr> nodes_;
-      std::vector<std::thread> threads_;
-      std::atomic<bool> stop_flag_;
-      std::atomic<bool> cancel_requested_{false};
-      size_t configured_threads_{0};
-      std::atomic<size_t> active_threads_{0};
-      mutable std::mutex mutex_;
-    };
-  } // namespace executors
+#include "core/executors.inc"
 
   class IService
   {
@@ -768,51 +443,7 @@ namespace lwrcl
     IClient() = default;
   };
 
-  enum FutureReturnCode
-  {
-    SUCCESS,
-    INTERRUPTED,
-    TIMEOUT
-  };
-
-  class FutureBase
-  {
-  public:
-    virtual ~FutureBase() = default;
-    virtual std::future_status wait_for(std::chrono::milliseconds timeout) = 0;
-
-    FutureBase(const FutureBase &) = delete;
-    FutureBase &operator=(const FutureBase &) = delete;
-    FutureBase(FutureBase &&) = default;
-    FutureBase &operator=(FutureBase &&) = default;
-
-  protected:
-    FutureBase() = default;
-  };
-
-  template <typename T>
-  class TypedFuture : public FutureBase
-  {
-  public:
-    explicit TypedFuture(std::shared_future<std::shared_ptr<T>> future)
-        : FutureBase(), future_(std::move(future)) {}
-
-    TypedFuture(const TypedFuture &) = delete;
-    TypedFuture &operator=(const TypedFuture &) = delete;
-    TypedFuture(TypedFuture &&) = default;
-    TypedFuture &operator=(TypedFuture &&) = default;
-
-    std::future_status wait_for(std::chrono::milliseconds timeout) override
-    {
-      return future_.wait_for(timeout);
-    }
-
-    std::shared_ptr<T> get() { return future_.get(); }
-
-  private:
-    std::shared_future<std::shared_ptr<T>> future_;
-  };
-
+#include "core/future.inc"
   template <typename T>
   class Client : public IClient, public std::enable_shared_from_this<Client<T>>
   {
@@ -1024,226 +655,9 @@ namespace lwrcl
     std::unique_ptr<zenoh_compat::LivelinessCounter> srv_counter_;
   };
 
-  template <typename DurationT = std::chrono::nanoseconds>
-  FutureReturnCode spin_until_future_complete(
-      std::shared_ptr<lwrcl::Node> node,
-      std::shared_ptr<FutureBase> future,
-      const DurationT &timeout = std::chrono::nanoseconds(-1))
-  {
-    if (!future) return INTERRUPTED;
-    const auto timeout_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(timeout);
-    const auto poll_interval = std::chrono::milliseconds(1);
-    if (timeout_ns.count() < 0)
-    {
-      while (ok() && (!node || !node->closed_.load()))
-      {
-        if (future->wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) return SUCCESS;
-        if (node) node->try_spin_some();
-        std::this_thread::sleep_for(poll_interval);
-      }
-      return INTERRUPTED;
-    }
+#include "core/spin_future.inc"
 
-    const auto deadline = std::chrono::steady_clock::now() + timeout_ns;
-    while (true)
-    {
-      if (future->wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) return SUCCESS;
-      if (!ok() || (node && node->closed_.load())) return INTERRUPTED;
-      auto now = std::chrono::steady_clock::now();
-      if (now >= deadline) return TIMEOUT;
-      if (node) node->try_spin_some();
-      if (future->wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) return SUCCESS;
-      now = std::chrono::steady_clock::now();
-      if (now >= deadline) return TIMEOUT;
-      auto remaining = deadline - now;
-      std::this_thread::sleep_for(remaining < poll_interval ? remaining : poll_interval);
-    }
-  }
-
-  template <typename ResponseT, typename DurationT = std::chrono::nanoseconds>
-  FutureReturnCode spin_until_future_complete(
-      std::shared_ptr<lwrcl::Node> node,
-      const std::shared_future<ResponseT> &future,
-      const DurationT &timeout = std::chrono::nanoseconds(-1))
-  {
-    const auto timeout_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(timeout);
-    const auto poll_interval = std::chrono::milliseconds(1);
-    if (timeout_ns.count() < 0)
-    {
-      while (ok() && (!node || !node->closed_.load()))
-      {
-        if (future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) return SUCCESS;
-        if (node) node->try_spin_some();
-        std::this_thread::sleep_for(poll_interval);
-      }
-      return INTERRUPTED;
-    }
-
-    const auto deadline = std::chrono::steady_clock::now() + timeout_ns;
-    while (true)
-    {
-      if (future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) return SUCCESS;
-      if (!ok() || (node && node->closed_.load())) return INTERRUPTED;
-      auto now = std::chrono::steady_clock::now();
-      if (now >= deadline) return TIMEOUT;
-      if (node) node->try_spin_some();
-      if (future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) return SUCCESS;
-      now = std::chrono::steady_clock::now();
-      if (now >= deadline) return TIMEOUT;
-      auto remaining = deadline - now;
-      std::this_thread::sleep_for(remaining < poll_interval ? remaining : poll_interval);
-    }
-  }
-
-  namespace cdr_compat
-  {
-    template <typename Fn>
-    struct second_arg;
-
-    template <typename C, typename A1, typename A2>
-    struct second_arg<void (C::*)(A1, A2)>
-    {
-      using type = A2;
-    };
-
-    template <typename Stream>
-    constexpr auto not_key_arg()
-    {
-      using key_arg_t = typename second_arg<decltype(&Stream::set_mode)>::type;
-      if constexpr (std::is_same<key_arg_t, bool>::value)
-      {
-        return false;
-      }
-      else
-      {
-        return key_arg_t::not_key;
-      }
-    }
-  } // namespace cdr_compat
-
-  template <typename T>
-  class Serialization
-  {
-  public:
-    static void serialize_message(const T *message, SerializedMessage *serialized_message)
-    {
-      if (message == nullptr || serialized_message == nullptr)
-      {
-        throw std::invalid_argument("message and serialized_message must not be null");
-      }
-
-      using namespace org::eclipse::cyclonedds::core::cdr;
-      const auto not_key = cdr_compat::not_key_arg<cdr_stream>();
-
-      basic_cdr_stream sizer(native_endian());
-      if (!move(sizer, *message, not_key))
-      {
-        throw std::runtime_error("Failed to compute CDR serialized size");
-      }
-      const size_t payload_size = sizer.position();
-
-      serialized_message->reserve(payload_size + 4);
-      auto &raw = serialized_message->get_rcl_serialized_message();
-      write_cdr_header(raw.buffer);
-
-      basic_cdr_stream writer(native_endian());
-      writer.set_buffer(raw.buffer + 4, payload_size);
-      if (!write(writer, *message, not_key))
-      {
-        throw std::runtime_error("Failed to serialize message to CDR");
-      }
-      raw.length = payload_size + 4;
-    }
-
-    static void deserialize_message(const SerializedMessage *serialized_message, T *message)
-    {
-      if (serialized_message == nullptr || message == nullptr)
-      {
-        throw std::invalid_argument("serialized_message and message must not be null");
-      }
-      const auto &raw = serialized_message->get_rcl_serialized_message();
-      deserialize_from_buffer(reinterpret_cast<const uint8_t *>(raw.buffer), raw.length, message);
-    }
-
-    // Serializes into a fresh buffer (4-byte encapsulation header + CDR payload).
-    static std::vector<uint8_t> serialize_to_vector(const T &message)
-    {
-      using namespace org::eclipse::cyclonedds::core::cdr;
-      const auto not_key = cdr_compat::not_key_arg<cdr_stream>();
-
-      basic_cdr_stream sizer(native_endian());
-      if (!move(sizer, message, not_key))
-      {
-        throw std::runtime_error("Failed to compute CDR serialized size");
-      }
-      const size_t payload_size = sizer.position();
-
-      std::vector<uint8_t> buf(payload_size + 4);
-      char *raw = reinterpret_cast<char *>(buf.data());
-      write_cdr_header(raw);
-
-      basic_cdr_stream writer(native_endian());
-      writer.set_buffer(raw + 4, payload_size);
-      if (!write(writer, message, not_key))
-      {
-        throw std::runtime_error("Failed to serialize message to CDR");
-      }
-      return buf;
-    }
-
-    // Deserializes an encapsulated CDR buffer (header + payload).
-    static void deserialize_from_buffer(const uint8_t *data, size_t length, T *message)
-    {
-      if (message == nullptr)
-      {
-        throw std::invalid_argument("message must not be null");
-      }
-      if (data == nullptr || length < 4)
-      {
-        throw std::runtime_error("CDR buffer is empty or truncated");
-      }
-      if (length == 4)
-      {
-        *message = T{};
-        return;
-      }
-
-      using namespace org::eclipse::cyclonedds::core::cdr;
-      const auto not_key = cdr_compat::not_key_arg<cdr_stream>();
-      const endianness stream_endian =
-          (data[1] & 0x01u) ? endianness::little_endian : endianness::big_endian;
-
-      basic_cdr_stream reader(stream_endian);
-      reader.set_buffer(const_cast<char *>(reinterpret_cast<const char *>(data)) + 4, length - 4);
-      if (!read(reader, *message, not_key))
-      {
-        throw std::runtime_error("Failed to deserialize CDR message");
-      }
-    }
-
-  private:
-    static org::eclipse::cyclonedds::core::cdr::endianness native_endian()
-    {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-      return org::eclipse::cyclonedds::core::cdr::endianness::big_endian;
-#else
-      return org::eclipse::cyclonedds::core::cdr::endianness::little_endian;
-#endif
-    }
-
-    static void write_cdr_header(char *buffer)
-    {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-      buffer[0] = 0x00;
-      buffer[1] = 0x00;
-#else
-      buffer[0] = 0x00;
-      buffer[1] = 0x01;
-#endif
-      buffer[2] = 0x00;
-      buffer[3] = 0x00;
-    }
-  };
+#include "core/cdr_serialization.inc"
 } // namespace lwrcl
 
 #define LWRCL_DEBUG(logger, ...) (logger).log(lwrcl::DEBUG, __VA_ARGS__)
