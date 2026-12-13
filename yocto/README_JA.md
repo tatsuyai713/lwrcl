@@ -73,6 +73,42 @@ lwrcl のレシピは、レイヤが置かれている lwrcl のチェックア�
 - RouDi は組み込みの設定で、`/dev/shm` に約 216MB を確保します。tmpfs の大きさは既定で RAM の半分なので、ターゲットには約 512MB 以上の RAM か、大きめの `/dev/shm` が必要です（qemuarm64 なら `runqemu ... qemuparams="-m 1024"`）。足りないと RouDi は `SIGBUS` で止まります。`/etc/iceoryx/roudi_config.toml` で小さいメモリプールも設定できます（`iceoryx-doc` パッケージの `roudi_config_example.toml` を参照）。
 - `TRANSIENT_LOCAL` のトピック（`/tf_static` など）はネットワーク経由で送ります。iceoryx の PSMX は、後から参加した subscriber 向けの履歴を持たないためです。
 
+## GHCR のビルド済みイメージ
+
+qemuarm64 のビルド結果を GitHub Container Registry で公開しているので、自分でビルドしなくても使えます。
+
+| イメージ | 中身 |
+|---|---|
+| `ghcr.io/tatsuyai713/lwrcl-yocto` | 実行用ルートファイルシステム（linux/arm64、圧縮で約 66MB）。3 つのバックエンドと `iox-roudi` 入り |
+| `ghcr.io/tatsuyai713/lwrcl-yocto-sdk` | SDK を `/opt/lwrcl-sdk` にインストールし、環境を読み込み済みの Ubuntu 24.04（linux/amd64、約 5GB） |
+
+タグは `latest` と、ビルドしたコミットを表す `wrynose-<commit>` です。
+
+```bash
+# ターゲットのイメージを動かす（x86_64 のホストでは qemu-user の binfmt が必要。qemu-user-static パッケージなど）
+docker run --rm -it --platform linux/arm64 --shm-size=512m ghcr.io/tatsuyai713/lwrcl-yocto
+
+# SDK のイメージでクロスコンパイルする（コンパイルのコマンドは後述）
+docker run --rm -it -v $PWD:/work ghcr.io/tatsuyai713/lwrcl-yocto-sdk
+```
+
+イメージは CI ではなく開発者のマシンでビルドしています。Yocto のビルドには、GitHub のホストランナーより多くのディスクと時間が必要なためです。新しくビルドしたら、ビルドディレクトリから両方を公開します。
+
+```bash
+TAG=wrynose-$(git -C <lwrcl> rev-parse --short HEAD)
+zstd -dc tmp/deploy/images/qemuarm64/lwrcl-image-qemuarm64.rootfs.tar.zst \
+  | docker import --platform linux/arm64 --change 'CMD ["/bin/sh"]' - ghcr.io/tatsuyai713/lwrcl-yocto:$TAG
+```
+
+SDK のイメージは、`tmp/deploy/sdk/` のインストーラーを `sdk.sh` という名前でコピーし、[docker/Dockerfile.sdk](docker/Dockerfile.sdk) でビルドします。
+
+```bash
+mkdir ctx && cp tmp/deploy/sdk/oecore-*-toolchain-*.sh ctx/sdk.sh
+docker build -f <lwrcl>/yocto/docker/Dockerfile.sdk -t ghcr.io/tatsuyai713/lwrcl-yocto-sdk:$TAG ctx
+```
+
+どちらのイメージにも `latest` のタグも付け、`docker push` します。
+
 ## コンテナと開発環境
 
 `lwrcl-image` は、3 つのバックエンドと `iox-roudi` を入れた小さなイメージです。

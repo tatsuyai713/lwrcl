@@ -1,0 +1,15 @@
+FROM ubuntu:24.04 AS install
+RUN apt-get update && apt-get install -y --no-install-recommends python3 xz-utils file && rm -rf /var/lib/apt/lists/*
+COPY sdk.sh /tmp/sdk.sh
+RUN sh /tmp/sdk.sh -y -d /opt/lwrcl-sdk && rm /tmp/sdk.sh
+
+FROM ubuntu:24.04
+LABEL org.opencontainers.image.source=https://github.com/tatsuyai713/lwrcl
+LABEL org.opencontainers.image.description="LWRCL Yocto wrynose SDK (x86_64 host, aarch64 qemuarm64 target)"
+RUN apt-get update && apt-get install -y --no-install-recommends python3 file make ca-certificates git && rm -rf /var/lib/apt/lists/*
+COPY --from=install /opt/lwrcl-sdk /opt/lwrcl-sdk
+RUN printf '#!/bin/bash\n. /opt/lwrcl-sdk/environment-setup-cortexa57-oe-linux\nexec "${@:-bash}"\n' > /usr/local/bin/sdk-entrypoint && chmod +x /usr/local/bin/sdk-entrypoint \
+ && echo '. /opt/lwrcl-sdk/environment-setup-cortexa57-oe-linux' >> /etc/bash.bashrc
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/sdk-entrypoint"]
+CMD ["bash"]

@@ -73,6 +73,42 @@ The build does not download anything outside `do_fetch`: the zenoh-c crates are 
 - With its built-in configuration RouDi reserves about 216 MB in `/dev/shm`. A tmpfs is half of the RAM by default, so the target needs about 512 MB of RAM or a larger `/dev/shm` (`runqemu ... qemuparams="-m 1024"` for qemuarm64). Otherwise RouDi stops with `SIGBUS`. A smaller pool can be set in `/etc/iceoryx/roudi_config.toml` (see `roudi_config_example.toml` in the `iceoryx-doc` package).
 - Topics with `TRANSIENT_LOCAL` durability (for example `/tf_static`) go over the network, because the iceoryx PSMX keeps no history for subscribers that join later.
 
+## Prebuilt images on GHCR
+
+The qemuarm64 build is published on the GitHub Container Registry, so you do not have to run the build yourself:
+
+| Image | Contents |
+|---|---|
+| `ghcr.io/tatsuyai713/lwrcl-yocto` | Runtime root file system (linux/arm64, about 66 MB compressed) with the three backends and `iox-roudi` |
+| `ghcr.io/tatsuyai713/lwrcl-yocto-sdk` | Ubuntu 24.04 (linux/amd64) with the SDK installed in `/opt/lwrcl-sdk` and its environment loaded (about 5 GB) |
+
+Tags: `latest` and `wrynose-<commit>` for the commit the images were built from.
+
+```bash
+# Run the target image (on an x86_64 host this needs qemu-user binfmt, e.g. the qemu-user-static package)
+docker run --rm -it --platform linux/arm64 --shm-size=512m ghcr.io/tatsuyai713/lwrcl-yocto
+
+# Cross-compile in the SDK image (see the compile command below)
+docker run --rm -it -v $PWD:/work ghcr.io/tatsuyai713/lwrcl-yocto-sdk
+```
+
+The images are built on a developer machine, not in CI: a Yocto build needs more disk space and time than the hosted runners give. After a new build, publish both from the build directory:
+
+```bash
+TAG=wrynose-$(git -C <lwrcl> rev-parse --short HEAD)
+zstd -dc tmp/deploy/images/qemuarm64/lwrcl-image-qemuarm64.rootfs.tar.zst \
+  | docker import --platform linux/arm64 --change 'CMD ["/bin/sh"]' - ghcr.io/tatsuyai713/lwrcl-yocto:$TAG
+```
+
+For the SDK image, copy the installer from `tmp/deploy/sdk/` to `sdk.sh` and build with [docker/Dockerfile.sdk](docker/Dockerfile.sdk):
+
+```bash
+mkdir ctx && cp tmp/deploy/sdk/oecore-*-toolchain-*.sh ctx/sdk.sh
+docker build -f <lwrcl>/yocto/docker/Dockerfile.sdk -t ghcr.io/tatsuyai713/lwrcl-yocto-sdk:$TAG ctx
+```
+
+Tag both images `latest` as well and `docker push` them.
+
 ## Containers and development environments
 
 `lwrcl-image` is a small image with the three backends and `iox-roudi`:
