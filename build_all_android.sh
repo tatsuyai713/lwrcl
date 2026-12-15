@@ -14,6 +14,7 @@ lwrcl_android_parse_args "$@"
 BACKEND="${LWRCL_ANDROID_BACKEND}"
 
 if [ "${LWRCL_ANDROID_ACTION}" = "clean" ]; then
+  export ANDROID_ABI ANDROID_API
   for s in apps lwrcl data_types libraries; do
     "${LWRCL_ROOT}/build_${s}_android.sh" "${BACKEND}" clean || true
   done

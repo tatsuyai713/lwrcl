@@ -241,7 +241,15 @@ The zenoh and FastDDS backends cross-build for Android and can be used from C++.
 ./build_all_android.sh zenoh              # arm64-v8a (default)
 ./build_all_android.sh fastdds
 ./build_all_android.sh zenoh x86_64       # for the emulator
+ANDROID_NDK_HOME=/opt/android-ndk-r23c ANDROID_ROOT="$HOME/sdk/api19" \
+  ./build_all_android.sh zenoh armeabi-v7a --api 19
+ANDROID_ROOT="$HOME/sdk/api24" ./build_all_android.sh zenoh armeabi-v7a --api 24
 ```
+
+For Zenoh, select API 19 or later for ARMv7 and API 21 or later for 64-bit targets.
+Set a separate `ANDROID_ROOT` per API to keep multiple SDKs for one ABI.
+API 19–23 defaults to TCP and enumerates IPv4 interfaces via ioctl.
+Use NDK r23c for API 19–20. Stack traces can be limited if the loader does not expose module information.
 
 - The NDK is found automatically from `ANDROID_HOME`, `~/Android/Sdk` and similar locations, or set it with `ANDROID_NDK_HOME`. Set the API level with `--api <level>` (default 31).
 - The install prefix is `/opt/android/<backend>/<ABI>` (change it with `ANDROID_ROOT`). The first run asks for your sudo password once, to make `/opt/android` owned by you.

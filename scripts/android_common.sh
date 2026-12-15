@@ -17,7 +17,7 @@
 #                                         ANDROID_SDK_ROOT, the SDK of adb/sdkmanager
 #                                         on PATH, ~/Android/Sdk, ~/android-sdk,
 #                                         ~/*/android-sdk, /opt/android-sdk)
-#   ANDROID_ABI       arm64-v8a (default) or x86_64
+#   ANDROID_ABI       arm64-v8a (default), armeabi-v7a or x86_64
 #   ANDROID_API       Minimum Android API level (default: 31)
 #   BUILD_TYPE        CMake build type (default: Release)
 #   ANDROID_ROOT      Root of every Android install (default: /opt/android)
@@ -38,11 +38,11 @@ LWRCL_ANDROID_SUPPORTED_BACKENDS="fastdds zenoh"
 lwrcl_android_usage() {
   local script_name="$1"
   cat <<EOF
-Usage: ${script_name} [fastdds|zenoh] [arm64-v8a|x86_64] [install|clean] [--api <level>]
+Usage: ${script_name} [fastdds|zenoh] [arm64-v8a|armeabi-v7a|x86_64] [install|clean] [--api <level>]
 
   Backend: defaults to \$LWRCL_ANDROID_BACKEND, or fastdds if unset.
            The legacy form '${script_name} [install|clean]' builds fastdds.
-  ABI:     arm64-v8a (default) | x86_64 (emulator)
+  ABI:     arm64-v8a (default) | armeabi-v7a | x86_64 (emulator)
            Also: --abi <abi> or ANDROID_ABI=<abi>.
 
 Environment: ANDROID_NDK_HOME, ANDROID_ABI, ANDROID_API (31),
@@ -50,10 +50,10 @@ Environment: ANDROID_NDK_HOME, ANDROID_ABI, ANDROID_API (31),
 EOF
 }
 
-# Validate a target ABI name: arm64-v8a (default) or x86_64.
+# Validate a target ABI name: arm64-v8a (default), armeabi-v7a or x86_64.
 lwrcl_android_normalize_abi() {
   case "$1" in
-    arm64-v8a|x86_64) echo "$1" ;;
+    arm64-v8a|armeabi-v7a|x86_64) echo "$1" ;;
     *) return 1 ;;
   esac
 }
@@ -73,7 +73,7 @@ lwrcl_android_extract_target_args() {
           exit 1
         fi
         if [ "$1" = "--abi" ]; then
-          abi="$(lwrcl_android_normalize_abi "$2")" || { echo "[ERROR] Unknown ABI: $2 (use arm64-v8a or x86_64)" >&2; exit 1; }
+          abi="$(lwrcl_android_normalize_abi "$2")" || { echo "[ERROR] Unknown ABI: $2 (use arm64-v8a, armeabi-v7a or x86_64)" >&2; exit 1; }
           ANDROID_ABI="${abi}"
         else
           ANDROID_API="$2"
@@ -82,7 +82,7 @@ lwrcl_android_extract_target_args() {
         continue
         ;;
       --abi=*)
-        abi="$(lwrcl_android_normalize_abi "${1#--abi=}")" || { echo "[ERROR] Unknown ABI: ${1#--abi=} (use arm64-v8a or x86_64)" >&2; exit 1; }
+        abi="$(lwrcl_android_normalize_abi "${1#--abi=}")" || { echo "[ERROR] Unknown ABI: ${1#--abi=} (use arm64-v8a, armeabi-v7a or x86_64)" >&2; exit 1; }
         ANDROID_ABI="${abi}"
         ;;
       --api=*)
@@ -100,7 +100,7 @@ lwrcl_android_extract_target_args() {
   done
   if [ -n "${ANDROID_ABI:-}" ]; then
     ANDROID_ABI="$(lwrcl_android_normalize_abi "${ANDROID_ABI}")" || {
-      echo "[ERROR] Unknown ANDROID_ABI: ${ANDROID_ABI} (use arm64-v8a or x86_64)" >&2
+      echo "[ERROR] Unknown ANDROID_ABI: ${ANDROID_ABI} (use arm64-v8a, armeabi-v7a or x86_64)" >&2
       exit 1
     }
   fi
@@ -254,6 +254,11 @@ lwrcl_android_setup() {
 
   ANDROID_ABI="${ANDROID_ABI:-arm64-v8a}"
   ANDROID_API="${ANDROID_API:-31}"
+  if ! [[ "$ANDROID_API" =~ ^[1-9][0-9]{1,2}$ ]] || (( ANDROID_API < 19 )) ||
+     [[ "$ANDROID_ABI" != armeabi-v7a && "$ANDROID_API" -lt 21 ]]; then
+    echo "[ERROR] Invalid Android API $ANDROID_API for $ANDROID_ABI (minimum 19 for ARMv7, 21 for 64-bit)" >&2
+    return 1
+  fi
   BUILD_TYPE="${BUILD_TYPE:-Release}"
   JOBS="${JOBS:-$(lwrcl_android_default_jobs)}"
   lwrcl_android_abi_triples || exit 1

@@ -241,7 +241,15 @@ zenoh と FastDDS のバックエンドを Android 向けにクロスビルド�
 ./build_all_android.sh zenoh              # arm64-v8a（既定）
 ./build_all_android.sh fastdds
 ./build_all_android.sh zenoh x86_64       # エミュレータ向け
+ANDROID_NDK_HOME=/opt/android-ndk-r23c ANDROID_ROOT="$HOME/sdk/api19" \
+  ./build_all_android.sh zenoh armeabi-v7a --api 19
+ANDROID_ROOT="$HOME/sdk/api24" ./build_all_android.sh zenoh armeabi-v7a --api 24
 ```
+
+Zenoh の ARMv7 版は API 19 以上、64 ビット版は API 21 以上を指定します。
+同じ ABI の SDK を複数残す場合は、API ごとに `ANDROID_ROOT` を変えてください。
+API 19–23 では既定で TCP を使い、IPv4 インターフェースを ioctl で列挙します。
+API 19–20 では NDK r23c を使ってください。ローダーがモジュール情報を提供しない場合はスタックトレースが制限されます。
 
 - NDK は `ANDROID_HOME` や `~/Android/Sdk` などから自動で見つけます。`ANDROID_NDK_HOME` で指定することもできます。API レベルは `--api <level>` で指定します（既定 31）。
 - インストール先は `/opt/android/<backend>/<ABI>` です（`ANDROID_ROOT` で変更可）。初回だけ、`/opt/android` を自分の所有にするために sudo のパスワードを聞かれます。

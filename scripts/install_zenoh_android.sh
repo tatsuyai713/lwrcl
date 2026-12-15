@@ -38,7 +38,7 @@ Usage: $(basename "$0") [OPTIONS] [clean]
 
 Options:
   --prefix <path>          Install prefix (default: /opt/android/zenoh/<ABI>)
-  --abi <target>           arm64-v8a (default) | x86_64
+  --abi <target>           arm64-v8a (default) | armeabi-v7a | x86_64
                            (the target can also be given as a bare argument)
   --api <level>            Minimum Android API level (default: 31)
   --ndk <path>             Android NDK path (default: \$ANDROID_NDK_HOME or auto-detect)
@@ -59,8 +59,8 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --prefix) ANDROID_PREFIX="$2"; shift 2 ;;
-    --abi) ANDROID_ABI="$(lwrcl_android_normalize_abi "$2")" || { echo "[ERROR] Unknown ABI: $2 (use arm64-v8a or x86_64)" >&2; exit 1; }; shift 2 ;;
-    arm64-v8a|x86_64) ANDROID_ABI="$(lwrcl_android_normalize_abi "$1")"; shift ;;
+    --abi) ANDROID_ABI="$(lwrcl_android_normalize_abi "$2")" || { echo "[ERROR] Unknown ABI: $2 (use arm64-v8a, armeabi-v7a or x86_64)" >&2; exit 1; }; shift 2 ;;
+    arm64-v8a|armeabi-v7a|x86_64) ANDROID_ABI="$(lwrcl_android_normalize_abi "$1")"; shift ;;
     --api) ANDROID_API="$2"; shift 2 ;;
     --ndk) ANDROID_NDK_HOME="$2"; shift 2 ;;
     --build-dir) BUILD_DIR="$2"; shift 2 ;;
@@ -88,7 +88,12 @@ LWRCL_ANDROID_SKIP_DEP_CHECK=1
 lwrcl_android_setup
 BUILD_TYPE="Release"
 
-if [[ "${FORCE_REINSTALL}" != "ON" ]] \
+if (( ANDROID_API < 24 )) && [[ -z "$ZENOHC_ANDROID_CARGO_FLAGS" ]]; then
+  ZENOHC_ANDROID_CARGO_FLAGS="--no-default-features;--features=transport_tcp"
+fi
+stamp="${ANDROID_PREFIX}/.zenoh-android-target"
+target_id="${ANDROID_ABI}:${ANDROID_API}:${ZENOH_C_COMMIT}:${ZENOH_CPP_COMMIT}:${ZENOHC_ANDROID_CARGO_FLAGS}"
+if [[ "${FORCE_REINSTALL}" != "ON" && -f "$stamp" && "$(cat "$stamp")" == "$target_id" ]] \
    && [[ -f "${ANDROID_PREFIX}/include/zenoh.hxx" ]] \
    && [[ -f "${ANDROID_PREFIX}/lib/libzenohc.so" ]] \
    && [[ -f "${ANDROID_PREFIX}/lib/liblwrcl_cdr.a" ]] \
@@ -97,6 +102,7 @@ if [[ "${FORCE_REINSTALL}" != "ON" ]] \
   exit 0
 fi
 
+rm -f "$stamp"
 if [[ -d "${HOME}/.cargo/bin" ]]; then
   export PATH="${HOME}/.cargo/bin:${PATH}"
 fi
@@ -105,7 +111,10 @@ if ! command -v cargo >/dev/null 2>&1; then
   exit 1
 fi
 
-CLANG="${NDK_TOOLCHAIN_BIN}/${LWRCL_ANDROID_CLANG_TARGET}${ANDROID_API}-clang"
+# These API levels have no new native symbols and share an NDK sysroot.
+clang_api="$ANDROID_API"
+case "$clang_api" in 20) clang_api=19 ;; 25) clang_api=24 ;; esac
+CLANG="${NDK_TOOLCHAIN_BIN}/${LWRCL_ANDROID_CLANG_TARGET}${clang_api}-clang"
 if [[ ! -x "${CLANG}" ]]; then
   echo "[ERROR] NDK clang wrapper not found: ${CLANG}" >&2
   echo "        Check ANDROID_API (${ANDROID_API}) against the API levels supported by this NDK." >&2
@@ -170,10 +179,8 @@ export "RANLIB_${RUST_TARGET_LOWER}=${NDK_TOOLCHAIN_BIN}/llvm-ranlib"
 
 # Give libzenohc.so a SONAME so that DT_NEEDED entries stay portable, and
 # align 64-bit libraries to 16 KB pages (required on recent Android devices).
-ZENOHC_RUSTFLAGS="-C link-arg=-Wl,-soname,libzenohc.so"
-case "${ANDROID_ABI}" in
-  arm64-v8a|x86_64) ZENOHC_RUSTFLAGS="${ZENOHC_RUSTFLAGS} -C link-arg=-Wl,-z,max-page-size=16384" ;;
-esac
+source "${SCRIPT_DIR}/android_zenoh_flags.sh"
+lwrcl_android_zenoh_flags "${BUILD_DIR}"
 export "CARGO_TARGET_${RUST_TARGET_UPPER}_RUSTFLAGS=${ZENOHC_RUSTFLAGS}"
 
 ZENOH_C_BUILD="${ZENOH_C_DIR}/build-android-${ANDROID_ABI}"
@@ -202,9 +209,9 @@ ZENOH_CPP_DIR="$(prepare_source zenoh-cpp https://github.com/eclipse-zenoh/zenoh
 }
 ZENOH_CPP_BUILD="${ZENOH_CPP_DIR}/build-android-${ANDROID_ABI}"
 rm -rf "${ZENOH_CPP_BUILD}"
-# Header-only install: configured for the host, nothing is compiled.
+# Generate package metadata with the target pointer width.
 cmake -S "${ZENOH_CPP_DIR}" -B "${ZENOH_CPP_BUILD}" \
-  -DCMAKE_BUILD_TYPE=Release \
+  "${TOOLCHAIN_ARGS[@]}" \
   -DCMAKE_INSTALL_PREFIX="${ANDROID_PREFIX}" \
   -DZENOHCXX_ZENOHC=OFF
 cmake --build "${ZENOH_CPP_BUILD}" --target install -j "${JOBS}"
@@ -237,3 +244,5 @@ echo "  ABI / API:      ${ANDROID_ABI} / ${ANDROID_API}"
 echo "  Install prefix: ${ANDROID_PREFIX}"
 echo "  Next:"
 echo "    ANDROID_ABI=${ANDROID_ABI} ANDROID_API=${ANDROID_API} ANDROID_PREFIX=${ANDROID_PREFIX} ./build_all_android.sh zenoh"
+
+printf '%s\n' "$target_id" > "$stamp"

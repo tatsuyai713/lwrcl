@@ -82,7 +82,23 @@ namespace lwrcl::native
     addr.sun_family = AF_UNIX;
     if (path.size() >= sizeof(addr.sun_path)) throw std::length_error("UDS path too long");
     std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
+#ifdef __ANDROID__
+    // A shell process cannot bind a filesystem socket on Android. Use an
+    // abstract address and advertise it in the private domain directory.
+    addr.sun_path[0] = '\0';
+#endif
     return addr;
+  }
+
+  inline void remove_stale_endpoint(const std::string &path)
+  {
+    struct stat st{};
+    if (lstat(path.c_str(), &st)) return;
+#ifdef __ANDROID__
+    if (S_ISREG(st.st_mode)) unlink(path.c_str());
+#else
+    if (S_ISSOCK(st.st_mode)) unlink(path.c_str());
+#endif
   }
 
   inline int datagram()
@@ -116,7 +132,15 @@ namespace lwrcl::native
     {
       auto addr = address(path_);
       if (wait) wait->add(socket_.get());
+#ifdef __ANDROID__
+      // Abstract socket names have no filesystem access controls.
+      int enabled = 1;
+      checked(setsockopt(socket_.get(), SOL_SOCKET, SO_PASSCRED, &enabled, sizeof(enabled)), "SO_PASSCRED");
+#endif
       checked(bind(socket_.get(), reinterpret_cast<sockaddr *>(&addr), sizeof(addr)), "bind");
+#ifdef __ANDROID__
+      Fd marker(checked(open(path_.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600), "IPC marker"));
+#endif
     }
     ~Receiver() { unlink(path_.c_str()); }
 
@@ -124,7 +148,12 @@ namespace lwrcl::native
     {
       if (scratch_.use_count() != 1) scratch_.reset(new uint8_t[packet_limit]);
       iovec data{scratch_.get(), packet_limit};
+#ifdef __ANDROID__
+      alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int)) + CMSG_SPACE(sizeof(struct ucred))]{};
+      bool same_uid = false;
+#else
       alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))]{};
+#endif
       msghdr msg{};
       msg.msg_iov = &data;
       msg.msg_iovlen = 1;
@@ -139,6 +168,15 @@ namespace lwrcl::native
       int received = -1;
       for (auto c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c))
       {
+#ifdef __ANDROID__
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_CREDENTIALS &&
+            c->cmsg_len == CMSG_LEN(sizeof(struct ucred)))
+        {
+          struct ucred sender{};
+          std::memcpy(&sender, CMSG_DATA(c), sizeof(sender));
+          same_uid = sender.uid == geteuid();
+        }
+#endif
         if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
         auto n = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
         auto fds = reinterpret_cast<int *>(CMSG_DATA(c));
@@ -149,6 +187,10 @@ namespace lwrcl::native
         }
       }
       Fd fd(received);
+#ifdef __ANDROID__
+      // Consume SCM_RIGHTS first so rejected datagrams cannot leak descriptors.
+      if (!same_uid) return false;
+#endif
       if (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) throw std::invalid_argument("Truncated datagram");
       if (count < static_cast<ssize_t>(header_size)) throw std::invalid_argument("Short packet");
       const auto mode = scratch_[0];
@@ -280,7 +322,11 @@ namespace lwrcl::native
         }
         std::string path(entry->d_name);
         if (path.compare(0, name.size(), name) || !path.compare(name.size(), id_.size(), id_)) continue;
+#ifdef __ANDROID__
+        if (entry->d_type != DT_REG && entry->d_type != DT_UNKNOWN) continue;
+#else
         if (entry->d_type != DT_SOCK && entry->d_type != DT_UNKNOWN) continue;
+#endif
         path = directory_ + "/" + path;
         // Service discovery must not count sockets left behind by dead peers.
         if (probe)
@@ -291,8 +337,7 @@ namespace lwrcl::native
           {
             if (errno == ECONNREFUSED)
             {
-              struct stat st{};
-              if (!lstat(path.c_str(), &st) && S_ISSOCK(st.st_mode)) unlink(path.c_str());
+              remove_stale_endpoint(path);
             }
             continue;
           }
@@ -359,8 +404,7 @@ namespace lwrcl::native
         if (sendmsg(socket_.get(), &msg, MSG_DONTWAIT | MSG_NOSIGNAL) >= 0) continue;
         if (errno == ECONNREFUSED)
         {
-          struct stat st{};
-          if (!lstat(path.c_str(), &st) && S_ISSOCK(st.st_mode)) unlink(path.c_str());
+          remove_stale_endpoint(path);
         }
         else if (errno != ENOENT && errno != EAGAIN && errno != ENOBUFS) checked(-1, "sendmsg");
         ++dropped;

@@ -12,7 +12,7 @@ source "${LWRCL_ROOT}/scripts/android_common.sh"
 lwrcl_android_parse_args "$@"
 lwrcl_android_setup
 
-BUILD_DIR="${LWRCL_ROOT}/apps/build_android/${LWRCL_ANDROID_BACKEND}/${ANDROID_ABI}"
+BUILD_DIR="${LWRCL_ROOT}/apps/build_android/${LWRCL_ANDROID_BACKEND}/${ANDROID_ABI}/api${ANDROID_API}"
 
 if [ "${LWRCL_ANDROID_ACTION}" = "clean" ]; then
   rm -rf "${BUILD_DIR}"
