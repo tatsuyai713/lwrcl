@@ -76,7 +76,14 @@ namespace lwrcl
 
     void stop()
     {
-      stop_flag_.store(true, std::memory_order_release);
+      // Set the flag under queue_mutex_: waitset_loop() checks it in the
+      // queue_cv_ predicate under that mutex and then waits without a timeout.
+      // Without the lock the store and notify can fall between the waiter's
+      // check and its wait, the wakeup is lost and join() below never returns.
+      {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        stop_flag_.store(true, std::memory_order_release);
+      }
       queue_cv_.notify_all();
       if (waitset_thread_.joinable())
       {

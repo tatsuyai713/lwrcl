@@ -397,6 +397,8 @@ elseif(DDS_BACKEND STREQUAL "fastdds")
 elseif(DDS_BACKEND STREQUAL "zenoh")
     # 20. rmw_zenoh_cpp wire-protocol compatibility test
     add_lwrcl_test(test_zenoh_compat      src/test_zenoh_compat.cpp)
+    # 21. SubscriberWaitSet start/stop lost-wakeup regression (stress test)
+    add_lwrcl_test(test_zenoh_waitset_stop src/test_zenoh_waitset_stop.cpp)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (DDS_BACKEND STREQUAL "cyclonedds" OR DDS_BACKEND STREQUAL "fastdds"))
