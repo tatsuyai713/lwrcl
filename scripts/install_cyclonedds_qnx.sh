@@ -288,6 +288,14 @@ log_info "Cloning CycloneDDS C ${CYCLONEDDS_TAG}..."
 git clone --depth 1 --branch "${CYCLONEDDS_TAG}" \
   https://github.com/eclipse-cyclonedds/cyclonedds.git "${SOURCE_DIR}"
 
+# SDP 8 uses io-sock and no longer ships io-net's driver statistics API.
+if [[ ! -f "$QNX_TARGET/usr/include/sys/dcmd_io-net.h" ]]; then
+  sed -i '/elseif(CMAKE_SYSTEM MATCHES "QNX")/,/src\/time\/posix\/time.c/ {
+    s/set(DDSRT_HAVE_NETSTAT TRUE)/set(DDSRT_HAVE_NETSTAT FALSE)/
+    /src\/netstat\/qnx\/netstat.c/d
+  }' "$SOURCE_DIR/src/ddsrt/CMakeLists.txt"
+fi
+
 # Patch: comment out Threads that break QNX cross-compilation
 if [[ "${PATCH_THREADS_FOR_QNX}" == "ON" ]]; then
   DDSRT_CMAKE="${SOURCE_DIR}/src/ddsrt/CMakeLists.txt"
@@ -392,7 +400,7 @@ if [[ "${BUILD_HOST_IDLC}" == "ON" ]]; then
     -DENABLE_SOURCE_SPECIFIC_MULTICAST=OFF
 
   log_info "Building host idlc..."
-  cmake --build "${BUILD_HOST_IDLC_DIR}" --target idlc -j"${JOBS}"
+  cmake --build "${BUILD_HOST_IDLC_DIR}" -j"${JOBS}"
   log_info "Installing host idlc to ${HOST_TOOLS_PREFIX}..."
   cmake --install "${BUILD_HOST_IDLC_DIR}"
 

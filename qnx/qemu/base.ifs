@@ -1,0 +1,35 @@
+[image=64m]
+[virtual=x86_64,multiboot] boot = {
+ startup-x86 -D8250..115200 -zz
+ PATH=/proc/boot:/bin LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib LDQNX=/proc/boot/ldqnx-64.so.2 procnto-smp-instr
+}
+[+script] script = {
+ display_msg Booted
+ devc-ser8250 -b115200 3f8,4 &
+ waitfor /dev/ser1
+ reopen /dev/ser1
+ [+session] sh /proc/boot/run.sh
+}
+[type=link] /usr/lib/ldqnx-64.so.2=/proc/boot/ldqnx-64.so.2
+[type=link] /bin/sh=/proc/boot/sh
+[type=link] /dev/console=/dev/ser1
+ldqnx-64.so.2
+libc.so.6
+libm.so.3
+libsocket.so.4
+libgcc_s.so.1
+libstdc++.so.6
+libc++.so.2
+devc-ser8250
+io-sock
+ifconfig
+sh=ksh
+toybox
+[type=link] sleep=toybox
+[type=link] uname=toybox
+[type=link] ls=toybox
+run.sh=./run.sh
+/etc/qcrypto.conf={
+openssl-3 tags=*
+}
+[type=dir] /var

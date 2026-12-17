@@ -16,6 +16,17 @@
 namespace lwrcl
 {
 
+#ifdef LWRCL_ZENOH_PICO
+  // All timer operations and user callbacks run on the application thread.
+  struct TimerMutex
+  {
+    void lock() {}
+    void unlock() {}
+  };
+#else
+  using TimerMutex = std::mutex;
+#endif
+
   class ITimerBase
   {
   public:
@@ -41,7 +52,7 @@ namespace lwrcl
 
     TimerBase(
         Duration period, std::function<void()> callback_function,
-        std::shared_ptr<std::mutex> node_mutex, Clock::ClockType clock_type)
+        std::shared_ptr<TimerMutex> node_mutex, Clock::ClockType clock_type)
         : TimerBase(period, std::move(callback_function), std::move(node_mutex), Clock(clock_type))
     {
     }
@@ -50,7 +61,7 @@ namespace lwrcl
     // shares its state, so the timer follows simulation time (use_sim_time).
     TimerBase(
         Duration period, std::function<void()> callback_function,
-        std::shared_ptr<std::mutex> node_mutex, const Clock &clock)
+        std::shared_ptr<TimerMutex> node_mutex, const Clock &clock)
         : ITimerBase(),
           std::enable_shared_from_this<TimerBase>(),
           period_(period),
@@ -63,7 +74,11 @@ namespace lwrcl
     {
       if (period_.nanoseconds() < 0)
       {
+#ifdef LWRCL_ZENOH_PICO
+        cancel();
+#else
         throw std::invalid_argument("Timer period must be non-negative");
+#endif
       }
     }
 
@@ -76,7 +91,7 @@ namespace lwrcl
 
     void start() override
     {
-      std::lock_guard<std::mutex> lock(next_execution_mutex_);
+      std::lock_guard<TimerMutex> lock(next_execution_mutex_);
       is_canceled_.store(false, std::memory_order_release);
       stop_flag_.store(false, std::memory_order_release);
       next_execution_time_ = clock_.now() + period_;
@@ -96,7 +111,7 @@ namespace lwrcl
 
       const auto now = clock_.now();
       {
-        std::lock_guard<std::mutex> lock(next_execution_mutex_);
+        std::lock_guard<TimerMutex> lock(next_execution_mutex_);
         const int64_t period_ns = period_.nanoseconds();
         if (now < next_execution_time_)
         {
@@ -144,7 +159,7 @@ namespace lwrcl
         return std::chrono::nanoseconds::max();
       }
       const auto now = clock_.now();
-      std::lock_guard<std::mutex> lock(next_execution_mutex_);
+      std::lock_guard<TimerMutex> lock(next_execution_mutex_);
       if (now >= next_execution_time_)
       {
         return std::chrono::nanoseconds::zero();
@@ -174,7 +189,7 @@ namespace lwrcl
     // Reset the timer (restart from now + period)
     void reset()
     {
-      std::lock_guard<std::mutex> lock(next_execution_mutex_);
+      std::lock_guard<TimerMutex> lock(next_execution_mutex_);
       is_canceled_.store(false, std::memory_order_release);
       stop_flag_.store(false, std::memory_order_release);
       next_execution_time_ = clock_.now() + period_;
@@ -199,17 +214,17 @@ namespace lwrcl
       {
         return false;
       }
-      std::lock_guard<std::mutex> lock(next_execution_mutex_);
+      std::lock_guard<TimerMutex> lock(next_execution_mutex_);
       return clock_.now() >= next_execution_time_;
     }
 
   private:
     bool execute_callback()
     {
-      std::unique_lock<std::mutex> callback_lock;
+      std::unique_lock<TimerMutex> callback_lock;
       if (node_mutex_)
       {
-        callback_lock = std::unique_lock<std::mutex>(*node_mutex_);
+        callback_lock = std::unique_lock<TimerMutex>(*node_mutex_);
       }
       if (stop_flag_.load(std::memory_order_acquire) || is_canceled_.load(std::memory_order_acquire))
       {
@@ -219,6 +234,9 @@ namespace lwrcl
       {
         return false;
       }
+#ifdef LWRCL_ZENOH_PICO
+      callback_function_();
+#else
       try
       {
         callback_function_();
@@ -231,14 +249,15 @@ namespace lwrcl
       {
         std::fprintf(stderr, "Unknown exception in timer callback.\n");
       }
+#endif
       return true;
     }
 
     Duration period_;
     std::function<void()> callback_function_;
-    std::shared_ptr<std::mutex> node_mutex_;
+    std::shared_ptr<TimerMutex> node_mutex_;
     Clock clock_;
-    mutable std::mutex next_execution_mutex_;
+    mutable TimerMutex next_execution_mutex_;
     Time next_execution_time_;
     std::atomic<bool> stop_flag_;
     std::atomic<bool> is_canceled_;

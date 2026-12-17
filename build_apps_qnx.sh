@@ -12,30 +12,32 @@ if [ -z "${QNX_TARGET:-}" ] || [ -z "${QNX_HOST:-}" ]; then
     exit 1
 fi
 
-QNX_ARCH="${AUTOSAR_QNX_ARCH:-aarch64le}"
-ICEORYX_PREFIX="/opt/qnx/iceoryx"
+source "$SCRIPT_DIR/scripts/qnx_paths.sh"
+ICEORYX_PREFIX="${QNX_ROOT}/iceoryx"
 IDLC_PREFIX="${IDLC_PREFIX:-/opt/cyclonedds}"
 HOST_ICEORYX_PREFIX="${HOST_ICEORYX_PREFIX:-/opt/iceoryx}"
 
 if [ "$BACKEND" = "fastdds" ]; then
-    DDS_PREFIX="/opt/qnx/fast-dds/aarch64le/usr"
-    LWRCL_PREFIX="/opt/qnx/fast-dds-libs"
+    DDS_PREFIX="${QNX_ROOT}/fast-dds/${QNX_ARCH}/usr"
+    LWRCL_PREFIX="${QNX_ROOT}/fast-dds-libs"
     TOOLCHAIN_FILE="${SCRIPT_DIR}/scripts/cmake/qnx_aarch64le.cmake"
+    if [[ "$QNX_ARCH" == x86_64 ]]; then
+        TOOLCHAIN_FILE="$SCRIPT_DIR/scripts/cmake/qnx_toolchain.cmake"
+    fi
 elif [ "$BACKEND" = "cyclonedds" ]; then
-    DDS_PREFIX="/opt/qnx/cyclonedds"
-    LWRCL_PREFIX="/opt/qnx/cyclonedds-libs"
+    DDS_PREFIX="${QNX_ROOT}/cyclonedds"
+    LWRCL_PREFIX="${QNX_ROOT}/cyclonedds-libs"
     TOOLCHAIN_FILE="${SCRIPT_DIR}/scripts/cmake/qnx_toolchain.cmake"
 elif [ "$BACKEND" = "adaptive-autosar" ]; then
-    DDS_PREFIX="/opt/qnx/cyclonedds"
-    AUTOSAR_AP_PREFIX="/opt/qnx/autosar-ap/${QNX_ARCH}"
-    VSOMEIP_PREFIX="${VSOMEIP_PREFIX:-/opt/qnx/vsomeip}"
-    LWRCL_PREFIX="/opt/qnx/autosar-ap-libs"
+    DDS_PREFIX="${QNX_ROOT}/cyclonedds"
+    AUTOSAR_AP_PREFIX="${QNX_ROOT}/autosar-ap/${QNX_ARCH}"
+    VSOMEIP_PREFIX="${VSOMEIP_PREFIX:-${QNX_ROOT}/vsomeip}"
+    LWRCL_PREFIX="${QNX_ROOT}/autosar-ap-libs"
     TOOLCHAIN_FILE="${SCRIPT_DIR}/scripts/cmake/qnx_toolchain.cmake"
-    AUTOSAR_APP_SOURCE_ROOT="${AUTOSAR_APP_SOURCE_ROOT:-${SCRIPT_DIR}/apps}"
 elif [ "$BACKEND" = "vsomeip" ]; then
-    DDS_PREFIX="/opt/qnx/cyclonedds"
-    VSOMEIP_PREFIX="/opt/qnx/vsomeip"
-    LWRCL_PREFIX="/opt/qnx/vsomeip-libs"
+    DDS_PREFIX="${QNX_ROOT}/cyclonedds"
+    VSOMEIP_PREFIX="${QNX_ROOT}/vsomeip"
+    LWRCL_PREFIX="${QNX_ROOT}/vsomeip-libs"
     TOOLCHAIN_FILE="${SCRIPT_DIR}/scripts/cmake/qnx_toolchain.cmake"
 else
     echo "Usage: $0 <fastdds|cyclonedds|adaptive-autosar|vsomeip> [install|clean]"
@@ -43,7 +45,7 @@ else
 fi
 
 BUILD_DIR="${SCRIPT_DIR}/apps/build_qnx-${BACKEND}"
-INSTALL_DIR="${SCRIPT_DIR}/apps/install"
+INSTALL_DIR="${QNX_APPS_INSTALL:-${SCRIPT_DIR}/apps/install}"
 
 if [ "$ACTION" = "clean" ]; then
     rm -rf "$BUILD_DIR"
@@ -53,48 +55,39 @@ fi
 
 mkdir -p "$INSTALL_DIR"
 
-if [ -n "${DDS_PREFIX:-}" ]; then
-    export LD_LIBRARY_PATH="${DDS_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
-fi
-export LD_LIBRARY_PATH="${LWRCL_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
-if [ -n "${VSOMEIP_PREFIX:-}" ]; then
-    export LD_LIBRARY_PATH="${VSOMEIP_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
-fi
-if [ -d "${ICEORYX_PREFIX}/lib" ]; then
-    export LD_LIBRARY_PATH="${ICEORYX_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
-fi
 if [ -d "${IDLC_PREFIX}/lib" ]; then
     export LD_LIBRARY_PATH="${IDLC_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
 fi
 if [ -d "${HOST_ICEORYX_PREFIX}/lib" ]; then
     export LD_LIBRARY_PATH="${HOST_ICEORYX_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
 fi
-if [ "$BACKEND" = "adaptive-autosar" ] && [ -d "${AUTOSAR_AP_PREFIX}/lib" ]; then
-    export LD_LIBRARY_PATH="${AUTOSAR_AP_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
-fi
 
 CMAKE_ARGS=(
     -S "${SCRIPT_DIR}/apps"
     -B "$BUILD_DIR"
-    -DCMAKE_BUILD_TYPE=Debug
+    -DCMAKE_BUILD_TYPE="${BUILD_TYPE:-Debug}"
     -DDDS_BACKEND="$BACKEND"
-    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE"
-    -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR"
+    -DQNX_ARCH="$QNX_ARCH"
+    -DPython3_EXECUTABLE="$(command -v python3)"
+    -DDDS_PREFIX="${DDS_PREFIX:-}"
     -DLWRCL_INSTALL_PREFIX="$LWRCL_PREFIX"
+    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE"
+    -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,${LWRCL_PREFIX}/lib -Wl,-rpath-link,${DDS_PREFIX:-$QNX_ROOT/cyclonedds}/lib -Wl,-rpath-link,${ICEORYX_PREFIX}/lib -Wl,-rpath-link,${QNX_ROOT}/vsomeip/lib -Wl,-rpath-link,${QNX_ROOT}/autosar-ap/${QNX_ARCH}/lib"
+    -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR"
 )
 
 if [ "$BACKEND" = "fastdds" ]; then
     FASTDDSGEN_BIN_DIR=""
     if command -v fastddsgen >/dev/null 2>&1; then
         FASTDDSGEN_BIN_DIR="$(dirname "$(command -v fastddsgen)")"
-    elif [ -x "${DDS_PREFIX}/aarch64le/usr/bin/fastddsgen" ]; then
-        FASTDDSGEN_BIN_DIR="${DDS_PREFIX}/aarch64le/usr/bin"
+    elif [ -x "${DDS_PREFIX}/${QNX_ARCH}/usr/bin/fastddsgen" ]; then
+        FASTDDSGEN_BIN_DIR="${DDS_PREFIX}/${QNX_ARCH}/usr/bin"
     elif [ -x "${DDS_PREFIX}/bin/fastddsgen" ]; then
         FASTDDSGEN_BIN_DIR="${DDS_PREFIX}/bin"
     elif [ -x "/opt/fast-dds-gen/bin/fastddsgen" ]; then
         FASTDDSGEN_BIN_DIR="/opt/fast-dds-gen/bin"
-    elif [ -x "/opt/qnx/fast-dds-gen/bin/fastddsgen" ]; then
-        FASTDDSGEN_BIN_DIR="/opt/qnx/fast-dds-gen/bin"
+    elif [ -x "${QNX_ROOT}/fast-dds-gen/bin/fastddsgen" ]; then
+        FASTDDSGEN_BIN_DIR="${QNX_ROOT}/fast-dds-gen/bin"
     fi
     if [ -n "${FASTDDSGEN_BIN_DIR}" ]; then
         export PATH="${FASTDDSGEN_BIN_DIR}:${PATH}"
@@ -104,31 +97,30 @@ if [ "$BACKEND" = "fastdds" ]; then
         exit 1
     fi
     CMAKE_ARGS+=(
-        -DCMAKE_SYSTEM_PREFIX_PATH="${QNX_TARGET}/aarch64le/usr"
-        -DCMAKE_PREFIX_PATH="${QNX_TARGET}/aarch64le/usr"
+        -DCMAKE_SYSTEM_PREFIX_PATH="${QNX_TARGET}/${QNX_ARCH}/usr"
+        -DCMAKE_PREFIX_PATH="${QNX_TARGET}/${QNX_ARCH}/usr"
+        -DLWRCL_FASTDDS_INCLUDE_EXTRA="${QNX_ROOT}/fast-dds/usr/include"
         -Dfastcdr_DIR="${DDS_PREFIX}/lib/cmake/fastcdr/"
         -Dfastdds_DIR="${DDS_PREFIX}/share/fastdds/cmake/"
         -Dfoonathan_memory_DIR="${DDS_PREFIX}/lib/foonathan_memory/cmake/"
         -Dtinyxml2_DIR="${DDS_PREFIX}/lib/cmake/tinyxml2/"
     )
 elif [ "$BACKEND" = "cyclonedds" ]; then
-    export PATH="${DDS_PREFIX}/bin:${PATH}"
     CMAKE_ARGS+=(
         -DICEORYX_PREFIX="${ICEORYX_PREFIX}"
         -DCMAKE_PREFIX_PATH="${DDS_PREFIX}/lib/cmake;${ICEORYX_PREFIX}/lib/cmake"
     )
 elif [ "$BACKEND" = "vsomeip" ]; then
-    export PATH="${DDS_PREFIX}/bin:${PATH}"
     CMAKE_ARGS+=(
         -DCMAKE_PREFIX_PATH="${DDS_PREFIX}/lib/cmake"
         -DVSOMEIP_PREFIX="${VSOMEIP_PREFIX}"
     )
 elif [ "$BACKEND" = "adaptive-autosar" ]; then
     IDLC_BIN_DIR=""
-    if [ -x "${DDS_PREFIX}/bin/idlc" ]; then
-        IDLC_BIN_DIR="${DDS_PREFIX}/bin"
-    elif [ -x "${IDLC_PREFIX}/bin/idlc" ]; then
+    if [ -x "${IDLC_PREFIX}/bin/idlc" ]; then
         IDLC_BIN_DIR="${IDLC_PREFIX}/bin"
+    elif [ -x "${DDS_PREFIX}/bin/idlc" ]; then
+        IDLC_BIN_DIR="${DDS_PREFIX}/bin"
     fi
     if [ -n "${IDLC_BIN_DIR}" ]; then
         export PATH="${AUTOSAR_AP_PREFIX}/bin:${IDLC_BIN_DIR}:${PATH}"
@@ -141,6 +133,7 @@ elif [ "$BACKEND" = "adaptive-autosar" ]; then
 
     AUTOSAR_EVENT_BINDING="${AUTOSAR_EVENT_BINDING:-auto}"
     AUTOSAR_GEN_DIR="${BUILD_DIR}/autosar"
+    AUTOSAR_APP_SOURCE_ROOT="${AUTOSAR_APP_SOURCE_ROOT:-$(qnx_autosar_sources)}"
     AUTOSAR_GEN_MAPPING="${AUTOSAR_GEN_DIR}/lwrcl_autosar_topic_mapping.yaml"
     AUTOSAR_GEN_MANIFEST_YAML="${AUTOSAR_GEN_DIR}/lwrcl_autosar_manifest.yaml"
     AUTOSAR_GEN_MANIFEST_DDS_YAML="${AUTOSAR_GEN_DIR}/lwrcl_autosar_manifest_dds.yaml"
@@ -206,7 +199,7 @@ elif [ "$BACKEND" = "adaptive-autosar" ]; then
       --output "${AUTOSAR_GEN_PROXY_SKELETON_HEADER}" \
       --namespace "autosar_generated" \
       --print-summary
-    # No post-generation patch required; modern generator includes runtime-name handling.
+    qnx_autosar_tf_qos "$AUTOSAR_GEN_PROXY_SKELETON_HEADER"
 
     AUTOSAR_ARXML_GENERATOR_DEFAULT=""
     if [ -f "${AUTOSAR_AP_PREFIX}/tools/arxml_generator/generate_arxml.py" ]; then
@@ -240,31 +233,34 @@ elif [ "$BACKEND" = "adaptive-autosar" ]; then
     )
 fi
 
-cmake "${CMAKE_ARGS[@]}"
+if [[ "$BACKEND" != fastdds && -x "$IDLC_PREFIX/bin/idlc" ]]; then
+    CMAKE_ARGS+=(-DHOST_IDLC="$IDLC_PREFIX/bin/idlc")
+fi
+qnx_configure
 cmake --build "$BUILD_DIR" -j "$JOBS"
 
 if [ "$ACTION" = "install" ]; then
-    sudo cmake --install "$BUILD_DIR" --prefix "$INSTALL_DIR"
+    "${QNX_INSTALL[@]}" cmake --install "$BUILD_DIR" --prefix "$INSTALL_DIR"
     if [ "$BACKEND" = "adaptive-autosar" ]; then
         AUTOSAR_INSTALL_DIR="${LWRCL_PREFIX}/share/lwrcl/autosar"
-        sudo mkdir -p "${AUTOSAR_INSTALL_DIR}"
-        sudo cp "${AUTOSAR_GEN_MAPPING}" "${AUTOSAR_INSTALL_DIR}/lwrcl_autosar_topic_mapping.yaml"
-        sudo cp "${AUTOSAR_GEN_MANIFEST_YAML}" "${AUTOSAR_INSTALL_DIR}/lwrcl_autosar_manifest.yaml"
+        "${QNX_INSTALL[@]}" mkdir -p "${AUTOSAR_INSTALL_DIR}"
+        "${QNX_INSTALL[@]}" cp "${AUTOSAR_GEN_MAPPING}" "${AUTOSAR_INSTALL_DIR}/lwrcl_autosar_topic_mapping.yaml"
+        "${QNX_INSTALL[@]}" cp "${AUTOSAR_GEN_MANIFEST_YAML}" "${AUTOSAR_INSTALL_DIR}/lwrcl_autosar_manifest.yaml"
         if [ -f "${AUTOSAR_GEN_MANIFEST_DDS_YAML}" ]; then
-            sudo cp "${AUTOSAR_GEN_MANIFEST_DDS_YAML}" "${AUTOSAR_INSTALL_DIR}/lwrcl_autosar_manifest_dds.yaml"
+            "${QNX_INSTALL[@]}" cp "${AUTOSAR_GEN_MANIFEST_DDS_YAML}" "${AUTOSAR_INSTALL_DIR}/lwrcl_autosar_manifest_dds.yaml"
         fi
         if [ -f "${AUTOSAR_GEN_MANIFEST_ICEORYX_YAML}" ]; then
-            sudo cp "${AUTOSAR_GEN_MANIFEST_ICEORYX_YAML}" "${AUTOSAR_INSTALL_DIR}/lwrcl_autosar_manifest_iceoryx.yaml"
+            "${QNX_INSTALL[@]}" cp "${AUTOSAR_GEN_MANIFEST_ICEORYX_YAML}" "${AUTOSAR_INSTALL_DIR}/lwrcl_autosar_manifest_iceoryx.yaml"
         fi
         if [ -f "${AUTOSAR_GEN_MANIFEST_VSOMEIP_YAML}" ]; then
-            sudo cp "${AUTOSAR_GEN_MANIFEST_VSOMEIP_YAML}" "${AUTOSAR_INSTALL_DIR}/lwrcl_autosar_manifest_vsomeip.yaml"
+            "${QNX_INSTALL[@]}" cp "${AUTOSAR_GEN_MANIFEST_VSOMEIP_YAML}" "${AUTOSAR_INSTALL_DIR}/lwrcl_autosar_manifest_vsomeip.yaml"
         fi
         if [ -f "${AUTOSAR_GEN_ARXML}" ]; then
-            sudo cp "${AUTOSAR_GEN_ARXML}" "${AUTOSAR_INSTALL_DIR}/lwrcl_autosar_manifest.arxml"
+            "${QNX_INSTALL[@]}" cp "${AUTOSAR_GEN_ARXML}" "${AUTOSAR_INSTALL_DIR}/lwrcl_autosar_manifest.arxml"
         fi
         if [ -f "${AUTOSAR_GEN_PROXY_SKELETON_HEADER}" ]; then
-            sudo mkdir -p "${AUTOSAR_INSTALL_DIR}/generated"
-            sudo cp "${AUTOSAR_GEN_PROXY_SKELETON_HEADER}" "${AUTOSAR_INSTALL_DIR}/generated/lwrcl_autosar_proxy_skeleton.hpp"
+            "${QNX_INSTALL[@]}" mkdir -p "${AUTOSAR_INSTALL_DIR}/generated"
+            "${QNX_INSTALL[@]}" cp "${AUTOSAR_GEN_PROXY_SKELETON_HEADER}" "${AUTOSAR_INSTALL_DIR}/generated/lwrcl_autosar_proxy_skeleton.hpp"
         fi
     fi
 fi

@@ -31,7 +31,11 @@ LWRCL sits between user applications and transport middleware.
 
 ## 4. Supported Platforms and Backends
 
-- Platforms: Linux (Ubuntu/Debian), QNX 8.0
+- Embedded target: Zephyr 4.2 on STM32F7, H7 and N6 with Zenoh-Pico.
+  [Board selection and direct Ethernet](../lwrcl/zenoh-pico/README.md#direct-ethernet)
+  describe the NUCLEO-F746ZG hardware test.
+- Linux (Ubuntu/Debian) and [QNX 8.0](../qnx/README.md) support the four backends below.
+  QNX runtime tests use x86_64 under QEMU/KVM with local loopback.
 - Backends:
   - Fast DDS
   - CycloneDDS

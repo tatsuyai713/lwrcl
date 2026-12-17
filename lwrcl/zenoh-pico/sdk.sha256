@@ -1,0 +1,4 @@
+32579e7fa4e56cf0d5312eac0021e92d9ec47ed2ce6ec0e7f6b37bf9779a4fd7  toolchain_linux-aarch64_arm-zephyr-eabi.tar.xz
+ecbfb362a9347b247848d5d8ffa7bd7ff566689bbb47cddeb7e504c87f143d17  toolchain_linux-x86_64_arm-zephyr-eabi.tar.xz
+439e1bc94823ce7ca833ce46232acff9cae4cbbc7eb440875d7363c9094e243b  zephyr-sdk-0.17.2_linux-aarch64_minimal.tar.xz
+a95082150d5df6255f682f05eab00228b858444b581db90ec47e5ded090ca74d  zephyr-sdk-0.17.2_linux-x86_64_minimal.tar.xz

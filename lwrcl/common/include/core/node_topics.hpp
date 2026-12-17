@@ -25,7 +25,7 @@ namespace lwrcl::core
     {
       auto &node = static_cast<Node &>(*this);
       auto publisher = node.template make_transport_publisher<T>(node.resolve_topic_name(topic), qos);
-      std::lock_guard<std::mutex> lock(node.entity_list_mutex_);
+      std::lock_guard<decltype(node.entity_list_mutex_)> lock(node.entity_list_mutex_);
       node.publisher_list_.push_front(publisher);
       return publisher;
     }
@@ -39,7 +39,7 @@ namespace lwrcl::core
       auto subscription = node.template make_transport_subscription<T>(
           node.resolve_topic_name(topic), qos, std::forward<Callback>(callback));
       {
-        std::lock_guard<std::mutex> lock(node.entity_list_mutex_);
+        std::lock_guard<decltype(node.entity_list_mutex_)> lock(node.entity_list_mutex_);
         node.subscription_list_.push_front(subscription);
         node.entity_generation_.fetch_add(1, std::memory_order_acq_rel);
       }

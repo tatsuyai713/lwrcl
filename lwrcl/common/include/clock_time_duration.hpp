@@ -135,6 +135,9 @@ namespace lwrcl
 
   namespace detail
   {
+#ifdef LWRCL_ZENOH_PICO
+    struct RosTimeState;
+#else
     // State shared by every copy of a ROS_TIME clock. While a ROS time override
     // is active (use_sim_time), now() returns the last time received on /clock
     // instead of the system time.
@@ -148,6 +151,7 @@ namespace lwrcl
       // loop so ROS-time timers are re-evaluated. Guarded by mutex.
       std::function<void()> on_update;
     };
+#endif
   } // namespace detail
 
   class Clock

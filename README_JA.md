@@ -12,6 +12,16 @@
 
 lwrcl は、ROS 2 の rclcpp と同じ API で書ける軽量な通信ライブラリです。ROS 2 をインストールせずに、`rclcpp::Node`、Publisher / Subscription、Service、Timer、Parameter などを使ったコードをビルド・実行できます。
 
+[LWRCL for Zephyr | STM32F7 / H7 / N6 + Zenoh-Pico](lwrcl/zenoh-pico/README.md) — Linux で既存の rclcpp アプリをビルドできます。IP アドレスは Zenoh ルーターに合わせてください。
+
+```bash
+./lwrcl/zenoh-pico/lwrcl-zephyr setup
+./lwrcl/zenoh-pico/lwrcl-zephyr build f767zi executor 192.168.1.10
+./lwrcl/zenoh-pico/lwrcl-zephyr build f746zg executor 192.168.1.10
+```
+
+型番は `f746zg`、`f767zi`、`h743zi`、`n6570_dk` から選択します。NUCLEO-F746ZG は USB Ethernet 直結で ROS 2 Jazzy との双方向通信を実機確認済みです。 [直結設定と実機の検証結果](lwrcl/zenoh-pico/README.md#direct-ethernet)
+
 **NativeはLinuxの同一ホスト内通信に特化した軽量バックエンドです。** 同一Contextではメッセージの参照を共有し、別プロセスではUnixドメインソケットと共有メモリを自動選択します。DDSランタイムは不要です。
 
 [同一プロセスのString試験](#パフォーマンス)（64バイト、1 kHz）での片道遅延は **p50 10.0 µs、p99 43.7 µs**、CPU使用率は **1.88%**（1コア基準）、メモリ使用量（PSS）は **2.2 MiB** です。この条件では4指標とも比較した8構成で最小で、送信予定の20,000件すべてが次の送信予定時刻までに届きました。
@@ -66,6 +76,7 @@ DDS バックエンドと Zenoh バックエンドは、ROS 2 のノードとそ
 | **FastDDS** | DDS/RTPS（共有メモリ・DataSharing 可） | ✅ | Linux / macOS / QNX / Android / Yocto | `/opt/fast-dds-libs` |
 | **RTI Connext DDS** | DDS/RTPS（商用、ライセンス必要） | ✅ | Linux x86_64（7.3.0 で確認） | `/opt/rtidds-libs` |
 | **Zenoh** | Zenoh（`rmw_zenoh_cpp` と互換） | ✅（`rmw_zenoh_cpp` と） | Linux / macOS / Android / Yocto | `/opt/zenoh-libs` |
+| **[Zenoh-Pico](lwrcl/zenoh-pico/README.md)** | Zenoh TCP + Cyclone DDS CDR | ✅ (`rmw_zenoh_cpp`) | Zephyr / STM32F7, H7, N6 | `lwrcl/zenoh-pico/build/` |
 | **vsomeip** | SOME/IP | ❌（ブリッジが必要） | Linux / macOS / QNX | `/opt/vsomeip-libs` |
 | **Adaptive AUTOSAR** | `ara::com`（DDS / iceoryx / SOME/IP を実行時に選択） | ❌（マッピングかブリッジが必要） | Linux / macOS / QNX | `/opt/autosar-ap-libs` |
 
@@ -210,6 +221,10 @@ export DYLD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib:/opt/cyclonedds-li
 ```
 
 ### QNX 8.0
+
+[QNX 8.0 x86_64 のビルドと QEMU での動作確認](qnx/README.md)
+
+QNX 8.0 の x86_64 ゲストで 4 バックエンドのサンプル延べ 86 本とツール延べ 13 本を 29 グループに分けて確認しました。
 
 QNX SDP の環境を読み込んでから、QNX 用のスクリプトでビルドします。対象のバックエンドは `fastdds`、`cyclonedds`、`vsomeip`、`adaptive-autosar` です。
 
@@ -882,7 +897,7 @@ Native — standalone CDR. Zenoh C 1.10.1, rmw_zenoh_cpp 0.2.13. lwrcl — Cyclo
 lwrcl/
 ├── lwrcl/                       # ライブラリ本体
 │   ├── common/                  # 全バックエンド共通（Clock、Timer、QoS、Parameter、rclcpp 互換ヘッダ）
-│   ├── native/ fastdds/ cyclonedds/ rtidds/ zenoh/ vsomeip/ adaptive-autosar/
+│   ├── native/ fastdds/ cyclonedds/ rtidds/ zenoh/ zenoh-pico/ vsomeip/ adaptive-autosar/
 │   │                            # バックエンドごとの実装（fastdds には Dart 用 FFI の lwrcl_ffi も）
 │   ├── tf2/ tf2_ros/            # 座標変換
 │   └── CMakeLists.txt

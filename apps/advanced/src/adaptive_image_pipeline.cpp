@@ -48,11 +48,11 @@ public:
     // High-quality stream: reliable, keep-all for lossless delivery
     rclcpp::QoS hq_qos(rclcpp::KeepAll{});
     hq_qos.reliable();
-    hq_pub_ = create_publisher<sensor_msgs::msg::Image>("image_hq", hq_qos);
+    hq_pub_ = create_publisher<sensor_msgs::msg::Image>("/imaging/image_hq", hq_qos);
 
     // Thumbnail stream: best effort, sensor-data pattern
     rclcpp::SensorDataQoS thumb_qos;
-    thumb_pub_ = create_publisher<sensor_msgs::msg::Image>("image_thumbnail", thumb_qos);
+    thumb_pub_ = create_publisher<sensor_msgs::msg::Image>("/imaging/image_thumbnail", thumb_qos);
 
     // Status publisher
     status_pub_ = create_publisher<std_msgs::msg::String>("/imaging/status", 10);
@@ -179,12 +179,12 @@ public:
     rclcpp::QoS hq_qos(rclcpp::KeepAll{});
     hq_qos.reliable();
     hq_sub_ = create_subscription<sensor_msgs::msg::Image>(
-      "image_hq", hq_qos,
+      "/imaging/image_hq", hq_qos,
       [](sensor_msgs::msg::Image::SharedPtr) {}); // Dummy callback (required by API)
 
     rclcpp::SensorDataQoS thumb_qos;
     thumb_sub_ = create_subscription<sensor_msgs::msg::Image>(
-      "image_thumbnail", thumb_qos,
+      "/imaging/image_thumbnail", thumb_qos,
       [](sensor_msgs::msg::Image::SharedPtr) {}); // Dummy callback
 
     start_time_ = std::chrono::steady_clock::now();

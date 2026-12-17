@@ -12,6 +12,16 @@
 
 lwrcl is a lightweight communication library with the same API as ROS 2 rclcpp. Code that uses `rclcpp::Node`, publishers/subscriptions, services, timers, parameters and so on builds and runs without a ROS 2 installation.
 
+[LWRCL for Zephyr | STM32F7 / H7 / N6 + Zenoh-Pico](lwrcl/zenoh-pico/README.md) — Build an existing rclcpp application from the repository root on Linux. Replace the IP with your Zenoh router address.
+
+```bash
+./lwrcl/zenoh-pico/lwrcl-zephyr setup
+./lwrcl/zenoh-pico/lwrcl-zephyr build f767zi executor 192.168.1.10
+./lwrcl/zenoh-pico/lwrcl-zephyr build f746zg executor 192.168.1.10
+```
+
+Select a board by model using `f746zg`, `f767zi`, `h743zi`, or `n6570_dk`. The NUCLEO-F746ZG exchanged messages in both directions with ROS 2 Jazzy over a direct USB Ethernet connection. [Direct connection and hardware test results](lwrcl/zenoh-pico/README.md#direct-ethernet)
+
 **Native provides low-latency, lightweight messaging on Linux.** It shares message references within a context and automatically selects Unix domain sockets or shared memory between processes. No DDS runtime is required.
 
 In the [local 64-byte String benchmark](#performance) at 1 kHz, Native delivered **10.0 µs p50 and 43.7 µs p99** one-way latency using **1.88%** of one CPU core and **2.2 MiB** of process memory (PSS). Native recorded the lowest values across all four metrics among the eight configurations in this workload. All 20,000 scheduled messages arrived before the next send slot.
@@ -66,6 +76,7 @@ The DDS and Zenoh backends talk to ROS 2 nodes directly.
 | **FastDDS** | DDS/RTPS (optional shared memory / DataSharing) | ✅ | Linux / macOS / QNX / Android / Yocto | `/opt/fast-dds-libs` |
 | **RTI Connext DDS** | DDS/RTPS (commercial, license required) | ✅ | Linux x86_64 (verified with 7.3.0) | `/opt/rtidds-libs` |
 | **Zenoh** | Zenoh (compatible with `rmw_zenoh_cpp`) | ✅ (with `rmw_zenoh_cpp`) | Linux / macOS / Android / Yocto | `/opt/zenoh-libs` |
+| **[Zenoh-Pico](lwrcl/zenoh-pico/README.md)** | Zenoh TCP + Cyclone DDS CDR | ✅ (`rmw_zenoh_cpp`) | Zephyr / STM32F7, H7, N6 | `lwrcl/zenoh-pico/build/` |
 | **vsomeip** | SOME/IP | ❌ (needs a bridge) | Linux / macOS / QNX | `/opt/vsomeip-libs` |
 | **Adaptive AUTOSAR** | `ara::com` (DDS / iceoryx / SOME/IP selected at runtime) | ❌ (needs a mapping or bridge) | Linux / macOS / QNX | `/opt/autosar-ap-libs` |
 
@@ -210,6 +221,10 @@ export DYLD_LIBRARY_PATH=/opt/iceoryx/lib:/opt/cyclonedds/lib:/opt/cyclonedds-li
 ```
 
 ### QNX 8.0
+
+[Build and test QNX 8.0 x86_64 samples in QEMU](qnx/README.md)
+
+On QNX 8.0 x86_64 under QEMU, 29 smoke test groups passed across four backends, covering 86 sample builds and 13 tool builds.
 
 Source the QNX SDP environment, then build with the QNX scripts. Supported backends are `fastdds`, `cyclonedds`, `vsomeip` and `adaptive-autosar`.
 
@@ -891,7 +906,7 @@ The common directory contains 6,692 lines. Counts include C/C++ sources, headers
 lwrcl/
 ├── lwrcl/                       # the library
 │   ├── common/                  # shared by all backends (Clock, Timer, QoS, Parameter, rclcpp headers)
-│   ├── native/ fastdds/ cyclonedds/ rtidds/ zenoh/ vsomeip/ adaptive-autosar/
+│   ├── native/ fastdds/ cyclonedds/ rtidds/ zenoh/ zenoh-pico/ vsomeip/ adaptive-autosar/
 │   │                            # per-backend implementations (fastdds also has lwrcl_ffi for Dart)
 │   ├── tf2/ tf2_ros/            # coordinate transforms
 │   └── CMakeLists.txt

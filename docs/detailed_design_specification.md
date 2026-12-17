@@ -29,7 +29,21 @@ This document describes implementation-level design for the `lwrcl` core library
 - `lwrcl/vsomeip/*`
 - `lwrcl/adaptive-autosar/*`
 
-Each backend provides equivalent API shape with transport-specific internals.
+- `lwrcl/zenoh-pico/*` implements the [Zephyr subset](api_specification.md#zephyr-api-subset).
+
+### 2.3 STM32 firmware
+
+The host runs `generate.py` with Cyclone DDS `idlc` and its C++ plugin.
+ROS type descriptions supply the RIHS01 hashes. Custom IDL and type descriptions
+must come from the same interface version. The build links the generated C++
+types and CDR implementation into the Zephyr application.
+
+The Zenoh-Pico receive thread enqueues serialized samples. The executor
+deserializes and dispatches them on the application thread. A full queue drops
+its oldest sample. Allocation failure drops the incoming sample. Ethernet
+uses DHCP by default. The [direct configuration](../lwrcl/zenoh-pico/direct.conf)
+selects static IPv4. On Zephyr the client retries a failed initial session open
+up to ten times, waiting one second between attempts.
 
 ## 3. Runtime Execution Model
 

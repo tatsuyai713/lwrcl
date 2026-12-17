@@ -42,7 +42,6 @@ namespace lwrcl
           eventgroup_id_(someip_id::default_eventgroup_id()),
           state_(std::make_shared<CallbackState>())
     {
-      (void)qos;
       if (!app_)
       {
         throw std::invalid_argument("vsomeip application pointer must not be null");
@@ -80,7 +79,9 @@ namespace lwrcl
         eventgroups.insert(eventgroup_id_);
         app_->offer_event(
             service_id_, instance_id_, event_id_, eventgroups,
-            vsomeip::event_type_e::ET_EVENT,
+            // A field replays the latest sample to late joiners (e.g. /tf_static).
+            qos.get_durability() == QoS::DurabilityPolicy::TRANSIENT_LOCAL
+                ? vsomeip::event_type_e::ET_FIELD : vsomeip::event_type_e::ET_EVENT,
             std::chrono::milliseconds::zero(),
             false,  // change_resets_cycle
             // update_on_change must be true: vsomeip 3.8 sends nothing on

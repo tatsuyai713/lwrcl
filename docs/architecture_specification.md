@@ -32,7 +32,11 @@ Repository architecture map:
 
 - `lwrcl/`
   - backend-specific implementations (`fastdds`, `cyclonedds`, `vsomeip`, `adaptive-autosar`)
-  - `tf2` and `tf2_ros` integration per backend
+  - `tf2` and `tf2_ros` integration for the QNX backends
+  - `zenoh-pico/` for STM32 on Zephyr. The firmware links the LWRCL core,
+    generated message types, Cyclone DDS C++ serialization and Zenoh-Pico.
+    The MCU connects over TCP to the ROS 2 Zenoh router. The PC uses
+    `rmw_zenoh_cpp` for ROS 2 graph discovery and data exchange.
 - `data_types/`
   - ROS-compatible message/service definitions and generated types
 - `apps/`

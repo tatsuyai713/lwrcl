@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+set -euo pipefail
+usage() {
+    cat <<'HELP'
+LWRCL for Zephyr
+  lwrcl-zephyr setup                         Install the local build environment
+  lwrcl-zephyr list                          List boards and applications
+  lwrcl-zephyr build BOARD APP ROUTER_IP     Build firmware
+  lwrcl-zephyr flash BOARD APP ROUTER_IP     Build and program the board
+
+BOARD requires a model: f767zi, f746zg, h743zi or n6570_dk.
+APP can be a built-in application or a path to a C++ source file.
+For custom applications set TYPE to a comma-separated list of ROS message types.
+Example: lwrcl-zephyr build f767zi executor 192.168.1.10
+HELP
+}
+
+fail() {
+    echo "lwrcl-zephyr: $*" >&2
+    exit 2
+}
+
+action=${1:-help}
+case "$action" in
+    help|-h|--help) usage; exit 0 ;;
+    list)
+        printf '%s\n' 'f767zi    nucleo_f767zi' 'f746zg    nucleo_f746zg' 'h743zi    nucleo_h743zi' 'n6570_dk  stm32n6570_dk//sb'
+        echo 'Applications: pub sub executor namespace timer_control spin timer echo'
+        exit 0 ;;
+    setup) [[ $# == 1 ]] || fail "setup takes no arguments" ;;
+    build|flash) [[ $# == 4 ]] || fail "Usage: $action BOARD APP ROUTER_IP" ;;
+    *) fail "Unknown command '$action'. Run lwrcl-zephyr --help" ;;
+esac
+shift
+
+app=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$app/../.." && pwd)
+local_dir="$app/build"
+mkdir -p "$local_dir/scratch"
+export TMPDIR="$local_dir/scratch" TMP="$local_dir/scratch" TEMP="$local_dir/scratch"
+export PIP_CACHE_DIR="$local_dir/pip-cache" PYTHONDONTWRITEBYTECODE=1
+export PATH="$local_dir/venv/bin:$PATH"
+export ZEPHYR_SDK_INSTALL_DIR=${ZEPHYR_SDK_INSTALL_DIR:-"$local_dir/zephyr-sdk-0.17.2"}
+ws=${ZEPHYR_WORKSPACE:-"$local_dir/workspace"}
+pico=${PICO:-"$local_dir/zenoh-pico"}
+cdr=${CYCLONE_CXX:-"$local_dir/cyclonedds-cxx"}
+cyclone=${CYCLONE_PREFIX:-"$local_dir/host"}
+
+if [[ $action == setup ]]; then
+    source "$app/setup.sh"
+    exit 0
+fi
+
+case "$1" in
+    f767zi|nucleo_f767zi) board=nucleo_f767zi ;;
+    f746zg|nucleo_f746zg) board=nucleo_f746zg ;;
+    h743zi|nucleo_h743zi) board=nucleo_h743zi ;;
+    n6570_dk|stm32n6570_dk//sb) board=stm32n6570_dk//sb ;;
+    f7|h7|n6) fail "Board model required. Choose f767zi, f746zg, h743zi or n6570_dk" ;;
+    *) fail "Unknown board '$1'. Run lwrcl-zephyr list" ;;
+esac
+sample=
+type=std_msgs/msg/String
+case "$2" in
+    pub|sub) sample=class_$2 ;;
+    executor) sample=class_pubsub_executor ;;
+    namespace|timer_control) sample=$2 ;;
+    spin|timer) sample=$2; type=sensor_msgs/msg/Image ;;
+    echo) source_file=$app/main.cpp ;;
+    *.cpp) source_file=$(realpath "$2"); type=${TYPE:-$type} ;;
+    *) fail "Unknown application '$2'. Run lwrcl-zephyr list" ;;
+esac
+if [[ -n ${sample:-} ]]; then
+    source_file="$root/apps/lwrcl_example/src/example_$sample.cpp"
+fi
+[[ -f "$source_file" ]] || fail "Source not found: $source_file"
+[[ -x "$local_dir/venv/bin/west" ]] || fail "Run $0 setup first"
+"$local_dir/venv/bin/python" - "$3" "${ZENOH_PORT:-7447}" <<'PYTHON'
+from ipaddress import IPv4Address
+import sys
+try:
+    IPv4Address(sys.argv[1])
+    if not 1 <= int(sys.argv[2]) <= 65535:
+        raise ValueError("ZENOH_PORT must be between 1 and 65535")
+except ValueError as exc:
+    sys.exit(f"Invalid Zenoh router: {exc}")
+PYTHON
+if [[ ! -d "$ws/.west" || ! -d "$pico/zephyr" || ! -d "$cdr/src/ddscxx" ]]; then
+    echo "Run $0 setup first or set ZEPHYR_WORKSPACE, PICO and CYCLONE_CXX" >&2
+    exit 1
+fi
+if [[ ! -x "$cyclone/bin/idlc" ]]; then
+    echo "Set CYCLONE_PREFIX to a Cyclone DDS installation with idlc and idlcxx" >&2
+    exit 1
+fi
+cd "$ws"
+model=${board#nucleo_}
+if [[ $board == stm32n6570_dk//sb ]]; then model=n6570_dk; fi
+build="$local_dir/$model"
+export ZEPHYR_BASE="$ws/zephyr"
+export LD_LIBRARY_PATH="$cyclone/lib:${LD_LIBRARY_PATH:-}"
+extra_conf=
+if [[ ${LWRCL_DIRECT:-0} == 1 ]]; then
+    extra_conf="$app/direct.conf"
+fi
+west build -p auto -b "$board" -d "$build" "$app" -- \
+    -DEXTRA_CONF_FILE="$extra_conf" \
+    -DZEPHYR_EXTRA_MODULES="$pico" -DCYCLONE_CXX="$cdr" -DIDLC="$cyclone/bin/idlc" \
+    -DAPP_SOURCE="$source_file" -DTYPE="$type" -DDOMAIN="${ROS_DOMAIN_ID:-0}" \
+    -DIDL_ROOT="${IDL_ROOT:-$root/data_types/src/ros-data-types-cyclonedds/src}" \
+    -DROS_SHARE="${ROS_SHARE:-}" -DROUTER="tcp/$3:${ZENOH_PORT:-7447}"
+echo "Firmware: $build/zephyr/zephyr.elf"
+if [[ $action == flash ]]; then
+    if [[ $model != n6570_dk ]]; then
+        exec west flash -d "$build" -r openocd
+    fi
+    if [[ ! -f "$build/zephyr/zephyr.signed.bin" ||
+          "$build/zephyr/zephyr.bin" -nt "$build/zephyr/zephyr.signed.bin" ]]; then
+        echo "N6 requires STM32_SigningTool_CLI on PATH. Rebuild with the tool installed." >&2
+        exit 1
+    fi
+    west flash -d "$build"
+fi

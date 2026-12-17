@@ -38,7 +38,7 @@
 namespace tf2_ros
 {
 StaticTransformBroadcasterNode::StaticTransformBroadcasterNode(int domain_id, TransformData transformData)
-: lwrcl::Node(domain_id)
+: lwrcl::Node(domain_id, "static_transform_publisher")
 // TODO(clalancette): Anonymize the node name like it is in ROS1.
 {
   geometry_msgs::msg::TransformStamped tf_msg;

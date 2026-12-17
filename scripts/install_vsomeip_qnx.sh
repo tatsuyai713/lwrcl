@@ -29,7 +29,7 @@ if [[ $# -gt 0 ]] && [[ "$1" != --* ]]; then
   shift
 fi
 
-VSOMEIP_TAG="3.8.0"
+VSOMEIP_TAG="3.6.1"
 CYCLONEDDS_CXX_TAG="11.1.0"
 ARCH="aarch64le"
 OUT_ROOT="/opt/qnx"
@@ -255,6 +255,7 @@ log_info "Using Boost version integer: ${BOOST_VERSION_INT}"
 cmake -S "${SOURCE_DIR}" -B "${BUILD_QNX_DIR}" \
   -DCMAKE_TOOLCHAIN_FILE="${TOOLCHAIN_FILE}" \
   -DQNX_ARCH="${ARCH}" \
+  -DENABLE_LIBSTDCXX=OFF \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
   -DBoost_FOUND=TRUE \
@@ -327,6 +328,21 @@ CDR_CPP_ABS="${CXX_SOURCE_DIR}/${CDR_SRC_BASE}/src/org/eclipse/cyclonedds/core/c
 
 # --- 2a. Install CDR headers ---
 log_info "Installing CDR headers"
+if [[ -f "${CDR_INC}/org/eclipse/cyclonedds/util/ostream_operators.hpp" ]]; then
+  mkdir -p "${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/util"
+  cp "${CDR_INC}/org/eclipse/cyclonedds/util/ostream_operators.hpp" "${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/util/ostream_operators.hpp"
+fi
+cat > "${INSTALL_PREFIX}/include/dds/features.hpp" << 'FEATURES_HPP'
+#ifndef __OMG_DDS_DDSCXX_FEATURES_HPP__
+#define __OMG_DDS_DDSCXX_FEATURES_HPP__
+
+#define DDSCXX_HAS_TYPELIB 1
+#define DDSCXX_HAS_TOPIC_DISCOVERY 1
+/* #undef DDSCXX_USE_BOOST */
+#define DDSCXX_HAS_QOS_PROVIDER 1
+
+#endif /* __OMG_DDS_DDSCXX_FEATURES_HPP__ */
+FEATURES_HPP
 mkdir -p "${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/core/cdr"
 cp "${CDR_INC}"/org/eclipse/cyclonedds/core/cdr/*.hpp "${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/core/cdr/"
 if [[ -f "${CDR_INC}/org/eclipse/cyclonedds/core/type_helpers.hpp" ]]; then
@@ -416,6 +432,7 @@ public:
     static constexpr const char* getTypeName() { return ""; }
     static constexpr size_t getSampleSize() { return sizeof(TOPIC); }
     static constexpr bool isSelfContained() { return true; }
+    static constexpr bool isConstantSerializedSize() { return false; }
     static constexpr allowable_encodings_t allowableEncodings() { return 0xFFFFFFFFu; }
     static constexpr extensibility getExtensibility() { return extensibility::ext_final; }
 };
@@ -503,6 +520,7 @@ log_info "Configuring cmake build (CDR library)..."
 cmake "${CDR_BUILD_QNX_DIR}" \
   -DCMAKE_TOOLCHAIN_FILE="${TOOLCHAIN_FILE}" \
   -DQNX_ARCH="${ARCH}" \
+  -DENABLE_LIBSTDCXX=OFF \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON \

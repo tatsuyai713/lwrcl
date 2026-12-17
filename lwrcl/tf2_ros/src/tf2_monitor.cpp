@@ -46,7 +46,7 @@
 class TFListenerNode : public lwrcl::Node
 {
 public:
-  TFListenerNode(int domain_id) : Node(domain_id) {}
+  TFListenerNode(int domain_id) : Node(domain_id, "tf2_monitor") {}
   virtual bool init(const std::string &config_file_path)
   {
     (void)config_file_path;

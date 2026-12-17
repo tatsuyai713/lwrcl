@@ -59,7 +59,7 @@ public:
     // --- Publishers ---
     // Video frames use best-effort QoS (sensor-data pattern)
     rclcpp::SensorDataQoS video_qos;
-    video_pub_ = create_publisher<sensor_msgs::msg::Image>("video_raw", video_qos);
+    video_pub_ = create_publisher<sensor_msgs::msg::Image>("/camera/video_raw", video_qos);
 
     // Status uses reliable QoS for guaranteed delivery
     rclcpp::ReliableQoS status_qos;
@@ -170,7 +170,7 @@ public:
     // Subscribe to video stream (best effort — matches publisher)
     rclcpp::SensorDataQoS video_qos;
     video_sub_ = create_subscription<sensor_msgs::msg::Image>(
-      "video_raw", video_qos,
+      "/camera/video_raw", video_qos,
       std::bind(&StreamMonitor::on_video, this, _1));
 
     // Subscribe to status reports (reliable — matches publisher, absolute topic)

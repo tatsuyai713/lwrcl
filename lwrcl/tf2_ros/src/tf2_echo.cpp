@@ -122,7 +122,7 @@ int main(int argc, char **argv)
 
   int domain_id = 0;
 
-  lwrcl::Node::SharedPtr nh = lwrcl::Node::make_shared(domain_id);
+  lwrcl::Node::SharedPtr nh = lwrcl::Node::make_shared(domain_id, "tf2_echo");
 
   std::shared_ptr<lwrcl::Clock> clock = std::make_shared<lwrcl::Clock>();
   // Instantiate a local listener

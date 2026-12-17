@@ -180,11 +180,11 @@ public:
 
     // Service: request current aggregated status
     service_ = create_service<sensor_msgs::srv::SetCameraInfo>(
-      "get_system_health",
+      "/diagnostics/get_system_health",
       std::bind(&DiagnosticAggregator::handle_health_request, this, _1, _2));
 
     // Summary publisher (5s interval)
-    summary_pub_ = create_publisher<std_msgs::msg::String>("summary", 10);
+    summary_pub_ = create_publisher<std_msgs::msg::String>("/diagnostics/summary", 10);
     summary_timer_ = create_wall_timer(5s, std::bind(&DiagnosticAggregator::publish_summary, this));
 
     RCLCPP_INFO(get_logger(), "DiagnosticAggregator ready — service: get_system_health");
@@ -267,7 +267,7 @@ public:
   HealthChecker()
     : Node("health_checker", "diagnostics")
   {
-    client_ = create_client<sensor_msgs::srv::SetCameraInfo>("get_system_health");
+    client_ = create_client<sensor_msgs::srv::SetCameraInfo>("/diagnostics/get_system_health");
 
     // Check health every 10 seconds
     check_timer_ = create_wall_timer(10s, std::bind(&HealthChecker::check_health, this));

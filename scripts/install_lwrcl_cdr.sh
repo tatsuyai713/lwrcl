@@ -20,6 +20,7 @@ CYCLONEDDS_CXX_SRC="${CYCLONEDDS_CXX_SRC:-}"
 INSTALL_PREFIX=""
 BUILD_DIR="${TMPDIR:-/tmp}/lwrcl_cdr_build"
 EXTRA_CMAKE_ARGS=()
+HEADERS_ONLY=0
 
 if command -v nproc >/dev/null 2>&1; then
   JOBS="${JOBS:-$(nproc)}"
@@ -37,6 +38,7 @@ Options:
   --prefix <path>       Install prefix (required)
   --build-dir <path>    Scratch build directory (default: ${BUILD_DIR})
   --tag <version>       cyclonedds-cxx tag to clone (default: ${CYCLONEDDS_CXX_TAG})
+  --headers-only        Stage headers for an external build (e.g. Zephyr)
   --src <path>          Use an existing cyclonedds-cxx checkout instead of cloning
   --jobs <N>            Parallel build jobs (default: ${JOBS})
   -h, --help            Show this help message
@@ -48,6 +50,7 @@ while [[ $# -gt 0 ]]; do
     --prefix) INSTALL_PREFIX="$2"; shift 2 ;;
     --build-dir) BUILD_DIR="$2"; shift 2 ;;
     --tag) CYCLONEDDS_CXX_TAG="$2"; shift 2 ;;
+    --headers-only) HEADERS_ONLY=1; shift ;;
     --src) CYCLONEDDS_CXX_SRC="$2"; shift 2 ;;
     --jobs) JOBS="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -242,6 +245,8 @@ cat > "${INSTALL_PREFIX}/include/org/eclipse/cyclonedds/topic/TopicTraits.hpp" <
 
 #endif
 ORG_TOPIC_TRAITS_HPP
+
+if [[ "${HEADERS_ONLY:-0}" == 1 ]]; then exit 0; fi
 
 CDR_BUILD_DIR="${BUILD_DIR}/cdr_build"
 rm -rf "${CDR_BUILD_DIR}"

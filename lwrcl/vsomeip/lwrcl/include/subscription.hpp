@@ -335,7 +335,8 @@ namespace lwrcl
         eventgroups.insert(eventgroup_id_);
         app_->request_event(
             service_id_, instance_id_, event_id_, eventgroups,
-            vsomeip::event_type_e::ET_EVENT);
+            qos.get_durability() == QoS::DurabilityPolicy::TRANSIENT_LOCAL
+                ? vsomeip::event_type_e::ET_FIELD : vsomeip::event_type_e::ET_EVENT);
 
         app_->subscribe(service_id_, instance_id_, eventgroup_id_);
         waitset_.start();

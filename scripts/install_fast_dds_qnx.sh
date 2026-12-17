@@ -5,7 +5,6 @@ QNX_PATH="qnx800"
 FAST_DDS_TAG="3.6.3"
 FAST_CDR_TAG="2.4.0"
 FOONATHAN_MEMORY_TAG="1.4.1"
-GOOGLETEST_TAG="1.18.0"
 INSTALL_PREFIX="/opt/qnx/fast-dds"
 BUILD_DIR="${HOME}/build-fast-dds-qnx"
 _nproc="$(nproc 2>/dev/null || echo 4)"
@@ -90,11 +89,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+ARCH="${TARGET_VARIANT}"
 case "${TARGET_VARIANT}" in
   aarch64le)
     QNX_BUILD_DIR_SUFFIX="nto/aarch64/le"
     ;;
   x86_64o)
+    ARCH=x86_64
     QNX_BUILD_DIR_SUFFIX="nto/x86_64/o"
     ;;
   *)
@@ -104,13 +105,13 @@ case "${TARGET_VARIANT}" in
     ;;
 esac
 
-if [[ "${FORCE_REINSTALL}" != "ON" ]] && { [[ -f "${INSTALL_PREFIX}/include/fastdds/dds/domain/DomainParticipant.hpp" ]] || [[ -f "${INSTALL_PREFIX}/${TARGET_VARIANT}/usr/include/fastdds/dds/domain/DomainParticipant.hpp" ]]; }; then
+if [[ "${FORCE_REINSTALL}" != "ON" ]] && { [[ -f "${INSTALL_PREFIX}/include/fastdds/dds/domain/DomainParticipant.hpp" ]] || [[ -f "${INSTALL_PREFIX}/${ARCH}/usr/include/fastdds/dds/domain/DomainParticipant.hpp" ]]; }; then
   echo "[INFO] Fast-DDS v3 already installed at ${INSTALL_PREFIX}. Skipping (use --force to reinstall)."
   exit 0
 fi
 
 SUDO=""
-if [[ "${EUID}" -ne 0 ]]; then
+if [[ "${EUID}" -ne 0 && "$SKIP_SYSTEM_DEPS" != ON ]]; then
   if command -v sudo >/dev/null 2>&1; then
     SUDO="sudo"
   else
@@ -126,9 +127,9 @@ if [[ "${SKIP_SYSTEM_DEPS}" != "ON" ]] && command -v apt-get >/dev/null 2>&1; th
   ${SUDO} apt-get install -y gcc g++ make cmake automake autoconf unzip git openssl curl tar wget p11-kit dos2unix
 fi
 
-${SUDO} mkdir -p "${INSTALL_PREFIX}"
-${SUDO} chown -R "$(id -u):$(id -g)" "${INSTALL_PREFIX}"
-${SUDO} chmod -R u+rwX,go+rX "${INSTALL_PREFIX}"
+if ! mkdir -p "$INSTALL_PREFIX" 2>/dev/null; then
+  sudo install -d -o "$(id -u)" -g "$(id -g)" "$INSTALL_PREFIX"
+fi
 
 # shellcheck disable=SC1090
 source ~/"${QNX_PATH}/qnxsdp-env.sh"
@@ -171,13 +172,18 @@ fi
 
 cd "${WORKSPACE}"
 git clone https://github.com/eProsima/foonathan_memory_vendor.git -b "v${FOONATHAN_MEMORY_TAG}"
-git clone https://github.com/google/googletest.git
-cd googletest
-git checkout "v${GOOGLETEST_TAG}"
-git apply "${WORKSPACE}/build_qnx/qnx_patches/googletest_qnx.patch"
+# The release build disables tests. Force target memory libraries even if
+# cmake --find-package can see a Linux installation.
+sed -i '/build_googletest/d
+  /build_foonathan_memory .*cmake /s/cmake /cmake -DFOONATHAN_MEMORY_FORCE_VENDORED_BUILD=ON -DBUILD_MEMORY_TOOLS=OFF /
+  /build_fast-dds .*cmake /s/cmake /cmake -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -Wno-error=alloc-size-larger-than= -Wno-error=array-bounds" /
+' build_qnx/common.mk
+mkdir -p "${INSTALL_PREFIX}/${ARCH}/usr" "${INSTALL_PREFIX}/usr/include"
+if [[ ! -e "${INSTALL_PREFIX}/${ARCH}/usr/include" ]]; then
+  ln -s ../../usr/include "${INSTALL_PREFIX}/${ARCH}/usr/include"
+fi
 
 cd "${WORKSPACE}/build_qnx/${QNX_BUILD_DIR_SUFFIX}"
-make INSTALL_ROOT_nto="${INSTALL_PREFIX}"
 make install INSTALL_ROOT_nto="${INSTALL_PREFIX}"
 
 echo "[OK] Installed Fast-DDS v${FAST_DDS_TAG} (QNX) to ${INSTALL_PREFIX}"

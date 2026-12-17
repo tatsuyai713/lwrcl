@@ -16,23 +16,32 @@
 
 namespace rclcpp
 {
+#ifndef LWRCL_ZENOH_PICO
 #ifndef LWRCL_NATIVE_IPC
   using DomainParticipant = lwrcl::DomainParticipant;
 #endif
+#endif
   using Clock = lwrcl::Clock;
   using Node = lwrcl::Node;
+#ifndef LWRCL_ZENOH_PICO
   using NodeOptions = lwrcl::Node::NodeOptions;
+#endif
   namespace executors
   {
     using SingleThreadedExecutor = lwrcl::executors::SingleThreadedExecutor;
+#ifndef LWRCL_ZENOH_PICO
     using MultiThreadedExecutor = lwrcl::executors::MultiThreadedExecutor;
+#endif
   } // namespace executors
   using Duration = lwrcl::Duration;
   using Time = lwrcl::Time;
   using Rate = lwrcl::Rate;
   using WallRate = lwrcl::WallRate;
+#ifndef LWRCL_ZENOH_PICO
   using Parameter = lwrcl::Parameter;
+#endif
   using Logger = lwrcl::Logger;
+#ifndef LWRCL_ZENOH_PICO
   using SerializedMessage = lwrcl::SerializedMessage;
   template <typename T>
   using Serialization = ::lwrcl::Serialization<T>;
@@ -44,23 +53,28 @@ namespace rclcpp
   template <typename T>
   using TypedFuture = ::lwrcl::TypedFuture<T>;
   using FutureReturnCode = lwrcl::FutureReturnCode;
+#endif
   template <typename MessageType>
   using Subscription = ::lwrcl::Subscription<MessageType>;
   template <typename MessageType>
   using Publisher = ::lwrcl::Publisher<MessageType>;
+#ifndef LWRCL_ZENOH_PICO
   template <typename MessageType>
   using LoanedMessage = ::lwrcl::LoanedMessage<MessageType>;
   template <typename MessageType>
   using LoanedSubscriptionMessage = ::lwrcl::LoanedSubscriptionMessage<MessageType>;
+#endif
 
   using TimerBase = lwrcl::TimerBase;
   template <typename CallbackT = std::function<void()>>
   using WallTimer = lwrcl::WallTimer<CallbackT>;
 
+#ifndef LWRCL_ZENOH_PICO
   using WaitSet = lwrcl::WaitSet;
   using WaitResult = lwrcl::WaitResult;
   using WaitResultKind = lwrcl::WaitResultKind;
   using MessageInfo = lwrcl::MessageInfo;
+#endif
 
   // QoS Profiles & Policies
   using QoS = lwrcl::QoS;
@@ -120,6 +134,7 @@ namespace rclcpp
   {
     lwrcl::init(argc, static_cast<char **>(nullptr));
   }
+#ifndef LWRCL_ZENOH_PICO
   template <typename DurationT = std::chrono::nanoseconds>
   inline FutureReturnCode spin_until_future_complete(
       std::shared_ptr<Node> node,
@@ -136,6 +151,7 @@ namespace rclcpp
   {
     return lwrcl::spin_until_future_complete(node, future, timeout);
   }
+#endif
 
   namespace detail
   {

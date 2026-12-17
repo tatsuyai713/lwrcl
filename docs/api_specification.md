@@ -4,6 +4,16 @@
 
 This document specifies the public API exposed by `lwrcl` and the `rclcpp` compatibility layer in this repository.
 
+### Zephyr API subset
+
+The [Zenoh-Pico port](../lwrcl/zenoh-pico/README.md) supports single-threaded
+publish/subscribe applications using the shared `rclcpp` compatibility headers.
+Use one thread for node creation, timers, executor calls and shutdown. Check
+`rclcpp::ok()` after initialization. The serialized size limit is 2,048 bytes
+including the CDR header. Use KEEP_LAST and VOLATILE. Services, parameters,
+simulated time, WaitSet, loaned messages and multithreaded execution are
+outside the Zephyr API subset.
+
 ## 2. Namespaces
 
 - Primary API namespace: `lwrcl`
