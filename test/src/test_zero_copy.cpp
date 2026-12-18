@@ -13,6 +13,8 @@
 #include <thread>
 
 #include "rclcpp/rclcpp.hpp"
+#include "fixedsized_msgs/msg/fixed_image360p_yuy2.hpp"
+#include "geometry_msgs/msg/vector3.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "std_msgs/msg/int32.hpp"
 
@@ -104,4 +106,74 @@ TEST_F(TransportFastPathTest, VariableSizeRosTypeUsesSafeFallback) {
   ASSERT_TRUE(loan.is_valid());
   EXPECT_FALSE(loan.is_loaned());
 }
+#endif
+
+#if defined(LWRCL_BACKEND_ZENOH) || defined(LWRCL_BACKEND_FASTDDS) || defined(LWRCL_BACKEND_CYCLONEDDS)
+// Every fixed-size type loans shared memory, not only fixedsized_msgs. The
+// first loan may come from the heap while the backend sets up shared memory.
+template <class Msg, class Fill, class Check>
+static void loan_round_trip(const std::string &topic, Fill fill, Check check)
+{
+  auto node = rclcpp::Node::make_shared("fixed_size_loan_" + topic);
+  std::atomic<int> received{0};
+  bool matched = false;
+  auto sub = node->create_subscription<Msg>(topic, rclcpp::QoS(1),
+      [&](typename Msg::SharedPtr msg) { matched = check(*msg); received++; });
+  auto pub = node->create_publisher<Msg>(topic, rclcpp::QoS(1));
+  ASSERT_TRUE(pub->can_loan_messages());
+
+  auto deadline = std::chrono::steady_clock::now() + 5s;
+  while ((pub->get_subscription_count() == 0 || sub->get_publisher_count() == 0) &&
+         std::chrono::steady_clock::now() < deadline) {
+    rclcpp::spin_some(node);
+    std::this_thread::sleep_for(50ms);
+  }
+  bool loaned = false;
+  deadline = std::chrono::steady_clock::now() + 5s;
+  while (!loaned && std::chrono::steady_clock::now() < deadline) {
+    auto loan = pub->borrow_loaned_message();
+    ASSERT_TRUE(loan.is_valid());
+    loaned = loan.is_loaned();
+    fill(*loan);
+    pub->publish(std::move(loan));
+    rclcpp::spin_some(node);
+    std::this_thread::sleep_for(50ms);
+  }
+#if !defined(LWRCL_BACKEND_CYCLONEDDS)  // CycloneDDS loans shared memory only with iceoryx.
+  EXPECT_TRUE(loaned);
+#endif
+  received = 0;
+  deadline = std::chrono::steady_clock::now() + 5s;
+  while (received.load() == 0 && std::chrono::steady_clock::now() < deadline) {
+    auto loan = pub->borrow_loaned_message();
+    fill(*loan);
+    pub->publish(std::move(loan));
+    rclcpp::spin_some(node);
+    std::this_thread::sleep_for(50ms);
+  }
+  EXPECT_GE(received.load(), 1);
+  EXPECT_TRUE(matched);
+}
+
+TEST_F(TransportFastPathTest, FixedSizeRosTypeLoans) {
+  using Vector3 = geometry_msgs::msg::Vector3;
+  loan_round_trip<Vector3>("fixed_vector3",
+      [](Vector3 &v) { v.x = 1.5; v.y = -2.0; v.z = 3.25; },
+      [](const Vector3 &v) { return v.x == 1.5 && v.y == -2.0 && v.z == 3.25; });
+}
+
+TEST_F(TransportFastPathTest, FixedSizeImageLoans) {
+  using Frame = fixedsized_msgs::msg::FixedImage360pYuy2;
+  loan_round_trip<Frame>("fixed_yuy2",
+      [](Frame &f) { f.width = 640; f.height = 360; f.step = 1280; f.data.front() = 17; f.data.back() = 233; },
+      [](const Frame &f) { return f.width == 640u && f.data.front() == 17 && f.data.back() == 233; });
+}
+
+#if !defined(LWRCL_BACKEND_CYCLONEDDS)  // CycloneDDS falls back to a heap loan.
+TEST_F(TransportFastPathTest, VariableSizeRosTypeDoesNotLoan) {
+  auto node = rclcpp::Node::make_shared("variable_size_loan");
+  auto pub = node->create_publisher<sensor_msgs::msg::Image>("variable_image", rclcpp::QoS(1));
+  EXPECT_FALSE(pub->can_loan_messages());
+}
+#endif
 #endif

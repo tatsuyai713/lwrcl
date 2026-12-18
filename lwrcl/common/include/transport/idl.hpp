@@ -17,7 +17,9 @@ namespace lwrcl::native
         org::eclipse::cyclonedds::topic::TopicTraits<T>::isConstantSerializedSize() &&
         std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T> && alignof(T) <= 4096;
 #else
-        false;
+        // Fast DDS and RTI generate fixed-size structs whose members are all
+        // inline values; trivially copyable implies no owning pointers.
+        std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T> && alignof(T) <= 4096;
 #endif
 
 #ifdef LWRCL_NATIVE_RUNTIME

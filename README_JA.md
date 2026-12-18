@@ -528,7 +528,8 @@ executor.spin();
 | FastDDS | `DataWriter::loan_sample()`（失敗時はヒープ） | DataReader の loan | Fast DDS の transport・メモリ設定・型による |
 | CycloneDDS | writer loan（失敗時はヒープ） | `dds::sub::LoanedSamples<T>` | 共有メモリでのゼロコピーには iceoryx と固定長の型が必要 |
 | RTI Connext DDS | 固定長の型は `DataWriter::get_loan()`（失敗時はヒープ） | `LoanedSamples<T>` | 固定長の型は `SHMEM_REF` として生成。`string` / `sequence` を含む型は通常の転送 |
-| Zenoh / vsomeip | CDR にシリアライズして送信 | 受信データを中間コピーなしで参照してデシリアライズ | API 互換のみ（ゼロコピーではない） |
+| Zenoh | 固定長の型: loan が Zenoh の共有メモリを確保し、`publish()` で CDR を直接書き込む（通常の `publish()` も同じ）。それ以外の型: ヒープ上の CDR | 受信した（共有メモリの）バッファから直接デシリアライズ | zenoh-c を `shared-memory` 付きでビルドしたとき（`install_zenoh.sh` の既定）。lwrcl の既定セッション設定で共有メモリを有効にする。通信路上は CDR のままなので rmw_zenoh_cpp と相互接続できる。シリアライズのコピーは 1 回残る |
+| vsomeip | CDR にシリアライズして送信 | 受信データを中間コピーなしで参照してデシリアライズ | API 互換のみ。vsomeip に共有メモリ転送がないため `can_loan_messages()` は `false` |
 | Adaptive AUTOSAR | binding が対応していれば `Allocate()`、無ければヒープ | `ara::com::SamplePtr<T>` | binding による |
 
 RTI の共有メモリ転送とゼロコピーは別物です。可変長の型でも共有メモリで送れますが、シリアライズとコピーが入ります。ROS 2 と同じ `std::string` / `std::vector` の API を保つため、FlatData 型への置き換えは行っていません。

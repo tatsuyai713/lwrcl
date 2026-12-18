@@ -12,6 +12,8 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <variant>
 #include <vector>
 
 #include "qos.hpp"
@@ -25,6 +27,46 @@ namespace lwrcl
 
   template <typename T>
   class LoanedMessage;
+
+  namespace zenoh_shm
+  {
+    // Fixed-size IDL types: the CDR size never changes and the C++ object holds
+    // no pointers. Their samples go through Zenoh shared memory on the same host.
+    template <typename T, typename = void>
+    inline constexpr bool fixed_size = false;
+    template <typename T>
+    inline constexpr bool fixed_size<T, std::void_t<decltype(
+        org::eclipse::cyclonedds::topic::TopicTraits<T>::isConstantSerializedSize())>> =
+        org::eclipse::cyclonedds::topic::TopicTraits<T>::isSelfContained() &&
+        org::eclipse::cyclonedds::topic::TopicTraits<T>::isConstantSerializedSize();
+
+#if defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API)
+    inline constexpr bool available = true;
+    using Buffer = zenoh::ZShmMut;
+
+    // Never blocks: without free shared memory (disabled in the session
+    // config, still starting or pool full) the caller falls back to the heap.
+    inline std::optional<Buffer> allocate(const zenoh::Session &session, size_t size)
+    {
+      auto state = session.obtain_shm_provider(false);
+      auto *provider = std::get_if<zenoh::SharedShmProvider>(&state);
+      if (!provider) return std::nullopt;
+      auto result = provider->shm_provider().alloc_gc_defrag(size);
+      auto *buffer = std::get_if<zenoh::ZShmMut>(&result);
+      // Exact size: receivers always get the whole buffer as the payload.
+      if (!buffer || buffer->len() != size) return std::nullopt;
+      return std::move(*buffer);
+    }
+#else
+    inline constexpr bool available = false;
+    struct Buffer
+    {
+      uint8_t *data() { return nullptr; }
+      size_t len() const { return 0; }
+    };
+    inline std::optional<Buffer> allocate(const zenoh::Session &, size_t) { return std::nullopt; }
+#endif
+  } // namespace zenoh_shm
 
   template <typename T>
   class Publisher : public IPublisher, public std::enable_shared_from_this<Publisher<T>>
@@ -140,7 +182,14 @@ namespace lwrcl
 
     std::string get_topic_name() const { return topic_name_; }
 
-    bool can_loan_messages() const { return false; }
+    // True for fixed-size types when zenoh-c has shared memory. Each loan
+    // reserves a shared-memory buffer; the sample is written into it as CDR,
+    // so rmw_zenoh_cpp peers read the same wire format. Receivers on the same
+    // host deserialize straight from the mapped buffer.
+    bool can_loan_messages() const
+    {
+      return zenoh_shm::fixed_size<T> && zenoh_shm::available && has_publisher();
+    }
 
     LoanedMessage<T> borrow_loaned_message();
 
@@ -187,10 +236,39 @@ namespace lwrcl
           zenoh::KeyExpr(key_str), std::move(pub_opts)));
     }
 
-    void publish_impl(const T &message) const
-    {
-      std::vector<uint8_t> buf = Serialization<T>::serialize_to_vector(message);
+    friend class LoanedMessage<T>;
 
+    std::optional<zenoh_shm::Buffer> reserve_shm() const
+    {
+      if constexpr (zenoh_shm::fixed_size<T> && zenoh_shm::available)
+      {
+        if (!fixed_cdr_size_)
+        {
+          // Fixed-size samples can be large (camera frames): keep the probe off the stack.
+          auto probe = std::make_unique<T>();
+          fixed_cdr_size_ = Serialization<T>::serialized_size(*probe);
+        }
+        return zenoh_shm::allocate(participant_->session(), fixed_cdr_size_);
+      }
+      return std::nullopt;
+    }
+
+    void publish_impl(const T &message, std::optional<zenoh_shm::Buffer> shm = std::nullopt) const
+    {
+      if (!shm) shm = reserve_shm();
+#if defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API)
+      if (shm)
+      {
+        Serialization<T>::serialize_into(message, reinterpret_cast<char *>(shm->data()), shm->len());
+        put(zenoh::Bytes(std::move(*shm)));
+        return;
+      }
+#endif
+      put(zenoh::Bytes(Serialization<T>::serialize_to_vector(message)));
+    }
+
+    void put(zenoh::Bytes &&payload) const
+    {
       const int64_t seq = seq_.fetch_add(1, std::memory_order_relaxed);
       zenoh_compat::AttachmentData att(seq, zenoh_compat::now_ns(), gid_);
 
@@ -201,11 +279,11 @@ namespace lwrcl
       {
         zenoh::ext::AdvancedPublisher::PutOptions adv_opts;
         adv_opts.put_options = std::move(opts);
-        adv_pub_->put(zenoh::Bytes(std::move(buf)), std::move(adv_opts));
+        adv_pub_->put(std::move(payload), std::move(adv_opts));
         return;
       }
 #endif
-      pub_->put(zenoh::Bytes(std::move(buf)), std::move(opts));
+      pub_->put(std::move(payload), std::move(opts));
     }
 
     bool has_publisher() const
@@ -235,6 +313,7 @@ namespace lwrcl
     uint32_t entity_id_;
     std::array<uint8_t, zenoh_compat::RMW_GID_SIZE> gid_{};
     mutable std::atomic<int64_t> seq_{0};
+    mutable size_t fixed_cdr_size_ = 0;
     std::shared_ptr<std::atomic<bool>> alive_;
     std::optional<zenoh::Publisher> pub_;
 #if defined(Z_FEATURE_UNSTABLE_API)
@@ -254,7 +333,8 @@ namespace lwrcl
         : publisher_(&publisher),
           publisher_weak_(publisher.weak_from_this()),
           message_(new T()),
-          is_valid_(true)
+          is_valid_(true),
+          shm_(publisher.reserve_shm())
     {
     }
 
@@ -262,8 +342,10 @@ namespace lwrcl
         : publisher_(other.publisher_),
           publisher_weak_(std::move(other.publisher_weak_)),
           message_(other.message_),
-          is_valid_(other.is_valid_)
+          is_valid_(other.is_valid_),
+          shm_(std::move(other.shm_))
     {
+      other.shm_.reset();
       other.publisher_ = nullptr;
       other.message_ = nullptr;
       other.is_valid_ = false;
@@ -278,6 +360,8 @@ namespace lwrcl
         publisher_weak_ = std::move(other.publisher_weak_);
         message_ = other.message_;
         is_valid_ = other.is_valid_;
+        shm_ = std::move(other.shm_);
+        other.shm_.reset();
         other.publisher_ = nullptr;
         other.message_ = nullptr;
         other.is_valid_ = false;
@@ -308,7 +392,8 @@ namespace lwrcl
     const T &operator*() const { return get(); }
 
     bool is_valid() const { return is_valid_ && message_ != nullptr && !publisher_weak_.expired(); }
-    bool is_loaned() const { return false; }
+    // True when the sample owns a Zenoh shared-memory buffer.
+    bool is_loaned() const { return shm_.has_value(); }
     Publisher<T> *get_publisher() const { return publisher_; }
 
     T *release_ownership()
@@ -327,6 +412,14 @@ namespace lwrcl
         message_ = nullptr;
         is_valid_ = false;
       }
+      shm_.reset();
+    }
+
+    std::optional<zenoh_shm::Buffer> take_shm()
+    {
+      auto out = std::move(shm_);
+      shm_.reset();
+      return out;
     }
 
   private:
@@ -334,6 +427,7 @@ namespace lwrcl
     std::weak_ptr<Publisher<T>> publisher_weak_;
     T *message_;
     bool is_valid_;
+    std::optional<zenoh_shm::Buffer> shm_;
   };
 
   template <typename T>
@@ -353,10 +447,11 @@ namespace lwrcl
     {
       throw std::runtime_error("Cannot publish loaned message borrowed from a different publisher");
     }
+    auto shm = loaned_message.take_shm();
     std::unique_ptr<T> msg(loaned_message.release_ownership());
     if (alive_->load(std::memory_order_acquire) && has_publisher() && msg)
     {
-      publish_impl(*msg);
+      publish_impl(*msg, std::move(shm));
     }
   }
 } // namespace lwrcl

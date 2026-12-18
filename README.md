@@ -537,7 +537,8 @@ Every backend provides `borrow_loaned_message()` and `take_loaned_message()`. Ho
 | FastDDS | `DataWriter::loan_sample()` (falls back to the heap) | DataReader loan | Depends on the Fast DDS transport, memory settings and type |
 | CycloneDDS | Writer loan (falls back to the heap) | `dds::sub::LoanedSamples<T>` | Shared-memory zero copy needs iceoryx and a fixed-size type |
 | RTI Connext DDS | `DataWriter::get_loan()` for fixed-size types (falls back to the heap) | `LoanedSamples<T>` | Fixed-size types are generated as `SHMEM_REF`; types with `string` / `sequence` use normal transfer |
-| Zenoh / vsomeip | Serialized to CDR and sent | Deserialized directly from the received buffer with no intermediate copy | API compatibility only (not zero copy) |
+| Zenoh | Fixed-size types: the loan reserves a Zenoh shared-memory buffer and `publish()` writes the CDR sample into it (plain `publish()` does the same). Other types: CDR on the heap | Deserialized directly from the received (shared-memory) buffer | Needs zenoh-c built with `shared-memory` (the default in `install_zenoh.sh`); lwrcl enables shared memory in its default session config. The wire stays CDR, so rmw_zenoh_cpp peers interoperate. One serialization copy remains |
+| vsomeip | Serialized to CDR and sent | Deserialized directly from the received buffer with no intermediate copy | API compatibility only: vsomeip has no shared-memory transport, so `can_loan_messages()` is `false` |
 | Adaptive AUTOSAR | `Allocate()` if the binding supports it, otherwise the heap | `ara::com::SamplePtr<T>` | Depends on the binding |
 
 RTI shared-memory transport is not the same as zero copy. Variable-size types can go over shared memory, but they are serialized and copied. lwrcl keeps the ROS 2 style `std::string` / `std::vector` API, so it doesn't switch to FlatData types.

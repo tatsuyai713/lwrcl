@@ -9,6 +9,9 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/resource.h>
+#endif
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -76,6 +79,50 @@ namespace lwrcl
       return timeout;
     }
 
+#if defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API)
+    // Zenoh locks its shared-memory pool (16 MiB by default) and every mapped
+    // peer segment with mlock(). Docker and most Linux systems allow 8 MiB per
+    // process, Android apps far less; the pool then fails with ENOMEM and every
+    // message silently goes over the heap. Raise the soft limit when allowed,
+    // otherwise shrink the pool to half the limit, keeping room for the
+    // segments of other processes that this one maps.
+    void fit_shm_pool_to_memlock(zenoh::Config &cfg)
+    {
+#if defined(RLIMIT_MEMLOCK)
+      constexpr rlim_t wanted = 32u * 1024u * 1024u;  // the 16 MiB pool and peer segments
+      struct rlimit limit{};
+      if (getrlimit(RLIMIT_MEMLOCK, &limit) != 0 || limit.rlim_cur == RLIM_INFINITY ||
+          limit.rlim_cur >= wanted)
+        return;
+      if (limit.rlim_max == RLIM_INFINITY || limit.rlim_max > limit.rlim_cur)
+      {
+        struct rlimit raised = limit;
+        raised.rlim_cur = (limit.rlim_max == RLIM_INFINITY || limit.rlim_max > wanted) ? wanted : limit.rlim_max;
+        if (setrlimit(RLIMIT_MEMLOCK, &raised) == 0) limit = raised;
+        if (limit.rlim_cur >= wanted) return;
+      }
+      const size_t pool = static_cast<size_t>(limit.rlim_cur / 2) & ~static_cast<size_t>(4095);
+      if (pool < 64u * 1024u)
+      {
+        std::cerr << "[lwrcl/zenoh] RLIMIT_MEMLOCK is " << limit.rlim_cur
+                  << " bytes: shared memory stays off (raise it with `ulimit -l` or docker --ulimit memlock=-1)"
+                  << std::endl;
+        return;
+      }
+      try
+      {
+        cfg.insert_json5("transport/shared_memory/transport_optimization/pool_size", std::to_string(pool));
+      }
+      catch (const std::exception &e)
+      {
+        std::cerr << "Warning: failed to set the zenoh shared-memory pool size: " << e.what() << std::endl;
+      }
+#else
+      (void)cfg;
+#endif
+    }
+#endif
+
     zenoh::Config make_zenoh_config()
     {
       const char *cfg_uri = std::getenv("ZENOH_SESSION_CONFIG_URI");
@@ -93,6 +140,23 @@ namespace lwrcl
         {
           std::cerr << "Warning: failed to enable zenoh timestamping: " << e.what() << std::endl;
         }
+#if defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API)
+        // Fixed-size messages are written into the session's shared-memory
+        // pool (Publisher::borrow_loaned_message), which needs both settings.
+        for (const char *key : {"transport/shared_memory/enabled",
+                                "transport/shared_memory/transport_optimization/enabled"})
+        {
+          try
+          {
+            cfg.insert_json5(key, "true");
+          }
+          catch (const std::exception &e)
+          {
+            std::cerr << "Warning: failed to enable zenoh shared memory (" << key << "): " << e.what() << std::endl;
+          }
+        }
+        fit_shm_pool_to_memlock(cfg);
+#endif
       }
 
       const char *router = std::getenv("ZENOH_ROUTER");

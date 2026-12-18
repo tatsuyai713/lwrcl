@@ -287,8 +287,8 @@ else()
 endif()
 
 # --- Common link libraries ---------------------------------------------------
-set(COMMON_MESSAGE_LIBS std_msgs sensor_msgs builtin_interfaces rosgraph_msgs)
-if(DDS_BACKEND STREQUAL "fastdds" OR DDS_BACKEND STREQUAL "cyclonedds" OR DDS_BACKEND STREQUAL "rtidds")
+set(COMMON_MESSAGE_LIBS std_msgs sensor_msgs geometry_msgs builtin_interfaces rosgraph_msgs)
+if(DDS_BACKEND STREQUAL "fastdds" OR DDS_BACKEND STREQUAL "cyclonedds" OR DDS_BACKEND STREQUAL "rtidds" OR DDS_BACKEND STREQUAL "zenoh")
     list(APPEND COMMON_MESSAGE_LIBS fixedsized_msgs)
 endif()
 
