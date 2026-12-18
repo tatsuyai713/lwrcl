@@ -11,6 +11,13 @@ LIC_FILES_CHKSUM = "file://LICENSE;md5=e72d60b89629f6e60f8d355e509d1df2"
 inherit externalsrc cmake
 EXTERNALSRC = "${LWRCL_SRC_DIR}"
 EXTERNALSRC_BUILD = "${WORKDIR}/build"
+# externalsrc walks the whole EXTERNALSRC tree for CONFIGURE_FILES (cmake sets
+# "CMakeLists.txt *.cmake"). kas puts its build directory (build/tmp with every
+# sysroot) and the oe-core/bitbake clones inside this checkout, so that walk
+# takes hours and reports the files it reaches as missing SRC_URI entries.
+# do_configure does not run here (CMake configures in do_compile), and
+# do_compile is already re-run on any change through externalsrc's git tree hash.
+CONFIGURE_FILES = ""
 PV = "0.5.0+git"
 
 # Each backend keeps the prefix build_*.sh installs it into, so backends do

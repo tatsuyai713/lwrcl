@@ -17,3 +17,7 @@ apps/android/*/.gradle/
 apps/android/*/app/.cxx/
 apps/android/*/local.properties
 apps/android/*/build/
+
+# kas clones these into the checkout when building yocto/kas/*.yml here
+/openembedded-core/
+/bitbake/
