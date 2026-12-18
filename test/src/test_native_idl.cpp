@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "fixedsized_msgs/msg/fixed_image360p_yuy2.hpp"
 #include "fixedsized_msgs/msg/fixed_image_vga_mono8.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "transport/idl.hpp"
@@ -18,6 +19,34 @@ struct Directory
   std::string path = "/tmp/lwr-idl-" + lwrcl::native::unique_id();
   ~Directory() { std::filesystem::remove_all(path); }
 };
+
+TEST(NativeIdl, FixedImage360pYuy2Loan)
+{
+  using Frame = fixedsized_msgs::msg::FixedImage360pYuy2;
+  Directory dir;
+  Node source(std::make_shared<Context>(dir.path)), sink(std::make_shared<Context>(dir.path));
+  auto pub = source.create_publisher<Frame>("camera/image_yuy2", 1);
+  Frame::ConstSharedPtr received;
+  sink.create_subscription<Frame>("camera/image_yuy2", 1,
+      [&](Frame::ConstSharedPtr msg, const lwrcl::MessageInfo &info) {
+        EXPECT_EQ(info.delivery_path, lwrcl::DeliveryPath::SharedMemory);
+        received = msg;
+      });
+  ASSERT_TRUE(pub->can_loan_messages());
+  auto loan = pub->borrow_loaned_message();
+  ASSERT_TRUE(loan.is_loaned());
+  loan->width = 640;
+  loan->height = 360;
+  loan->step = 1280;
+  ASSERT_EQ(loan->data.size(), loan->step * loan->height);
+  loan->data.front() = 17;
+  loan->data.back() = 233;
+  pub->publish(std::move(loan));
+  EXPECT_EQ(sink.spin_some(), 1u);
+  ASSERT_TRUE(received);
+  EXPECT_EQ(received->data.front(), 17);
+  EXPECT_EQ(received->data.back(), 233);
+}
 
 TEST(NativeIdl, GeneratedImages)
 {
