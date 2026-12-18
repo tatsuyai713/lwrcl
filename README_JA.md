@@ -528,7 +528,7 @@ executor.spin();
 | FastDDS | `DataWriter::loan_sample()`（失敗時はヒープ） | DataReader の loan | Fast DDS の transport・メモリ設定・型による |
 | CycloneDDS | writer loan（失敗時はヒープ） | `dds::sub::LoanedSamples<T>` | 共有メモリでのゼロコピーには iceoryx と固定長の型が必要 |
 | RTI Connext DDS | 固定長の型は `DataWriter::get_loan()`（失敗時はヒープ） | `LoanedSamples<T>` | 固定長の型は `SHMEM_REF` として生成。`string` / `sequence` を含む型は通常の転送 |
-| Zenoh | 固定長の型: loan が Zenoh の共有メモリを確保し、`publish()` で CDR を直接書き込む（通常の `publish()` も同じ）。それ以外の型: ヒープ上の CDR | 受信した（共有メモリの）バッファから直接デシリアライズ | zenoh-c を `shared-memory` 付きでビルドしたとき（`install_zenoh.sh` の既定）。lwrcl の既定セッション設定で共有メモリを有効にする。通信路上は CDR のままなので rmw_zenoh_cpp と相互接続できる。シリアライズのコピーは 1 回残る |
+| Zenoh | 生成した型はすべて、セッションに共有メモリがあれば Zenoh の共有メモリへ直接シリアライズする（通常の `publish()` も同じ）。固定長の型はそのバッファを loan できる（`can_loan_messages()` が `true`） | 受信した（共有メモリの）バッファから直接デシリアライズ。`const rclcpp::MessageInfo &` を受け取るコールバックでは、同じホストのピアが共有メモリで送ったサンプルの `delivery_path` が `lwrcl::DeliveryPath::SharedMemory` になる | zenoh-c を `shared-memory` 付きでビルドしたとき（`install_zenoh.sh` の既定）。lwrcl の既定セッション設定では、ロック可能メモリが無制限（`ulimit -l`、`docker run --ulimit memlock=-1`）のときだけ共有メモリを有効にする。制限があると Zenoh は相手の領域をロックできず、そのサンプルを捨てるため。通信路上は CDR のままなので rmw_zenoh_cpp と相互接続できる。シリアライズのコピーは 1 回残る |
 | vsomeip | CDR にシリアライズして送信 | 受信データを中間コピーなしで参照してデシリアライズ | API 互換のみ。vsomeip に共有メモリ転送がないため `can_loan_messages()` は `false` |
 | Adaptive AUTOSAR | binding が対応していれば `Allocate()`、無ければヒープ | `ara::com::SamplePtr<T>` | binding による |
 

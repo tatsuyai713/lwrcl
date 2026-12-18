@@ -40,6 +40,15 @@ namespace lwrcl
         org::eclipse::cyclonedds::topic::TopicTraits<T>::isSelfContained() &&
         org::eclipse::cyclonedds::topic::TopicTraits<T>::isConstantSerializedSize();
 
+    // Generated types can be written straight into a buffer of known size.
+    // Hand-written Serialization specializations may only offer serialize_to_vector.
+    template <typename T, typename = void>
+    inline constexpr bool sized = false;
+    template <typename T>
+    inline constexpr bool sized<T, std::void_t<
+        decltype(Serialization<T>::serialized_size(std::declval<const T &>())),
+        decltype(Serialization<T>::serialize_into(std::declval<const T &>(), std::declval<char *>(), size_t{}))>> = true;
+
 #if defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API)
     inline constexpr bool available = true;
     using Buffer = zenoh::ZShmMut;
@@ -57,6 +66,14 @@ namespace lwrcl
       if (!buffer || buffer->len() != size) return std::nullopt;
       return std::move(*buffer);
     }
+
+    // False when the session config turned shared memory off.
+    inline bool enabled(const zenoh::Session &session)
+    {
+      auto state = session.obtain_shm_provider(false);
+      auto *not_ready = std::get_if<zenoh::ShmProviderNotReadyState>(&state);
+      return !not_ready || *not_ready != zenoh::ShmProviderNotReadyState::SHM_PROVIDER_DISABLED;
+    }
 #else
     inline constexpr bool available = false;
     struct Buffer
@@ -65,6 +82,7 @@ namespace lwrcl
       size_t len() const { return 0; }
     };
     inline std::optional<Buffer> allocate(const zenoh::Session &, size_t) { return std::nullopt; }
+    inline bool enabled(const zenoh::Session &) { return false; }
 #endif
   } // namespace zenoh_shm
 
@@ -188,7 +206,8 @@ namespace lwrcl
     // host deserialize straight from the mapped buffer.
     bool can_loan_messages() const
     {
-      return zenoh_shm::fixed_size<T> && zenoh_shm::available && has_publisher();
+      return zenoh_shm::fixed_size<T> && zenoh_shm::available && has_publisher() &&
+             zenoh_shm::enabled(participant_->session());
     }
 
     LoanedMessage<T> borrow_loaned_message();
@@ -253,17 +272,25 @@ namespace lwrcl
       return std::nullopt;
     }
 
+    // Every sample whose size is known up front is serialized straight into
+    // the session's shared memory, so peers on the same host map it instead of
+    // receiving a copy. Remote peers still get it over the network as CDR.
     void publish_impl(const T &message, std::optional<zenoh_shm::Buffer> shm = std::nullopt) const
     {
-      if (!shm) shm = reserve_shm();
-#if defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API)
-      if (shm)
+      if constexpr (zenoh_shm::sized<T> && zenoh_shm::available)
       {
-        Serialization<T>::serialize_into(message, reinterpret_cast<char *>(shm->data()), shm->len());
-        put(zenoh::Bytes(std::move(*shm)));
-        return;
-      }
+        const size_t size = Serialization<T>::serialized_size(message);
+        if (shm && shm->len() != size) shm.reset();
+        if (!shm) shm = zenoh_shm::allocate(participant_->session(), size);
+#if defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API)
+        if (shm)
+        {
+          Serialization<T>::serialize_into(message, reinterpret_cast<char *>(shm->data()), size);
+          put(zenoh::Bytes(std::move(*shm)));
+          return;
+        }
 #endif
+      }
       put(zenoh::Bytes(Serialization<T>::serialize_to_vector(message)));
     }
 

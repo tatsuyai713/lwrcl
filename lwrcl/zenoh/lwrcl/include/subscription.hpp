@@ -1,6 +1,7 @@
 #ifndef LWRCL_SUBSCRIBER_HPP_
 #define LWRCL_SUBSCRIBER_HPP_
 
+#include "callback_helpers.hpp"
 #include "core/subscription_types.hpp"
 #include <algorithm>
 #include <atomic>
@@ -156,7 +157,7 @@ namespace lwrcl
         if (callback_function_)
         {
           // KEEP_LAST(depth): keep only the newest `depth` undelivered samples.
-          dispatch_queue_.push_back(std::move(msg));
+          dispatch_queue_.push_back(BufferedMessage{std::move(msg), info});
           if (dispatch_queue_.size() > buffer_bound_)
           {
             dispatch_queue_.pop_front();
@@ -196,13 +197,14 @@ namespace lwrcl
       bool did_work = false;
       while (true)
       {
-        std::shared_ptr<T> msg;
+        BufferedMessage next;
         {
           std::lock_guard<std::mutex> lock(queue_mutex_);
           if (dispatch_queue_.empty()) break;
-          msg = std::move(dispatch_queue_.front());
+          next = std::move(dispatch_queue_.front());
           dispatch_queue_.pop_front();
         }
+        auto &msg = next.message;
         if (msg && callback_function_)
         {
           did_work = true;
@@ -213,6 +215,7 @@ namespace lwrcl
           }
           try
           {
+            detail::MessageInfoScope scope(next.info);
             callback_function_(std::move(msg));
           }
           catch (const std::exception &e)
@@ -289,7 +292,7 @@ namespace lwrcl
     {
       while (!stop_flag_.load(std::memory_order_acquire))
       {
-        std::shared_ptr<T> msg;
+        BufferedMessage next;
         {
           std::unique_lock<std::mutex> lock(queue_mutex_);
           queue_cv_.wait(lock, [this]() {
@@ -298,10 +301,11 @@ namespace lwrcl
           if (stop_flag_.load(std::memory_order_acquire)) break;
           if (!dispatch_queue_.empty())
           {
-            msg = std::move(dispatch_queue_.front());
+            next = std::move(dispatch_queue_.front());
             dispatch_queue_.pop_front();
           }
         }
+        auto &msg = next.message;
         if (msg && callback_function_)
         {
           std::unique_lock<std::mutex> nlock;
@@ -311,6 +315,7 @@ namespace lwrcl
           }
           try
           {
+            detail::MessageInfoScope scope(next.info);
             callback_function_(std::move(msg));
           }
           catch (const std::exception &e)
@@ -333,7 +338,7 @@ namespace lwrcl
     mutable std::mutex queue_mutex_;
     std::condition_variable queue_cv_;
     std::deque<BufferedMessage> pollable_buffer_;
-    std::deque<std::shared_ptr<T>> dispatch_queue_;
+    std::deque<BufferedMessage> dispatch_queue_;
     size_t buffer_bound_;
     std::shared_ptr<std::condition_variable> external_notify_cv_;
     std::shared_ptr<std::mutex> external_notify_mutex_;
@@ -420,14 +425,12 @@ namespace lwrcl
 
           MessageInfo info;
           info.from_intra_process = false;
-          // MessageInfo is only observable through take(); skip the clock
-          // read and attachment decoding when nothing polls this subscription.
-          if (!ws->needs_message_info())
-          {
-            ws->push_message(std::move(msg), info);
-            return;
-          }
-          info.source_timestamp = std::chrono::system_clock::now();
+#if defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API)
+          // A peer on this host wrote the sample into shared memory.
+          if (payload.as_shm()) info.delivery_path = DeliveryPath::SharedMemory;
+#endif
+          info.received_timestamp = std::chrono::system_clock::now();
+          info.source_timestamp = info.received_timestamp;
           if (auto att_opt = sample.get_attachment())
           {
             try
@@ -436,6 +439,7 @@ namespace lwrcl
               info.source_timestamp = std::chrono::system_clock::time_point(
                   std::chrono::duration_cast<std::chrono::system_clock::duration>(
                       std::chrono::nanoseconds(att.source_timestamp())));
+              info.sequence_number = static_cast<uint64_t>(att.sequence_number());
             }
             catch (...)
             {

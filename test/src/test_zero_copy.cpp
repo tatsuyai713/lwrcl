@@ -11,6 +11,7 @@
 #include <chrono>
 #include <memory>
 #include <thread>
+#include <sys/resource.h>
 
 #include "rclcpp/rclcpp.hpp"
 #include "fixedsized_msgs/msg/fixed_image360p_yuy2.hpp"
@@ -19,6 +20,16 @@
 #include "std_msgs/msg/int32.hpp"
 
 using namespace std::chrono_literals;
+
+// LWRCL turns Zenoh shared memory on only when locked memory is unlimited.
+static bool zenoh_shared_memory() {
+#if defined(LWRCL_BACKEND_ZENOH)
+  struct rlimit limit{};
+  return getrlimit(RLIMIT_MEMLOCK, &limit) == 0 && limit.rlim_max == RLIM_INFINITY;
+#else
+  return true;
+#endif
+}
 
 class TransportFastPathTest : public ::testing::Test {
 protected:
@@ -156,6 +167,7 @@ static void loan_round_trip(const std::string &topic, Fill fill, Check check)
 }
 
 TEST_F(TransportFastPathTest, FixedSizeRosTypeLoans) {
+  if (!zenoh_shared_memory()) GTEST_SKIP() << "locked memory is limited: Zenoh shared memory is off";
   using Vector3 = geometry_msgs::msg::Vector3;
   loan_round_trip<Vector3>("fixed_vector3",
       [](Vector3 &v) { v.x = 1.5; v.y = -2.0; v.z = 3.25; },
@@ -163,6 +175,7 @@ TEST_F(TransportFastPathTest, FixedSizeRosTypeLoans) {
 }
 
 TEST_F(TransportFastPathTest, FixedSizeImageLoans) {
+  if (!zenoh_shared_memory()) GTEST_SKIP() << "locked memory is limited: Zenoh shared memory is off";
   using Frame = fixedsized_msgs::msg::FixedImage360pYuy2;
   loan_round_trip<Frame>("fixed_yuy2",
       [](Frame &f) { f.width = 640; f.height = 360; f.step = 1280; f.data.front() = 17; f.data.back() = 233; },
@@ -177,3 +190,48 @@ TEST_F(TransportFastPathTest, VariableSizeRosTypeDoesNotLoan) {
 }
 #endif
 #endif
+
+// rclcpp callbacks may take the sample's MessageInfo on every backend. On Zenoh
+// it tells whether a peer on this host delivered the sample through shared memory.
+TEST_F(TransportFastPathTest, MessageInfoCallbackReportsDeliveryPath) {
+  using Image = sensor_msgs::msg::Image;
+  auto node = rclcpp::Node::make_shared("message_info_callback");
+  std::atomic<int> received{0}, shared{0};
+  bool intact = true;
+  auto sub = node->create_subscription<Image>("message_info_image", rclcpp::QoS(1),
+      [&](std::shared_ptr<const Image> msg, const rclcpp::MessageInfo &info) {
+        intact = intact && msg->width == 640 && msg->data.size() == 640 * 360 * 2 &&
+                 msg->data.front() == 7 && msg->data.back() == 9;
+        if (info.delivery_path == lwrcl::DeliveryPath::SharedMemory) shared++;
+        received++;
+      });
+  auto pub = node->create_publisher<Image>("message_info_image", rclcpp::QoS(1));
+  Image msg;
+  msg.width = 640; msg.height = 360; msg.step = 1280; msg.encoding = "yuv422_yuy2";
+  msg.data.assign(640 * 360 * 2, 0);
+  msg.data.front() = 7; msg.data.back() = 9;
+  auto deadline = std::chrono::steady_clock::now() + 5s;
+  while ((pub->get_subscription_count() == 0 || sub->get_publisher_count() == 0) &&
+         std::chrono::steady_clock::now() < deadline) {
+    rclcpp::spin_some(node);
+    std::this_thread::sleep_for(50ms);
+  }
+  deadline = std::chrono::steady_clock::now() + 5s;
+  const bool expect_shared = zenoh_shared_memory();
+#if defined(LWRCL_BACKEND_ZENOH)
+  auto &awaited = expect_shared ? shared : received;
+#else
+  auto &awaited = received;
+#endif
+  while (awaited.load() == 0 && std::chrono::steady_clock::now() < deadline) {
+    pub->publish(msg);
+    rclcpp::spin_some(node);
+    std::this_thread::sleep_for(50ms);
+  }
+  EXPECT_GE(received.load(), 1);
+  EXPECT_TRUE(intact);
+#if defined(LWRCL_BACKEND_ZENOH)
+  if (expect_shared) EXPECT_GE(shared.load(), 1);
+  else EXPECT_EQ(shared.load(), 0);
+#endif
+}
