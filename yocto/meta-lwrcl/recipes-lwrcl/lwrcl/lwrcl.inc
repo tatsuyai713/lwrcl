@@ -11,13 +11,45 @@ LIC_FILES_CHKSUM = "file://LICENSE;md5=e72d60b89629f6e60f8d355e509d1df2"
 inherit externalsrc cmake
 EXTERNALSRC = "${LWRCL_SRC_DIR}"
 EXTERNALSRC_BUILD = "${WORKDIR}/build"
-# externalsrc walks the whole EXTERNALSRC tree for CONFIGURE_FILES (cmake sets
-# "CMakeLists.txt *.cmake"). kas puts its build directory (build/tmp with every
-# sysroot) and the oe-core/bitbake clones inside this checkout, so that walk
-# takes hours and reports the files it reaches as missing SRC_URI entries.
-# do_configure does not run here (CMake configures in do_compile), and
-# do_compile is already re-run on any change through externalsrc's git tree hash.
+# kas builds in build/ inside this checkout, next to the oe-core and bitbake
+# clones. externalsrc then misjudges the tree in two ways that make
+# "Initialising tasks" checksum every file under build/tmp (hours, plus
+# "Unable to get checksum ... SRC_URI entry" warnings):
+#  - find_git_dir() drops the git tree hash when TOPDIR (build/) is in the same
+#    repository as the source and falls back to "${EXTERNALSRC}/*".
+#  - CONFIGURE_FILES ("CMakeLists.txt *.cmake") is searched by walking the tree.
+# do_configure does not run (CMake configures in do_compile), and do_compile
+# reruns on any change through the git tree hash below, which honours
+# .gitignore (build*/, openembedded-core/, bitbake/).
 CONFIGURE_FILES = ""
+
+def lwrcl_srctree_hash(d):
+    import hashlib, os, shutil, subprocess, tempfile
+    s_dir = d.getVar('EXTERNALSRC')
+    git_dir = subprocess.check_output(['git', '-C', s_dir, 'rev-parse', '--absolute-git-dir']).decode().strip()
+    trees = []
+    with tempfile.NamedTemporaryFile(prefix='lwrcl-index') as index:
+        env = dict(os.environ, GIT_INDEX_FILE=index.name)
+        for top in [s_dir] + [os.path.join(s_dir, line.split()[1]) for line in subprocess.run(
+                ['git', 'config', '--file', '.gitmodules', '--get-regexp', 'path'],
+                cwd=s_dir, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().splitlines()]:
+            if not os.path.isdir(top):
+                continue
+            module_git = subprocess.check_output(['git', '-C', top, 'rev-parse', '--absolute-git-dir']).decode().strip()
+            if os.path.exists(os.path.join(module_git, 'index')):
+                shutil.copyfile(os.path.join(module_git, 'index'), index.name)
+            subprocess.check_output(['git', 'add', '-A', '.'], cwd=top, env=env)
+            trees.append(subprocess.check_output(['git', 'write-tree'], cwd=top, env=env).decode())
+    stamp = os.path.join(git_dir, 'oe-lwrcl-tree-sha1-%s' % d.getVar('PN'))
+    with open(stamp, 'w') as f:
+        f.write(hashlib.sha1(''.join(trees).encode()).hexdigest())
+    return stamp + ':True'
+
+# Runs after externalsrc's own anonymous function, which set the flags above.
+python () {
+    d.setVarFlag('do_compile', 'file-checksums', '${@lwrcl_srctree_hash(d)}')
+    d.setVarFlag('do_configure', 'file-checksums', '')
+}
 PV = "0.5.0+git"
 
 # Each backend keeps the prefix build_*.sh installs it into, so backends do
