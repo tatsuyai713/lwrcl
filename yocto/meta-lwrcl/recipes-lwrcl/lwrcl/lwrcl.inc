@@ -8,6 +8,21 @@ LIC_FILES_CHKSUM = "file://LICENSE;md5=e72d60b89629f6e60f8d355e509d1df2"
 
 # Build the lwrcl checkout this layer sits in (see conf/layer.conf). Its
 # submodules (data_types/src/*, libraries/src/yaml-cpp) must be checked out.
+# externalsrc drops every task's cleandirs that lies inside EXTERNALSRC, so
+# that it never wipes the source. With kas's build/ inside this checkout that
+# is every cleandir (WORKDIR, B, the SPDX deploy dirs...), and stale output is
+# left behind (do_create_recipe_spdx then fails on its own old links). Note
+# the cleandirs here, before externalsrc runs, and restore those under TMPDIR
+# below, after it.
+python () {
+    saved = {}
+    for v in d.keys():
+        dirs = d.getVarFlag(v, 'cleandirs', False)
+        if dirs:
+            saved[v] = dirs
+    for v, dirs in saved.items():
+        d.setVarFlag(v, 'lwrcl-cleandirs', dirs)
+}
 inherit externalsrc cmake
 EXTERNALSRC = "${LWRCL_SRC_DIR}"
 EXTERNALSRC_BUILD = "${WORKDIR}/build"
@@ -49,6 +64,17 @@ def lwrcl_srctree_hash(d):
 python () {
     d.setVarFlag('do_compile', 'file-checksums', '${@lwrcl_srctree_hash(d)}')
     d.setVarFlag('do_configure', 'file-checksums', '')
+    import oe.path, oe.recipeutils
+    tmpdir = d.getVar('TMPDIR')
+    for v in list(d.keys()):
+        saved = d.getVarFlag(v, 'lwrcl-cleandirs', False)
+        if not saved:
+            continue
+        dirs = oe.recipeutils.split_var_value(d.getVarFlag(v, 'cleandirs', False) or '')
+        for dir in oe.recipeutils.split_var_value(saved):
+            if dir not in dirs and oe.path.is_path_parent(tmpdir, d.expand(dir)):
+                dirs.append(dir)
+        d.setVarFlag(v, 'cleandirs', ' '.join(dirs))
 }
 PV = "0.5.0+git"
 
