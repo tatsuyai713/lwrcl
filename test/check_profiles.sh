@@ -11,14 +11,15 @@ if ./build_lwrcl.sh fastdds --profile unknown; then exit 1; fi
 
 cat >"$scratch/check.cpp" <<'CPP'
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp/executors/multi_threaded_executor.hpp>
 #include <cassert>
 #include <stdexcept>
 
-int main() {
-  static_assert(LWRCL_HAS_MULTI_EXECUTOR == (LEVEL >= 1));
-  static_assert(LWRCL_HAS_PARAMETER_YAML == (LEVEL >= 2));
-  static_assert(LWRCL_HAS_CLOCK_OVERRIDE == (LEVEL >= 3));
-  static_assert(LWRCL_HAS_SIM_TIME == (LEVEL >= 4));
+int main(int argc, char **argv) {
+  static_assert(LWRCL_HAS_MULTI_EXECUTOR == 1);
+  static_assert(LWRCL_HAS_PARAMETER_YAML == (LEVEL >= 1));
+  static_assert(LWRCL_HAS_CLOCK_OVERRIDE == (LEVEL >= 2));
+  static_assert(LWRCL_HAS_SIM_TIME == (LEVEL >= 3));
   static_assert(LWRCL_HAS_PARAMETER_SERVICES == (LEVEL >= 4));
   rclcpp::init(0, nullptr);
   {
@@ -28,18 +29,23 @@ int main() {
     node->declare_parameter<int>("fixed", 1, descriptor);
     assert(!node->set_parameter(rclcpp::Parameter("fixed", 2)).successful);
   }
-  rclcpp::shutdown();
   rclcpp::executors::SingleThreadedExecutor single;
-#if LWRCL_HAS_MULTI_EXECUTOR
   rclcpp::executors::MultiThreadedExecutor multi(2);
   assert(multi.get_number_of_threads() == 2);
-#endif
+  rclcpp::shutdown();
   lwrcl::NodeParameters params;
   try {
     lwrcl::parse_parameter_arguments({"--ros-args", "-p", "value:=42"}, params);
-    assert(LEVEL >= 2 && params.at("/**").at("value").as_int() == 42);
+    assert(LEVEL >= 1 && params.at("/**").at("value").as_int() == 42);
   } catch (const std::invalid_argument &) {
-    assert(LEVEL < 2);
+    assert(LEVEL < 1);
+  }
+  assert(argc == 2);
+  try {
+    lwrcl::parse_parameter_arguments({"--ros-args", "--params-file", argv[1]}, params);
+    assert(LEVEL >= 1 && params.at("profile_check").at("from_file").as_int() == 37);
+  } catch (const std::invalid_argument &) {
+    assert(LEVEL == 0);
   }
   rclcpp::Clock clock(RCL_ROS_TIME);
   assert(!clock.ros_time_is_active());
@@ -51,6 +57,7 @@ int main() {
 }
 CPP
 
+printf 'profile_check:\n  ros__parameters:\n    from_file: 37\n' >"$scratch/params.yaml"
 level=0
 for profile in light basic standard extended all; do
     ./build_lwrcl.sh fastdds --profile "$profile" --src
@@ -61,14 +68,15 @@ for profile in light basic standard extended all; do
     cmp "$prefix/include/lwrcl_profile.hpp" "$build/src/common/include/lwrcl_profile.hpp"
     [[ -f "$build/src/fastdds/lwrcl/src/lwrcl.cpp" && ! -e "$build/src/tf2" ]]
     for api in rclcpp_action rclcpp_components rclcpp_lifecycle; do
-        if ((level == 0)); then
+        if ((level < 4)); then
             test ! -e "$prefix/include/$api"
         else
             test -d "$prefix/include/$api"
         fi
     done
+    test -f "$build/src/common/src/multi_executor.inc"
     threshold=1
-    for file in multi_executor.inc parameter_yaml.cpp clock_override.cpp node_sim_time.inc; do
+    for file in parameter_yaml.cpp clock_override.cpp node_sim_time.inc parameter_services.inc; do
         if ((level >= threshold)); then
             test -f "$build/src/common/src/$file"
         else
@@ -78,6 +86,13 @@ for profile in light basic standard extended all; do
     done
     "${CXX:-c++}" -std=c++17 -DLEVEL="$level" -I"$prefix/include" -I"$types/include" -I"$dds/include" \
         "$scratch/check.cpp" -L"$prefix/lib" -L"$types/lib" -L"$dds/lib" -llwrcl -lrcl_interfaces -lfastdds -lfastcdr -o "$scratch/check"
-    LD_LIBRARY_PATH="$prefix/lib:$LD_LIBRARY_PATH" "$scratch/check"
+    LD_LIBRARY_PATH="$prefix/lib:$LD_LIBRARY_PATH" "$scratch/check" "$scratch/params.yaml"
     ((++level))
+done
+
+# Reusing an installation prefix should also remove the optional APIs.
+cmake --install lwrcl/build-fastdds-basic --prefix "$scratch/all" > /dev/null
+for header in rclcpp_action/rclcpp_action.hpp rclcpp_components/component_manager.hpp \
+              rclcpp_lifecycle/lifecycle_node.hpp rclcpp/parameter_client.hpp; do
+    test ! -e "$scratch/all/include/$header"
 done

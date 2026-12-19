@@ -302,6 +302,7 @@ namespace lwrcl
     {
       throw std::runtime_error("Failed to create CycloneDDS DomainParticipant: " + std::string(e.what()));
     }
+    graph_node_.start(core::LocalGraph::open("cyclonedds", participant_->domain_id()), get_fully_qualified_name());
     init_parameter_overrides();
     init_sim_time();
     start_parameter_infrastructure();
@@ -337,6 +338,7 @@ namespace lwrcl
     {
       throw std::invalid_argument("DomainParticipant shared_ptr must not be null");
     }
+    graph_node_.start(core::LocalGraph::open("cyclonedds", participant_->domain_id()), get_fully_qualified_name());
     init_parameter_overrides();
     init_sim_time();
     start_parameter_infrastructure();
@@ -561,6 +563,7 @@ namespace lwrcl
   void Node::shutdown()
   {
     if (closed_.exchange(true, std::memory_order_acq_rel)) return;
+    graph_node_.stop();
     stop_parameter_infrastructure();
     clock_->set_ros_time_update_callback(nullptr);
     {

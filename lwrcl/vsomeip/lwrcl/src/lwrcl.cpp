@@ -231,7 +231,7 @@ namespace lwrcl
   // -------------------------------------------------------------------------
   // Node constructors & factories
   // -------------------------------------------------------------------------
-  Node::Node(int /*domain_id*/, const std::string &name, const std::string &ns, const NodeOptions &options)
+  Node::Node(int domain_id, const std::string &name, const std::string &ns, const NodeOptions &options)
       : closed_(false),
         app_(nullptr),
         callback_mutex_(std::make_shared<std::mutex>()),
@@ -247,6 +247,7 @@ namespace lwrcl
         reg_state_(std::make_shared<RegState>())
   {
     init_vsomeip_app(name_);
+    graph_node_.start(core::LocalGraph::open("vsomeip", domain_id), get_fully_qualified_name());
     init_parameter_overrides();
     init_sim_time();
     start_parameter_infrastructure();
@@ -285,6 +286,7 @@ namespace lwrcl
   {
     if (!app_) throw std::invalid_argument("vsomeip application pointer must not be null");
     reg_state_->registered.store(true, std::memory_order_release);
+    graph_node_.start(core::LocalGraph::open("vsomeip", 0), get_fully_qualified_name());
     init_parameter_overrides();
     init_sim_time();
     start_parameter_infrastructure();
@@ -432,6 +434,7 @@ namespace lwrcl
   void Node::shutdown()
   {
     if (closed_.exchange(true, std::memory_order_acq_rel)) return;
+    graph_node_.stop();
     stop_parameter_infrastructure();
     clock_->set_ros_time_update_callback(nullptr);
     {

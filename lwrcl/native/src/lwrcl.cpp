@@ -115,6 +115,8 @@ namespace lwrcl
   {
     if (options.lwrcl_context_graph().own && !options.lwrcl_context_graph().valid)
       throw std::runtime_error("The context of node '" + name + "' is not initialized");
+    const auto *ipc = context(domain_, enclave_)->domain();
+    graph_node_.start(core::LocalGraph::open("native", domain_, ipc ? ipc->directory() : ""), fully_qualified_name_);
     init_parameter_overrides();
     init_sim_time();
     register_active_node(this);
@@ -140,7 +142,7 @@ namespace lwrcl
   {
     size_t count = 0;
     std::vector<std::string> channels;
-    core::LocalGraph::instance().for_each_endpoint([&](const core::LocalGraph::Endpoint &e) {
+    graph_node_.graph().for_each_endpoint([&](const core::LocalGraph::Endpoint &e) {
       if (e.topic != topic) return;
       if (e.kind == kind) ++count;
       if (!e.channel.empty() && std::find(channels.begin(), channels.end(), e.channel) == channels.end())
@@ -169,7 +171,7 @@ namespace lwrcl
     catch (const std::exception &)
     {
     }
-    return count;
+    return std::max(count, graph_node_.graph().count(kind, topic));
   }
 #include "node_clock.inc"
 
@@ -179,6 +181,7 @@ namespace lwrcl
   void Node::shutdown()
   {
     if (closed_.exchange(true, std::memory_order_acq_rel)) return;
+    graph_node_.stop();
     stop_parameter_infrastructure();
     clock_->set_ros_time_update_callback(nullptr);
     {

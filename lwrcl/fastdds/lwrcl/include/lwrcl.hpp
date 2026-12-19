@@ -219,6 +219,7 @@ namespace lwrcl
     std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant_;
     std::shared_ptr<std::mutex> callback_mutex_;
     Clock::SharedPtr clock_;
+    core::LocalGraphNode graph_node_;
     std::string name_;
     std::string namespace_;
     mutable std::once_flag fully_qualified_name_once_;

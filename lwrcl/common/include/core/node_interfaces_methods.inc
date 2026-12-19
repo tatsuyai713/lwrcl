@@ -52,7 +52,7 @@
       e.topic = name;
       e.type = core::ros_type_name<T>();
       e.alive = std::static_pointer_cast<const void>(endpoint);
-      core::LocalGraph::instance().add_endpoint(std::move(e));
+      lwrcl_entity_owner().graph_node_.add(std::move(e));
       return endpoint;
     }
     size_t count_services(const std::string &service_name) const;

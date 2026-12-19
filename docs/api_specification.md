@@ -82,15 +82,30 @@ Communication factories:
   callbacks take `()` or `(TimerBase &)`
 - `create_callback_group(CallbackGroupType)` (see 4.9)
 
-Graph queries (Zenoh, Native and the DDS fallback):
+<a id="graph-discovery"></a>
+**Graph discovery**
 
-- `count_publishers(topic)`, `count_subscribers(topic)`; Zenoh also `count_services(name)` and
-  `count_clients(name)`
-- `get_topic_names_and_types()`, `get_node_names()`
-- Zenoh reads the ROS 2 liveliness graph (interoperates with `rmw_zenoh_cpp`). Native IPC has no
-  graph: counts include other processes only for topic/type pairs this process also uses, and the
-  name lists cover this process. The DDS backends answer from this process's entities, with the
-  matched counts of local publishers for `count_subscribers`.
+Every profile provides `count_publishers(topic)`, `count_subscribers(topic)`,
+`get_topic_names_and_types()` and `get_node_names()`. Node names include nodes without
+topics. ROS topic names omit the DDS `rt/` prefix.
+
+- Zenoh uses the liveliness graph, including compatible `rmw_zenoh_cpp` peers.
+- Native uses the configured IPC directory, including its domain and enclave.
+- On Linux and macOS, Fast DDS, Cyclone DDS, RTI DDS, vsomeip and Adaptive AUTOSAR
+  use a private directory per backend and domain under `/tmp/lwrcl-graph-<uid>`.
+  Set `LWRCL_GRAPH_DIR` to an absolute user-owned directory (mode 0700) to share
+  metadata across containers with the same UID, or to an empty string to disable it.
+  Other platforms and unavailable directories fall back to the process-local graph.
+
+Directory discovery covers LWRCL processes using this version of the registry.
+It does not enumerate arbitrary DDS participants, ROS 2 nodes or network peers.
+A local publisher's matched subscriber count can also include transport peers.
+Graph membership does not guarantee a QoS match or message delivery.
+The registry writes node names, topic names, types and endpoint kinds on graph
+changes, without message payloads, extra threads or network traffic. An advisory
+file lock identifies live snapshots. A subsequent query discards snapshots left
+by a crashed process. All peers must share a filesystem with working `flock`
+and atomic rename support.
 
 Parameter operations:
 
@@ -379,7 +394,7 @@ DDS and SOME/IP transports select `NodeOptions().start_parameter_services(true)`
 and `.start_parameter_event_publisher(true)` independently. The latter creates
 a publisher on the first change. Service clients do not need either setting.
 
-From `basic` onward the lifecycle, component and action headers use the same
+In `all` the lifecycle, component and action headers use the same
 node API. Fast DDS, Cyclone DDS and vsomeip have integration tests for these
 features and remote parameters between LWRCL nodes. The DDS request/reply
 transport uses FIFO order, without per-client wire correlation. Use one client
@@ -402,7 +417,7 @@ verified. The ROS 2 interop column below applies only to Zenoh.
 | Node interfaces, `NodeInterfaces`, free `create_*` functions | yes | yes | n/a | time_source/waitables/type_descriptions interfaces are empty |
 | Components (`rclcpp_components/*`) | static + dlopen | static + dlopen | no | ComponentManager services need composition_interfaces (not in the message set) |
 | Sub-nodes, `~/` names, remapping (`-r`, `__ns`, `__node`) | yes | yes | n/a | a sub-node is listed as a separate node |
-| Graph API (`get_*_names_and_types*`, `get_*_info_by_topic`, `count_*`, `wait_for_graph_change`) | yes | process-local | `ros2 node/topic/service` | |
+| Graph API (`get_*_names_and_types*`, `get_*_info_by_topic`, `count_*`, `wait_for_graph_change`) | yes | IPC directory | `ros2 node/topic/service` | |
 | Clock jump callbacks, TimeSource, Time/Duration exceptions | yes | yes | n/a | |
 | QoS builder set, profiles, `rmw_qos_profile_*`, `qos_check_compatible` | yes | yes | yes | |
 | `rclcpp::exceptions::*` | yes | yes | n/a | |

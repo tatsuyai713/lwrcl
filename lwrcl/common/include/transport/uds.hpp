@@ -293,6 +293,8 @@ namespace lwrcl::native
     }
 
   public:
+    const std::string &directory() const { return directory_; }
+
     explicit Domain(std::string directory) : directory_(std::move(directory))
     {
       if (directory_.empty() || directory_.front() != '/' || directory_.back() == '/' ||

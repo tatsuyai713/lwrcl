@@ -43,7 +43,10 @@ if(NATIVE_TESTS)
       "${t}/test_waitset.cpp" "${t}/test_namespace.cpp" "${t}/test_native_idl.cpp")
   target_link_libraries(test_native_rclcpp PRIVATE lwrcl_native std_msgs sensor_msgs
       fixedsized_msgs geometry_msgs builtin_interfaces GTest::Main)
+  add_executable(test_graph_discovery "${t}/test_graph_discovery.cpp")
+  target_link_libraries(test_graph_discovery PRIVATE lwrcl_native std_msgs builtin_interfaces GTest::Main)
+  add_test(NAME test_graph_discovery COMMAND test_graph_discovery)
   add_test(NAME test_native_rclcpp COMMAND test_native_rclcpp)
-  set_tests_properties(test_native_rclcpp PROPERTIES TIMEOUT 90
-      ENVIRONMENT "LD_LIBRARY_PATH=${prefix}/lib;LWRCL_IPC_DIR=/tmp/lwrcl-test-native")
+  set_tests_properties(test_native_rclcpp test_graph_discovery PROPERTIES TIMEOUT 90
+      ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_CURRENT_BINARY_DIR}:${prefix}/lib;LWRCL_IPC_DIR=/tmp/lwrcl-test-native")
 endif()

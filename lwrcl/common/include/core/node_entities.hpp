@@ -239,29 +239,31 @@ namespace lwrcl::core
     }
 
 #ifndef LWRCL_ZENOH_PICO
-    // Graph queries. This default answers from the entities of this process (core/graph.hpp) plus
-    // the matched-subscriber counts of local publishers; backends with discovery data (Zenoh,
-    // Native) hide these with their own versions that also see other processes.
+    const LocalGraphNode &lwrcl_graph_node() const
+    {
+      return static_cast<const Node &>(*this).graph_node_;
+    }
+
     size_t count_publishers(const std::string &topic_name) const
     {
       const auto &node = static_cast<const Node &>(*this);
-      return LocalGraph::instance().count(EndpointKind::Publisher, node.resolve_topic_name(topic_name));
+      return lwrcl_graph_node().graph().count(EndpointKind::Publisher, graph_topic(node.resolve_topic_name(topic_name)));
     }
 
     size_t count_subscribers(const std::string &topic_name) const
     {
       const auto &node = static_cast<const Node &>(*this);
-      return LocalGraph::instance().count_subscribers_best_effort(node.resolve_topic_name(topic_name));
+      return lwrcl_graph_node().graph().count_subscribers_best_effort(graph_topic(node.resolve_topic_name(topic_name)));
     }
 
     std::map<std::string, std::vector<std::string>> get_topic_names_and_types() const
     {
-      return LocalGraph::instance().topic_names_and_types();
+      return lwrcl_graph_node().graph().topic_names_and_types();
     }
 
     std::vector<std::string> get_node_names() const
     {
-      return LocalGraph::instance().node_names();
+      return lwrcl_graph_node().graph().node_names();
     }
 #endif
 

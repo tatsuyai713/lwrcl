@@ -140,11 +140,11 @@ Select a cumulative profile at step 3. The default is `all`. Backend selection a
 
 | Profile | Features added |
 |---|---|
-| `light` | Node, pub/sub, services and clients, timers, Rate, QoS, logging, local parameters and SingleThreadedExecutor |
-| `basic` | MultiThreadedExecutor and headers for actions, lifecycle nodes and components |
-| `standard` | YAML parameter files and ROS `-p` / `--param` arguments |
-| `extended` | Manual ROS time overrides and clock jump callbacks |
-| `all` | `use_sim_time` with `/clock`, parameter services and events where supported |
+| `light` | Node, pub/sub, services and clients, timers, Rate, QoS, logging, local parameters, SingleThreadedExecutor and MultiThreadedExecutor |
+| `basic` | YAML parameter files and ROS `-p` / `--param` arguments |
+| `standard` | Manual ROS time overrides and clock jump callbacks |
+| `extended` | `use_sim_time` with `/clock` |
+| `all` | Actions, lifecycle nodes, components, remote parameter services and events |
 
 ```bash
 ./build_lwrcl.sh fastdds --profile light --src
@@ -467,7 +467,7 @@ executor.spin();
 
 `SingleThreadedExecutor`, `spin_some()` and `WaitSet` are also available.
 
-Callback groups (`create_callback_group`, `MutuallyExclusive` / `Reentrant`) are accepted by every factory, but each node's callbacks run one at a time, so a Reentrant group is not parallel. Executors take nodes, not groups. Graph queries (`count_publishers`, `count_subscribers`, `get_topic_names_and_types`, `get_node_names`) see the whole ROS 2 graph with Zenoh; Native and the DDS backends answer from this process. See [docs/api_specification.md](docs/api_specification.md#49-executors).
+Callback groups (`create_callback_group`, `MutuallyExclusive` / `Reentrant`) are accepted by every factory, but each node's callbacks run one at a time, so a Reentrant group is not parallel. Executors take nodes, not groups. Graph queries (`count_publishers`, `count_subscribers`, `get_topic_names_and_types`, `get_node_names`) use the ROS 2 graph on Zenoh. Native discovers LWRCL peers in the same IPC directory. DDS, vsomeip and Adaptive AUTOSAR discover LWRCL peers sharing the same backend, domain and discovery directory. See [docs/api_specification.md](docs/api_specification.md#49-executors).
 
 ---
 
@@ -930,31 +930,32 @@ The five LWRCL columns correspond to [build profiles](#lwrcl-runtime-profiles). 
 | Service / client | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Timer (`create_timer` / `create_wall_timer`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | SingleThreadedExecutor / WaitSet | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| MultiThreadedExecutor | — | ✓ | ✓ | ✓ | ✓ | ✓ |
+| MultiThreadedExecutor | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | QoS (history, reliability, durability) | △ | △ | △ | △ | △ | ✓ |
 | QoS (deadline, lifespan, liveliness) | △ | △ | △ | △ | △ | ✓ |
 | QoS presets | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Local parameters (declare / get / set) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Parameter callbacks and descriptors | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| YAML files and `--ros-args -p` | — | — | ✓ | ✓ | ✓ | ✓ |
+| YAML files and `--ros-args -p` | — | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Parameter services, clients and events | — | — | — | — | △ | ✓ |
 | Time / Duration / Clock / Rate | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Clock jump callbacks | — | — | — | ✓ | ✓ | ✓ |
-| Simulation time (`use_sim_time`, `/clock`) | — | — | — | — | ✓ | ✓ |
+| Clock jump callbacks | — | — | ✓ | ✓ | ✓ | ✓ |
+| Simulation time (`use_sim_time`, `/clock`) | — | — | — | ✓ | ✓ | ✓ |
 | Callback groups | △ | △ | △ | △ | △ | ✓ |
 | Graph queries | △ | △ | △ | △ | △ | ✓ |
 | Logging (`RCLCPP_*`, `--log-level`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Serialization / deserialization | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Loaned messages (zero copy) | △ | △ | △ | △ | △ | ✓ |
 | Intra-process communication | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Lifecycle nodes | — | △ | △ | △ | △ | ✓ |
-| Actions | — | △ | △ | △ | △ | ✓ |
-| Components | — | △ | △ | △ | △ | ✓ |
+| Lifecycle nodes | — | — | — | — | △ | ✓ |
+| Actions | — | — | — | — | △ | ✓ |
+| Components | — | — | — | — | △ | ✓ |
 | Topic statistics | — | — | — | — | — | ✓ |
 
-- Lifecycle, actions and components require `basic` or higher. Remote parameters require `all`. In addition to Zenoh and Native, Fast DDS, Cyclone DDS and vsomeip have been tested with LWRCL peers and dynamically loaded components. RTI DDS is unverified. Adaptive AUTOSAR requires deployment mappings for the endpoints.
+- Lifecycle, actions, components and remote parameters require `all`. In addition to Zenoh and Native, Fast DDS, Cyclone DDS and vsomeip have been tested with LWRCL peers and dynamically loaded components. RTI DDS is unverified. Adaptive AUTOSAR requires deployment mappings for the endpoints.
 - For Fast DDS, register action types after including the generated header, e.g. `LWRCL_FASTDDS_REGISTER_ACTION(example_interfaces::action::Fibonacci);`. On vsomeip, run the server and client for a given service on separate nodes.
-- QoS enforcement and loaning depend on the transport and message type. Native shares references in-process. Graph queries cover the Zenoh graph or the local process on Native and DDS.
+- All profiles support graph queries. Zenoh uses the ROS 2 graph. Native uses its IPC directory. Other Linux and macOS backends discover LWRCL processes on the same host, user, backend and domain by default. Remote hosts and external ROS 2 nodes are not automatically discovered by this directory mechanism. See [graph discovery](docs/api_specification.md#graph-discovery).
+- QoS enforcement and loaning depend on the transport and message type. Native shares references in-process.
 - Parallel Reentrant callbacks require a multi-threaded executor and backend support. Native parameter services are local to Native IPC. Components support static composition and dynamic loading, without container management services.
 - TF2 and TF2 ROS are separate from the profiles. Their build still depends on the backend.
 
@@ -962,8 +963,8 @@ The five LWRCL columns correspond to [build profiles](#lwrcl-runtime-profiles). 
 
 | File | light | basic | standard | extended | all | rclcpp |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| As built / packaged | 365.3 | 440.5 | 531.8 | 551.9 | 1,223.5 | 2,595.7 |
-| `strip --strip-unneeded` | 269.6 | 348.8 | 429.2 | 445.3 | 946.6 | 2,595.7 |
+| As built / packaged | 410.4 | 587.9 | 608.1 | 744.6 | 1,263.2 | 2,595.7 |
+| `strip --strip-unneeded` | 302.1 | 477.5 | 493.6 | 594.0 | 978.9 | 2,595.7 |
 
 Linux x86-64. LWRCL uses Fast DDS and GCC 13.3 Release (`-Os` for `light`, `-O3` otherwise). The reference is the Jazzy 28.1.23 binary package. Only `liblwrcl.so` and `librclcpp.so` were measured. Dependencies and application template code are excluded. Build flags differ between packages.
 

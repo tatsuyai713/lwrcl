@@ -140,11 +140,11 @@ Subscriber 側に `I heard: 'Hello, world! ...'` と表示されれば成功で�
 
 | プロファイル | この段階で使えるようになる機能 |
 |---|---|
-| `light` | Node、Pub/Sub、Service/Client、Timer、Rate、QoS、ログ、ローカルパラメータ、SingleThreadedExecutor |
-| `basic` | MultiThreadedExecutor、Action・Lifecycle・Component 用ヘッダー |
-| `standard` | YAML パラメータファイルと ROS 引数の `-p` / `--param` |
-| `extended` | ROS 時刻の手動上書きと時刻ジャンプのコールバック |
-| `all` | `use_sim_time` による `/clock` 購読、対応する実装でのパラメータサービスとイベント |
+| `light` | Node、Pub/Sub、Service/Client、Timer、Rate、QoS、ログ、ローカルパラメータ、SingleThreadedExecutor、MultiThreadedExecutor |
+| `basic` | YAML パラメータファイルと ROS 引数の `-p` / `--param` |
+| `standard` | ROS 時刻の手動上書きと時刻ジャンプのコールバック |
+| `extended` | `use_sim_time` による `/clock` 購読 |
+| `all` | Action・Lifecycle・Component、リモートパラメータサービスとイベント |
 
 ```bash
 ./build_lwrcl.sh fastdds --profile light --src
@@ -467,7 +467,7 @@ executor.spin();
 
 `SingleThreadedExecutor`、`spin_some()`、`WaitSet` も使えます。
 
-コールバックグループ（`create_callback_group`、`MutuallyExclusive` / `Reentrant`）はすべての生成関数で受け付けますが、1 つのノードのコールバックは 1 つずつ実行するので、Reentrant でも並列にはなりません。Executor に追加できるのはノードだけで、グループは追加できません。グラフの問い合わせ（`count_publishers`、`count_subscribers`、`get_topic_names_and_types`、`get_node_names`）は、Zenoh では ROS 2 のグラフ全体を、Native と DDS 系ではこのプロセスの中だけを見ます。詳しくは [docs/api_specification.md](docs/api_specification.md#49-executors) を参照してください。
+コールバックグループ（`create_callback_group`、`MutuallyExclusive` / `Reentrant`）はすべての生成関数で受け付けますが、1 つのノードのコールバックは 1 つずつ実行するので、Reentrant でも並列にはなりません。Executor に追加できるのはノードだけで、グループは追加できません。グラフの問い合わせ（`count_publishers`、`count_subscribers`、`get_topic_names_and_types`、`get_node_names`）は、Zenoh では ROS 2 のグラフ、Native では同じ IPC ディレクトリの LWRCL ノード、DDS 系・vsomeip・Adaptive AUTOSAR では同じバックエンド・ドメイン・探索ディレクトリの LWRCL ノードを対象にします。詳しくは [docs/api_specification.md](docs/api_specification.md#49-executors) を参照してください。
 
 ---
 
@@ -921,31 +921,32 @@ LWRCL の5列は[ビルド時に選ぶプロファイル](#lwrcl-本体の機能
 | Service / Client | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Timer（`create_timer` / `create_wall_timer`） | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | SingleThreadedExecutor / WaitSet | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| MultiThreadedExecutor | — | ✓ | ✓ | ✓ | ✓ | ✓ |
+| MultiThreadedExecutor | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | QoS（History、Reliability、Durability） | △ | △ | △ | △ | △ | ✓ |
 | QoS（Deadline、Lifespan、Liveliness） | △ | △ | △ | △ | △ | ✓ |
 | QoS プリセット | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | ローカルパラメータ（declare / get / set） | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | パラメータのコールバックと記述子 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| YAML ファイル、`--ros-args -p` | — | — | ✓ | ✓ | ✓ | ✓ |
+| YAML ファイル、`--ros-args -p` | — | ✓ | ✓ | ✓ | ✓ | ✓ |
 | パラメータサービス、クライアント、イベント | — | — | — | — | △ | ✓ |
 | Time / Duration / Clock / Rate | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| 時刻ジャンプのコールバック | — | — | — | ✓ | ✓ | ✓ |
-| シミュレーション時刻（`use_sim_time`、`/clock`） | — | — | — | — | ✓ | ✓ |
+| 時刻ジャンプのコールバック | — | — | ✓ | ✓ | ✓ | ✓ |
+| シミュレーション時刻（`use_sim_time`、`/clock`） | — | — | — | ✓ | ✓ | ✓ |
 | コールバックグループ | △ | △ | △ | △ | △ | ✓ |
 | グラフの問い合わせ | △ | △ | △ | △ | △ | ✓ |
 | ログ（`RCLCPP_*`、`--log-level`） | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | シリアライズ / デシリアライズ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Loaned Message（ゼロコピー） | △ | △ | △ | △ | △ | ✓ |
 | プロセス内通信 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Lifecycle Node | — | △ | △ | △ | △ | ✓ |
-| Action | — | △ | △ | △ | △ | ✓ |
-| Component | — | △ | △ | △ | △ | ✓ |
+| Lifecycle Node | — | — | — | — | △ | ✓ |
+| Action | — | — | — | — | △ | ✓ |
+| Component | — | — | — | — | △ | ✓ |
 | Topic Statistics | — | — | — | — | — | ✓ |
 
-- Lifecycle・Action・Component は `basic` 以上、リモートパラメータは `all` で利用できます。従来の Zenoh・Native に加え、Fast DDS、Cyclone DDS、vsomeip で LWRCL 同士の通信とコンポーネントの動的ロードを確認しました。RTI DDS は未検証です。Adaptive AUTOSAR は通信先のマニフェスト登録が必要です。
+- Lifecycle・Action・Component とリモートパラメータは `all` で利用できます。従来の Zenoh・Native に加え、Fast DDS、Cyclone DDS、vsomeip で LWRCL 同士の通信とコンポーネントの動的ロードを確認しました。RTI DDS は未検証です。Adaptive AUTOSAR は通信先のマニフェスト登録が必要です。
 - Fast DDS の Action 型は生成ヘッダーを読み込んだ後に `LWRCL_FASTDDS_REGISTER_ACTION(example_interfaces::action::Fibonacci);` のように登録します。vsomeip の同じサービスのサーバーとクライアントは別ノードで実行します。
-- QoS の反映範囲とゼロコピーの可否は通信方式や型によります。Native はプロセス内で参照を共有します。グラフの問い合わせは Zenoh ではグラフ全体、Native と DDS 系ではプロセス内が対象です。
+- グラフ探索は全構成で利用できます。Zenoh は ROS 2 のグラフを参照します。Native は同じ IPC ディレクトリ、その他の Linux・macOS 版は既定で同じホスト・ユーザー・バックエンド・ドメインの LWRCL プロセスが対象です。他ホストや外部の ROS 2 ノードは自動検出しません。[探索範囲と設定](docs/api_specification.md#graph-discovery)
+- QoS の反映範囲とゼロコピーの可否は通信方式や型によります。Native はプロセス内で参照を共有します。
 - Reentrant グループの並列実行には対応バックエンドとマルチスレッド Executor が必要です。Native のパラメータサービスは Native IPC 内に限られます。コンポーネントは静的構成と動的ロードに対応し、コンテナ管理サービスは未対応です。
 - TF2 / TF2 ROS はプロファイルの対象外です。ビルドの有無は従来どおりバックエンドによります。
 
@@ -953,8 +954,8 @@ LWRCL の5列は[ビルド時に選ぶプロファイル](#lwrcl-本体の機能
 
 | ファイル | light | basic | standard | extended | all | rclcpp |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| ビルド・配布時 | 365.3 | 440.5 | 531.8 | 551.9 | 1,223.5 | 2,595.7 |
-| `strip --strip-unneeded` | 269.6 | 348.8 | 429.2 | 445.3 | 946.6 | 2,595.7 |
+| ビルド・配布時 | 410.4 | 587.9 | 608.1 | 744.6 | 1,263.2 | 2,595.7 |
+| `strip --strip-unneeded` | 302.1 | 477.5 | 493.6 | 594.0 | 978.9 | 2,595.7 |
 
 Linux x86-64 で、LWRCL は Fast DDS、GCC 13.3 の Release ビルド（`light` は `-Os`、ほかは `-O3`）、rclcpp は Jazzy 28.1.23 の配布パッケージを使用しました。実測対象は `liblwrcl.so` と `librclcpp.so` のみです。依存ライブラリとアプリ側のテンプレート実装は含みません。配布パッケージとはビルド条件が異なります。
 

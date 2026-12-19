@@ -223,9 +223,6 @@ namespace lwrcl
                                "') is not supported by the LWRCL Native transport (use Zenoh)");
     }
 
-    // Graph queries. Native IPC discovery files are keyed by topic and type, so other processes'
-    // publishers and subscriptions are counted for the topic/type pairs this process also uses;
-    // get_topic_names_and_types() and get_node_names() list the entities of this process only.
     size_t count_publishers(const std::string &topic_name) const
     {
       return count_endpoints(core::EndpointKind::Publisher, resolve(topic_name));
@@ -236,11 +233,11 @@ namespace lwrcl
     }
     std::map<std::string, std::vector<std::string>> get_topic_names_and_types() const
     {
-      return core::LocalGraph::instance().topic_names_and_types();
+      return graph_node_.graph().topic_names_and_types();
     }
     std::vector<std::string> get_node_names() const
     {
-      return core::LocalGraph::instance().node_names();
+      return graph_node_.graph().node_names();
     }
 
     template <class T, class Callback, class... Args>
@@ -335,7 +332,7 @@ namespace lwrcl
     std::string fully_qualified_name_ = core::fully_qualified_node_name(namespace_, name_);
     // Built once: get_logger() is called per log line and must not build strings or lock.
     Logger logger_{detail::node_logger_name(namespace_, name_)};
-    core::LocalGraphNode graph_node_{fully_qualified_name_};
+    core::LocalGraphNode graph_node_;
 
     template <class T, class Endpoint>
     void register_endpoint(core::EndpointKind kind, const std::string &topic, const std::shared_ptr<Endpoint> &endpoint)
@@ -347,7 +344,7 @@ namespace lwrcl
       e.type = core::ros_type_name<T>();
       e.channel = native::channel<T>(topic);
       e.alive = std::static_pointer_cast<const void>(endpoint);
-      core::LocalGraph::instance().add_endpoint(std::move(e));
+      graph_node_.add(std::move(e));
     }
 
     size_t count_endpoints(core::EndpointKind kind, const std::string &topic) const;

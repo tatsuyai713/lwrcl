@@ -383,6 +383,10 @@ add_lwrcl_test(test_qos_presets           src/test_qos_presets.cpp)
 # Simulation time: use_sim_time + /clock
 add_lwrcl_test(test_sim_time              src/test_sim_time.cpp)
 
+if(UNIX AND DDS_BACKEND MATCHES "^(fastdds|cyclonedds|vsomeip)$")
+    add_lwrcl_test(test_graph_discovery src/test_graph_discovery.cpp)
+endif()
+
 # These integration tests create dynamic topic names. Adaptive AUTOSAR
 # requires each service and topic to be in its deployment manifest.
 if(DDS_BACKEND MATCHES "^(fastdds|cyclonedds|vsomeip|zenoh)$")

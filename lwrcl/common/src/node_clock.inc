@@ -14,6 +14,6 @@
   void Node::on_parameter_set(const Parameter &param)
   {
     if (param.get_name() == "use_sim_time" && param.get_type() == Parameter::Type::BOOL && param.as_bool())
-      get_logger().log(WARN, "Simulation time requires LWRCL profile all");
+      get_logger().log(WARN, "Simulation time requires LWRCL profile extended or higher");
   }
 #endif

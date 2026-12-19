@@ -6,7 +6,7 @@ namespace lwrcl
 {
   void load_parameters(const std::string &path)
   {
-    if (!path.empty()) throw std::invalid_argument("Parameter files require LWRCL profile standard or higher");
+    if (!path.empty()) throw std::invalid_argument("Parameter files require LWRCL profile basic or higher");
   }
 
   void parse_parameter_arguments(const std::vector<std::string> &arguments, NodeParameters &)
@@ -17,7 +17,7 @@ namespace lwrcl
       if (arg == "--ros-args") ros_args = true;
       else if (arg == "--") ros_args = false;
       else if (ros_args && (arg == "-p" || arg == "--param" || arg == "--params-file" || arg == "--param-file"))
-        throw std::invalid_argument("Parameter arguments require LWRCL profile standard or higher");
+        throw std::invalid_argument("Parameter arguments require LWRCL profile basic or higher");
     }
   }
 

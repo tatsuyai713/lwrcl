@@ -223,15 +223,15 @@ namespace lwrcl
         out.push_back(std::move(g));
       }
 #else
-      (void)node;
-      for (const auto &fqn : LocalGraph::instance().node_names())
+      auto snapshot = node.lwrcl_graph_node().graph().snapshot();
+      for (const auto &fqn : snapshot.names)
       {
         GraphEntry g;
         g.kind = "NN";
         split_fully_qualified_name(fqn, g.node_namespace, g.node_name);
         out.push_back(std::move(g));
       }
-      for (const auto &e : LocalGraph::instance().endpoints())
+      for (const auto &e : snapshot.endpoints)
       {
         GraphEntry g;
         switch (e.kind)
@@ -940,16 +940,16 @@ namespace lwrcl
 #ifdef LWRCL_NATIVE_IPC
   inline size_t Node::count_services(const std::string &service_name) const
   {
-    return core::LocalGraph::instance().count(core::EndpointKind::Service, lwrcl_resolve_name(service_name, true));
+    return graph_node_.graph().count(core::EndpointKind::Service, lwrcl_resolve_name(service_name, true));
   }
   inline size_t Node::count_clients(const std::string &service_name) const
   {
-    return core::LocalGraph::instance().count(core::EndpointKind::Client, lwrcl_resolve_name(service_name, true));
+    return graph_node_.graph().count(core::EndpointKind::Client, lwrcl_resolve_name(service_name, true));
   }
   inline std::map<std::string, std::vector<std::string>> Node::get_service_names_and_types() const
   {
     std::map<std::string, std::set<std::string>> found;
-    for (const auto &e : core::LocalGraph::instance().endpoints())
+    for (const auto &e : graph_node_.graph().endpoints())
       if (e.kind == core::EndpointKind::Service || e.kind == core::EndpointKind::Client) found[e.topic].insert(e.type);
     std::map<std::string, std::vector<std::string>> out;
     for (const auto &kv : found) out[kv.first].assign(kv.second.begin(), kv.second.end());

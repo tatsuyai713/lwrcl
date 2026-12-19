@@ -247,6 +247,7 @@ namespace lwrcl
         participant_owned_(true),
         parameters_()
   {
+    graph_node_.start(core::LocalGraph::open("adaptive-autosar", participant_->domain_id()), get_fully_qualified_name());
     init_parameter_overrides();
     init_sim_time();
     start_parameter_infrastructure();
@@ -287,6 +288,7 @@ namespace lwrcl
     {
       throw std::runtime_error("Domain participant pointer is null");
     }
+    graph_node_.start(core::LocalGraph::open("adaptive-autosar", participant_->domain_id()), get_fully_qualified_name());
     init_parameter_overrides();
     init_sim_time();
     start_parameter_infrastructure();
@@ -557,6 +559,7 @@ namespace lwrcl
     {
       return;
     }
+    graph_node_.stop();
     stop_parameter_infrastructure();
     clock_->set_ros_time_update_callback(nullptr);
     {

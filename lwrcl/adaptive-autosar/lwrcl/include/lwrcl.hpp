@@ -186,6 +186,7 @@ namespace lwrcl
     std::shared_ptr<std::mutex> node_cv_mutex_;
     std::shared_ptr<std::atomic<bool>> node_data_pending_;
     Clock::SharedPtr clock_;
+    core::LocalGraphNode graph_node_;
     std::string name_;
     std::string namespace_;
     mutable std::once_flag fully_qualified_name_once_;

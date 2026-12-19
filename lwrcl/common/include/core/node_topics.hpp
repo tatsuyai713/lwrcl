@@ -48,7 +48,7 @@ namespace lwrcl::core
     {
     };
 
-    // Records an endpoint of a named node in the process-local graph (see core/graph.hpp).
+    // Records an endpoint of a named node in the domain graph (see core/graph.hpp).
     template <class T, class Node, class Endpoint>
     void register_local_endpoint(const Node &node, bool is_publisher, const std::string &topic,
                                  const std::shared_ptr<Endpoint> &endpoint)
@@ -59,14 +59,14 @@ namespace lwrcl::core
         LocalGraph::Endpoint e;
         e.kind = is_publisher ? EndpointKind::Publisher : EndpointKind::Subscription;
         e.node = std::string(node.get_fully_qualified_name());
-        e.topic = topic;
+        e.topic = graph_topic(topic);
         e.type = ros_type_name<T>();
         e.alive = std::static_pointer_cast<const void>(endpoint);
         if constexpr (std::is_convertible<std::shared_ptr<Endpoint>, std::shared_ptr<IPublisher>>::value)
         {
           if (is_publisher) e.publisher = std::static_pointer_cast<IPublisher>(endpoint);
         }
-        LocalGraph::instance().add_endpoint(std::move(e));
+        node.lwrcl_graph_node().add(std::move(e));
       }
 #else
       (void)node;

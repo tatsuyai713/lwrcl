@@ -292,6 +292,7 @@ namespace lwrcl
     }
     participant_ = std::shared_ptr<eprosima::fastdds::dds::DomainParticipant>(
         raw_participant, DomainParticipantDeleter());
+    graph_node_.start(core::LocalGraph::open("fastdds", participant_->get_domain_id()), get_fully_qualified_name());
     init_parameter_overrides();
     init_sim_time();
     start_parameter_infrastructure();
@@ -338,6 +339,7 @@ namespace lwrcl
     {
       throw std::invalid_argument("DomainParticipant shared_ptr must not be null");
     }
+    graph_node_.start(core::LocalGraph::open("fastdds", participant_->get_domain_id()), get_fully_qualified_name());
     init_parameter_overrides();
     init_sim_time();
     start_parameter_infrastructure();
@@ -612,6 +614,7 @@ namespace lwrcl
   void Node::shutdown()
   {
     if (closed_.exchange(true, std::memory_order_acq_rel)) return;
+    graph_node_.stop();
     stop_parameter_infrastructure();
     clock_->set_ros_time_update_callback(nullptr);
     {
