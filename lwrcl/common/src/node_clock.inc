@@ -7,12 +7,7 @@
     clock_->set_ros_time_update_callback([this]() { wake_for_clock_update(); });
 #endif
     Parameter value;
-#ifdef LWRCL_CORE_PARAMETER_TYPES_HPP_
     if (find_node_parameter_override("use_sim_time", value))
-#else
-    if (find_parameter_override(node_options_.parameter_overrides(), get_fully_qualified_name(),
-                                name_, "use_sim_time", value))
-#endif
       on_parameter_set(value);
   }
 

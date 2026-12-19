@@ -311,6 +311,7 @@
     struct ParameterInfra;
     std::shared_ptr<ParameterInfra> parameter_infra_;
     void init_parameter_overrides();
+    void declare_parameter_overrides();
     void start_parameter_infrastructure();
     void stop_parameter_infrastructure();
     bool find_node_parameter_override(const std::string &name, Parameter &out) const;

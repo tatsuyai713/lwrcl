@@ -410,7 +410,15 @@ Parameters can be given from outside in these ways, highest priority first:
 2. `--ros-args -p name:=value` on the command line
 3. `--params-file <file.yaml>` (same format as ROS 2; `/**` sets a value for every node)
 
-With the Zenoh and Native backends, the typed API (`declare_parameter<T>`, `declare_parameters`), `ParameterDescriptor` checks (read-only, ranges) and the set-parameter callbacks follow rclcpp. The other backends keep a smaller parameter API. See [docs/api_specification.md](docs/api_specification.md#41-node).
+Starting with `light`, the typed API (`declare_parameter<T>`, `declare_parameters`), `ParameterDescriptor` checks (read-only, ranges) and the set-parameter callbacks follow rclcpp. All backends share this implementation. See [docs/api_specification.md](docs/api_specification.md#41-node).
+
+All profiles require current `rcl_interfaces` types. Run `./build_data_types.sh <backend> install` first if your types are outdated. In `all`, Zenoh and Native enable parameter services and events by default. On DDS and vsomeip, enable them on individual nodes as needed.
+
+```cpp
+rclcpp::NodeOptions options;
+options.start_parameter_services(true).start_parameter_event_publisher(true);
+auto node = std::make_shared<rclcpp::Node>("controller", options);
+```
 
 ### Simulation Time (use_sim_time)
 
@@ -913,7 +921,7 @@ The common directory contains 6,692 lines. Counts include C/C++ sources, headers
 
 ## Feature Support
 
-The five LWRCL columns correspond to [build profiles](#lwrcl-runtime-profiles). The last column covers ROS 2 Jazzy rclcpp and its companion packages. **✓** available, **—** excluded or unavailable, **Z/N** supported on Zenoh and Native, **△** backend-dependent.
+The five LWRCL columns correspond to [build profiles](#lwrcl-runtime-profiles). The last column covers ROS 2 Jazzy rclcpp and its companion packages. **✓** available, **—** excluded or unavailable, **△** backend-dependent.
 
 | Feature | light | basic | standard | extended | all | rclcpp |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -927,9 +935,9 @@ The five LWRCL columns correspond to [build profiles](#lwrcl-runtime-profiles). 
 | QoS (deadline, lifespan, liveliness) | △ | △ | △ | △ | △ | ✓ |
 | QoS presets | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Local parameters (declare / get / set) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Parameter callbacks and descriptors | Z/N | Z/N | Z/N | Z/N | Z/N | ✓ |
+| Parameter callbacks and descriptors | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | YAML files and `--ros-args -p` | — | — | ✓ | ✓ | ✓ | ✓ |
-| Parameter services, clients and events | — | — | — | — | Z/N | ✓ |
+| Parameter services, clients and events | — | — | — | — | △ | ✓ |
 | Time / Duration / Clock / Rate | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Clock jump callbacks | — | — | — | ✓ | ✓ | ✓ |
 | Simulation time (`use_sim_time`, `/clock`) | — | — | — | — | ✓ | ✓ |
@@ -939,11 +947,13 @@ The five LWRCL columns correspond to [build profiles](#lwrcl-runtime-profiles). 
 | Serialization / deserialization | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Loaned messages (zero copy) | △ | △ | △ | △ | △ | ✓ |
 | Intra-process communication | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Lifecycle nodes | — | Z/N | Z/N | Z/N | Z/N | ✓ |
-| Actions | — | Z/N | Z/N | Z/N | Z/N | ✓ |
-| Components | — | Z/N | Z/N | Z/N | Z/N | ✓ |
+| Lifecycle nodes | — | △ | △ | △ | △ | ✓ |
+| Actions | — | △ | △ | △ | △ | ✓ |
+| Components | — | △ | △ | △ | △ | ✓ |
 | Topic statistics | — | — | — | — | — | ✓ |
 
+- Lifecycle, actions and components require `basic` or higher. Remote parameters require `all`. In addition to Zenoh and Native, Fast DDS, Cyclone DDS and vsomeip have been tested with LWRCL peers and dynamically loaded components. RTI DDS is unverified. Adaptive AUTOSAR requires deployment mappings for the endpoints.
+- For Fast DDS, register action types after including the generated header, e.g. `LWRCL_FASTDDS_REGISTER_ACTION(example_interfaces::action::Fibonacci);`. On vsomeip, run the server and client for a given service on separate nodes.
 - QoS enforcement and loaning depend on the transport and message type. Native shares references in-process. Graph queries cover the Zenoh graph or the local process on Native and DDS.
 - Parallel Reentrant callbacks require a multi-threaded executor and backend support. Native parameter services are local to Native IPC. Components support static composition and dynamic loading, without container management services.
 - TF2 and TF2 ROS are separate from the profiles. Their build still depends on the backend.
@@ -952,8 +962,8 @@ The five LWRCL columns correspond to [build profiles](#lwrcl-runtime-profiles). 
 
 | File | light | basic | standard | extended | all | rclcpp |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| As built / packaged | 290.1 | 359.2 | 455.1 | 471.2 | 610.4 | 2,595.7 |
-| `strip --strip-unneeded` | 213.0 | 280.4 | 364.8 | 376.9 | 481.3 | 2,595.7 |
+| As built / packaged | 365.3 | 440.5 | 531.8 | 551.9 | 1,223.5 | 2,595.7 |
+| `strip --strip-unneeded` | 269.6 | 348.8 | 429.2 | 445.3 | 946.6 | 2,595.7 |
 
 Linux x86-64. LWRCL uses Fast DDS and GCC 13.3 Release (`-Os` for `light`, `-O3` otherwise). The reference is the Jazzy 28.1.23 binary package. Only `liblwrcl.so` and `librclcpp.so` were measured. Dependencies and application template code are excluded. Build flags differ between packages.
 

@@ -1,6 +1,6 @@
 #pragma once
 
-// What the rclcpp parameter services and /parameter_events use inside LWRCL (Zenoh and Native).
+// What the rclcpp parameter services and /parameter_events use inside LWRCL.
 // The messages and services are the generated rcl_interfaces classes (data types package), so their
 // DDS type names, CDR and REP-2016 type hashes are those of ROS 2 Jazzy without any table here.
 //
@@ -16,8 +16,10 @@
 #include <type_traits>
 #include <vector>
 
+#ifdef LWRCL_NATIVE_IPC
 #include <dds/topic/TopicTraits.hpp>
 #include <org/eclipse/cyclonedds/core/cdr/basic_cdr_ser.hpp>
+#endif
 
 #include "rcl_interfaces/msg/parameter_event.hpp"
 #include "rcl_interfaces/srv/describe_parameters.hpp"
@@ -26,11 +28,24 @@
 #include "rcl_interfaces/srv/list_parameters.hpp"
 #include "rcl_interfaces/srv/set_parameters.hpp"
 #include "rcl_interfaces/srv/set_parameters_atomically.hpp"
+#ifdef LWRCL_FAST_DDS_HEADER_HPP_
+#include "parameter_type_support.hpp"
+#endif
 
 namespace lwrcl
 {
   namespace parameter_wire
   {
+    // Some generators emit the request and response without a service umbrella.
+    template<class Req, class Res>
+    struct Method { using Request = Req; using Response = Res; };
+    using DescribeParameters = Method<::rcl_interfaces::srv::DescribeParameters_Request, ::rcl_interfaces::srv::DescribeParameters_Response>;
+    using GetParameterTypes = Method<::rcl_interfaces::srv::GetParameterTypes_Request, ::rcl_interfaces::srv::GetParameterTypes_Response>;
+    using GetParameters = Method<::rcl_interfaces::srv::GetParameters_Request, ::rcl_interfaces::srv::GetParameters_Response>;
+    using ListParameters = Method<::rcl_interfaces::srv::ListParameters_Request, ::rcl_interfaces::srv::ListParameters_Response>;
+    using SetParameters = Method<::rcl_interfaces::srv::SetParameters_Request, ::rcl_interfaces::srv::SetParameters_Response>;
+    using SetParametersAtomically = Method<::rcl_interfaces::srv::SetParametersAtomically_Request, ::rcl_interfaces::srv::SetParametersAtomically_Response>;
+
     // Native only: kind is a ParameterServiceKind; payload is the encapsulated CDR of the request/response.
     struct NativeParameterCall_Request
     {
@@ -63,32 +78,32 @@ namespace lwrcl
     template <class Service>
     struct service_kind;
     template <>
-    struct service_kind<::rcl_interfaces::srv::DescribeParameters> : std::integral_constant<uint8_t, kDescribeParameters>
+    struct service_kind<DescribeParameters> : std::integral_constant<uint8_t, kDescribeParameters>
     {
       static constexpr const char *name = "describe_parameters";
     };
     template <>
-    struct service_kind<::rcl_interfaces::srv::GetParameterTypes> : std::integral_constant<uint8_t, kGetParameterTypes>
+    struct service_kind<GetParameterTypes> : std::integral_constant<uint8_t, kGetParameterTypes>
     {
       static constexpr const char *name = "get_parameter_types";
     };
     template <>
-    struct service_kind<::rcl_interfaces::srv::GetParameters> : std::integral_constant<uint8_t, kGetParameters>
+    struct service_kind<GetParameters> : std::integral_constant<uint8_t, kGetParameters>
     {
       static constexpr const char *name = "get_parameters";
     };
     template <>
-    struct service_kind<::rcl_interfaces::srv::ListParameters> : std::integral_constant<uint8_t, kListParameters>
+    struct service_kind<ListParameters> : std::integral_constant<uint8_t, kListParameters>
     {
       static constexpr const char *name = "list_parameters";
     };
     template <>
-    struct service_kind<::rcl_interfaces::srv::SetParameters> : std::integral_constant<uint8_t, kSetParameters>
+    struct service_kind<SetParameters> : std::integral_constant<uint8_t, kSetParameters>
     {
       static constexpr const char *name = "set_parameters";
     };
     template <>
-    struct service_kind<::rcl_interfaces::srv::SetParametersAtomically>
+    struct service_kind<SetParametersAtomically>
         : std::integral_constant<uint8_t, kSetParametersAtomically>
     {
       static constexpr const char *name = "set_parameters_atomically";
@@ -101,6 +116,7 @@ namespace lwrcl
   } // namespace parameter_wire
 } // namespace lwrcl
 
+#ifdef LWRCL_NATIVE_IPC
 namespace org
 {
   namespace eclipse
@@ -188,3 +204,4 @@ namespace org
     } // namespace cyclonedds
   } // namespace eclipse
 } // namespace org
+#endif

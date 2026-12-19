@@ -1,7 +1,7 @@
 #ifndef RCLCPP__PARAMETER_EVENT_HANDLER_HPP_
 #define RCLCPP__PARAMETER_EVENT_HANDLER_HPP_
 
-// rclcpp::ParameterEventHandler (Jazzy API) for the Zenoh and Native backends. Header-only.
+// rclcpp::ParameterEventHandler (Jazzy API). Header-only.
 // Callbacks run in the executor of the handler's node, as rclcpp. Events are the generated
 // rcl_interfaces::msg::ParameterEvent (link rcl_interfaces, as with rclcpp).
 
@@ -19,7 +19,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp/parameter_client.hpp"
 
-#if defined(LWRCL_CORE_PARAMETER_TYPES_HPP_) && (defined(LWRCL_NATIVE_IPC) || defined(LWRCL_ZENOH_TYPE_HASH_HPP_))
+#if defined(LWRCL_CORE_PARAMETER_TYPES_HPP_) && LWRCL_HAS_PARAMETER_SERVICES
 namespace lwrcl
 {
   struct ParameterCallbackHandle

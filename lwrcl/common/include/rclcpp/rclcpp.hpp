@@ -54,8 +54,10 @@ namespace rclcpp
     using StaticSingleThreadedExecutor = lwrcl::executors::StaticSingleThreadedExecutor;
 #endif
   } // namespace executors
-#ifdef LWRCL_HAS_EXECUTOR_BASE  // Zenoh and Native: rclcpp::Executor and its API (core/executors.inc)
+#ifndef LWRCL_ZENOH_PICO
   using Executor = lwrcl::Executor;
+#endif
+#ifdef LWRCL_HAS_EXECUTOR_BASE  // Zenoh and Native: rclcpp::Executor and its API (core/executors.inc)
   namespace experimental
   {
     namespace executors
@@ -129,9 +131,7 @@ namespace rclcpp
   using ParameterValue = lwrcl::ParameterValue;
   using lwrcl::to_string; // to_string(ParameterType), to_string(const ParameterValue &)
   namespace exceptions = lwrcl::exceptions;
-#ifdef LWRCL_CORE_PARAMETER_TYPES_HPP_  // backends with the common parameter API (Zenoh, Native)
   namespace node_interfaces = lwrcl::node_interfaces;
-#endif
 #endif
 #ifndef LWRCL_ZENOH_PICO
   using SerializedMessage = lwrcl::SerializedMessage;
@@ -588,7 +588,7 @@ namespace rclcpp
 
 
 #if LWRCL_HAS_PARAMETER_SERVICES
-// As rclcpp.hpp: the parameter clients and the parameter event handler (Zenoh and Native).
+// As rclcpp.hpp: the parameter clients and the parameter event handler.
 #include "rclcpp/parameter_client.hpp"
 #include "rclcpp/parameter_event_handler.hpp"
 #endif

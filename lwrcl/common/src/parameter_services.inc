@@ -1,9 +1,7 @@
   // ---------------------------------------------------------------------------------------------
-  // rclcpp parameter infrastructure of a node (included by the Zenoh and Native lwrcl.cpp):
-  // overrides from NodeOptions::arguments(), list/describe/get_parameter_types, the six parameter
-  // services and /parameter_events.
-  //
-  // Cost per node (start_parameter_services / start_parameter_event_publisher, both default true):
+  // Per-node parameter services and /parameter_events.
+  // DDS and SOME/IP use the public service API and opt in through NodeOptions.
+  // Cost per node (start_parameter_services / start_parameter_event_publisher):
   //  - Zenoh: 6 queryables + 6 liveliness tokens, 1 publisher + token. No thread per node: requests
   //    of every node of the process are handled by ONE worker thread, started on the first request.
   //    Nothing runs unless a parameter request arrives or a parameter changes.
@@ -21,6 +19,17 @@
       {
         using type = T;
       };
+
+      template <class Add>
+      void for_each_service(Add add)
+      {
+        add(type_tag<parameter_wire::DescribeParameters>{});
+        add(type_tag<parameter_wire::GetParameterTypes>{});
+        add(type_tag<parameter_wire::GetParameters>{});
+        add(type_tag<parameter_wire::ListParameters>{});
+        add(type_tag<parameter_wire::SetParameters>{});
+        add(type_tag<parameter_wire::SetParametersAtomically>{});
+      }
 
       inline rcl_interfaces::msg::ParameterValue to_msg_value(const Parameter &p)
       {
@@ -137,12 +146,12 @@
         {
           switch (call.kind)
           {
-          case parameter_wire::kDescribeParameters: serve_encoded<rcl_interfaces::srv::DescribeParameters>(node, call.payload, reply.payload); break;
-          case parameter_wire::kGetParameterTypes: serve_encoded<rcl_interfaces::srv::GetParameterTypes>(node, call.payload, reply.payload); break;
-          case parameter_wire::kGetParameters: serve_encoded<rcl_interfaces::srv::GetParameters>(node, call.payload, reply.payload); break;
-          case parameter_wire::kListParameters: serve_encoded<rcl_interfaces::srv::ListParameters>(node, call.payload, reply.payload); break;
-          case parameter_wire::kSetParameters: serve_encoded<rcl_interfaces::srv::SetParameters>(node, call.payload, reply.payload); break;
-          case parameter_wire::kSetParametersAtomically: serve_encoded<rcl_interfaces::srv::SetParametersAtomically>(node, call.payload, reply.payload); break;
+          case parameter_wire::kDescribeParameters: serve_encoded<parameter_wire::DescribeParameters>(node, call.payload, reply.payload); break;
+          case parameter_wire::kGetParameterTypes: serve_encoded<parameter_wire::GetParameterTypes>(node, call.payload, reply.payload); break;
+          case parameter_wire::kGetParameters: serve_encoded<parameter_wire::GetParameters>(node, call.payload, reply.payload); break;
+          case parameter_wire::kListParameters: serve_encoded<parameter_wire::ListParameters>(node, call.payload, reply.payload); break;
+          case parameter_wire::kSetParameters: serve_encoded<parameter_wire::SetParameters>(node, call.payload, reply.payload); break;
+          case parameter_wire::kSetParametersAtomically: serve_encoded<parameter_wire::SetParametersAtomically>(node, call.payload, reply.payload); break;
           default: break;
           }
         }
@@ -151,7 +160,7 @@
           std::fprintf(stderr, "[lwrcl] parameter request to %s failed: %s\n", node.get_fully_qualified_name(), e.what());
         }
       }
-#else
+#elif defined(LWRCL_ZENOH_TYPE_HASH_HPP_)
       // One worker thread for the parameter requests of all nodes of the process (started on the
       // first request, never stopped: it only waits on a condition variable when idle).
       class RequestWorker
@@ -309,11 +318,15 @@
   void Node::start_parameter_infrastructure()
   {
     auto infra = std::atomic_load(&parameter_infra_);
-    if (!infra) return;
+    if (!infra)
+    {
+      declare_parameter_overrides();
+      return;
+    }
     if (node_options_.start_parameter_event_publisher())
     {
       infra->events = true;
-#ifndef LWRCL_NATIVE_IPC
+#if !defined(LWRCL_NATIVE_IPC) && !defined(LWRCL_MIDDLEWARE_NODE)
       // Zenoh: at once, as rclcpp (the graph shows it; a Zenoh publisher costs nothing until used).
       // A node on a Native IPC graph creates it when it first publishes, as Native does.
       if (participant_)
@@ -321,15 +334,7 @@
             create_publisher<rcl_interfaces::msg::ParameterEvent>("/parameter_events", node_options_.parameter_event_qos());
 #endif
     }
-    // As rclcpp: every override for this node becomes a declared parameter.
-    if (node_options_.automatically_declare_parameters_from_overrides())
-    {
-      for (const auto &kv : collect_parameter_overrides())
-      {
-        if (has_parameter(kv.first) || kv.second.get_type() == PARAMETER_NOT_SET) continue;
-        declare_parameter_impl(kv.first, kv.second, detail::ParameterConstraints(), true, false);
-      }
-    }
+    declare_parameter_overrides();
     if (!node_options_.start_parameter_services()) return;
     const std::string base = fully_qualified_name_ == "/" ? std::string() : fully_qualified_name_;
 #ifdef LWRCL_NATIVE_IPC
@@ -346,24 +351,30 @@
     {
       std::fprintf(stderr, "[lwrcl] %s: parameter services unavailable: %s\n", fully_qualified_name_.c_str(), e.what());
     }
+#elif defined(LWRCL_MIDDLEWARE_NODE)
+    // Node::create_service keeps each service alive until Node::shutdown.
+    auto add = [this, &base](auto tag) {
+      using Method = typename decltype(tag)::type;
+      create_service<Method>(base + "/" + parameter_wire::service_kind<Method>::name,
+          [this](std::shared_ptr<typename Method::Request> req, std::shared_ptr<typename Method::Response> res) {
+            detail::parameter_runtime::serve<Method>(*this, *req, *res);
+          });
+    };
+    detail::parameter_runtime::for_each_service(add);
 #else
     if (!participant_) return;  // a node on a Native IPC graph: no parameter services
     auto services = std::make_shared<detail::parameter_runtime::ZenohServices>();
     services->served->node = this;
     services->served->callback_mutex = callback_mutex_;
-    auto add = [&](auto tag, const char *suffix) {
+    auto add = [&](auto tag) {
       using Service = typename decltype(tag)::type;
-      detail::parameter_runtime::declare_zenoh_service<Service>(participant_, node_id_, namespace_, name_, base + suffix,
-                                                                services->served, services->queryables, services->tokens);
+      const auto path = base + "/" + parameter_wire::service_kind<Service>::name;
+      detail::parameter_runtime::declare_zenoh_service<Service>(
+          participant_, node_id_, namespace_, name_, path, services->served, services->queryables, services->tokens);
     };
     try
     {
-      add(detail::parameter_runtime::type_tag<rcl_interfaces::srv::DescribeParameters>{}, "/describe_parameters");
-      add(detail::parameter_runtime::type_tag<rcl_interfaces::srv::GetParameterTypes>{}, "/get_parameter_types");
-      add(detail::parameter_runtime::type_tag<rcl_interfaces::srv::GetParameters>{}, "/get_parameters");
-      add(detail::parameter_runtime::type_tag<rcl_interfaces::srv::ListParameters>{}, "/list_parameters");
-      add(detail::parameter_runtime::type_tag<rcl_interfaces::srv::SetParameters>{}, "/set_parameters");
-      add(detail::parameter_runtime::type_tag<rcl_interfaces::srv::SetParametersAtomically>{}, "/set_parameters_atomically");
+      detail::parameter_runtime::for_each_service(add);
     }
     catch (const std::exception &e)
     {

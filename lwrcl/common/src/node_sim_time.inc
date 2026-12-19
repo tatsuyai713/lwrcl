@@ -8,12 +8,7 @@
     }
     bool use_sim_time = false;
     Parameter override_param;
-#ifdef LWRCL_CORE_PARAMETER_TYPES_HPP_
     if (find_node_parameter_override("use_sim_time", override_param))
-#else
-    if (find_parameter_override(
-            node_options_.parameter_overrides(), get_fully_qualified_name(), name_, "use_sim_time", override_param))
-#endif
     {
       (void)detail::use_sim_time_from_parameter(override_param, use_sim_time);
     }
@@ -21,11 +16,7 @@
       std::lock_guard<std::mutex> lock(parameters_mutex_);
       parameters_["use_sim_time"] = Parameter("use_sim_time", use_sim_time);
     }
-#ifdef LWRCL_CORE_PARAMETER_TYPES_HPP_
     if (use_sim_time && clock_->get_clock_type() == ClockType::ROS_TIME)
-#else
-    if (use_sim_time)
-#endif
     {
       apply_use_sim_time(true);
     }

@@ -196,31 +196,36 @@ add_executable(video_stream_pipeline
   ${ADVANCED_IDL_HEADERS}
 )
 
-# 2) Diagnostic Aggregator (custom IDL + service + multi-threaded executor)
-add_executable(diagnostic_aggregator
-  src/diagnostic_aggregator.cpp
-  ${ADVANCED_IDL_SOURCES}
-  ${ADVANCED_IDL_HEADERS}
-)
-
 # 3) Adaptive Image Pipeline (WaitSet + QoS + adaptive rate)
 add_executable(adaptive_image_pipeline
   src/adaptive_image_pipeline.cpp
 )
 
-# 4) State Machine Controller (timer control + service + state patterns)
-add_executable(state_machine_controller
-  src/state_machine_controller.cpp
-)
-
-# ── Dependencies ──────────────────────────────────────────────────────────
-if(DDS_BACKEND STREQUAL "fastdds")
-  add_dependencies(video_stream_pipeline ${ADVANCED_IDL_TARGET})
-  add_dependencies(diagnostic_aggregator ${ADVANCED_IDL_TARGET})
-elseif(DDS_BACKEND STREQUAL "cyclonedds" OR DDS_BACKEND STREQUAL "vsomeip" OR DDS_BACKEND STREQUAL "zenoh" OR DDS_BACKEND STREQUAL "adaptive-autosar")
-  add_dependencies(video_stream_pipeline ${ADVANCED_IDL_TARGET_DEPS})
-  add_dependencies(diagnostic_aggregator ${ADVANCED_IDL_TARGET_DEPS})
+set(advanced_examples video_stream_pipeline adaptive_image_pipeline)
+set(idl_examples video_stream_pipeline)
+set(profile_header "${LWRCL_INSTALL_PREFIX}/include/lwrcl_profile.hpp")
+if(EXISTS "${profile_header}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${profile_header}")
+  file(STRINGS "${profile_header}" single_threaded REGEX "^#define LWRCL_HAS_MULTI_EXECUTOR 0$")
 endif()
+if(NOT single_threaded)
+  add_executable(diagnostic_aggregator
+    src/diagnostic_aggregator.cpp
+    ${ADVANCED_IDL_SOURCES}
+    ${ADVANCED_IDL_HEADERS}
+  )
+  add_executable(state_machine_controller src/state_machine_controller.cpp)
+  list(APPEND advanced_examples diagnostic_aggregator state_machine_controller)
+  list(APPEND idl_examples diagnostic_aggregator)
+endif()
+
+foreach(example IN LISTS idl_examples)
+  if(DDS_BACKEND STREQUAL "fastdds")
+    add_dependencies(${example} ${ADVANCED_IDL_TARGET})
+  elseif(ADVANCED_IDL_TARGET_DEPS)
+    add_dependencies(${example} ${ADVANCED_IDL_TARGET_DEPS})
+  endif()
+endforeach()
 
 # ── Link libraries ────────────────────────────────────────────────────────
 set(COMMON_LINK_LIBS
@@ -233,16 +238,11 @@ set(COMMON_LINK_LIBS
   yaml-cpp
 )
 
-target_link_libraries(video_stream_pipeline   PRIVATE ${COMMON_LINK_LIBS})
-target_link_libraries(diagnostic_aggregator   PRIVATE ${COMMON_LINK_LIBS})
-target_link_libraries(adaptive_image_pipeline PRIVATE ${COMMON_LINK_LIBS})
-target_link_libraries(state_machine_controller PRIVATE ${COMMON_LINK_LIBS})
+foreach(example IN LISTS advanced_examples)
+  target_link_libraries(${example} PRIVATE ${COMMON_LINK_LIBS})
+endforeach()
 
-install(TARGETS
-  video_stream_pipeline
-  diagnostic_aggregator
-  adaptive_image_pipeline
-  state_machine_controller
+install(TARGETS ${advanced_examples}
   RUNTIME DESTINATION "bin/advanced"
 )
 

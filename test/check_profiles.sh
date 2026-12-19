@@ -19,6 +19,16 @@ int main() {
   static_assert(LWRCL_HAS_PARAMETER_YAML == (LEVEL >= 2));
   static_assert(LWRCL_HAS_CLOCK_OVERRIDE == (LEVEL >= 3));
   static_assert(LWRCL_HAS_SIM_TIME == (LEVEL >= 4));
+  static_assert(LWRCL_HAS_PARAMETER_SERVICES == (LEVEL >= 4));
+  rclcpp::init(0, nullptr);
+  {
+    auto node = rclcpp::Node::make_shared("profile_check");
+    rcl_interfaces::msg::ParameterDescriptor descriptor;
+    descriptor.read_only = true;
+    node->declare_parameter<int>("fixed", 1, descriptor);
+    assert(!node->set_parameter(rclcpp::Parameter("fixed", 2)).successful);
+  }
+  rclcpp::shutdown();
   rclcpp::executors::SingleThreadedExecutor single;
 #if LWRCL_HAS_MULTI_EXECUTOR
   rclcpp::executors::MultiThreadedExecutor multi(2);
@@ -67,7 +77,7 @@ for profile in light basic standard extended all; do
         ((++threshold))
     done
     "${CXX:-c++}" -std=c++17 -DLEVEL="$level" -I"$prefix/include" -I"$types/include" -I"$dds/include" \
-        "$scratch/check.cpp" -L"$prefix/lib" -L"$dds/lib" -llwrcl -lfastdds -lfastcdr -o "$scratch/check"
+        "$scratch/check.cpp" -L"$prefix/lib" -L"$types/lib" -L"$dds/lib" -llwrcl -lrcl_interfaces -lfastdds -lfastcdr -o "$scratch/check"
     LD_LIBRARY_PATH="$prefix/lib:$LD_LIBRARY_PATH" "$scratch/check"
     ((++level))
 done

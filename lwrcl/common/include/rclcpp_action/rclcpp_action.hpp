@@ -6,6 +6,9 @@
 #define RCLCPP_ACTION__RCLCPP_ACTION_HPP_
 
 #include "rclcpp_action/types.hpp"
+#ifdef LWRCL_FAST_DDS_HEADER_HPP_
+#include "rclcpp_action/fastdds_type_support.hpp"
+#endif
 #include "rclcpp_action/exceptions.hpp"
 #include "rclcpp_action/server.hpp"
 #include "rclcpp_action/client.hpp"

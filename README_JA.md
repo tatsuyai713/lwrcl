@@ -410,7 +410,15 @@ node->set_parameter(rclcpp::Parameter("my_param", 7));
 2. コマンドラインの `--ros-args -p name:=value`
 3. `--params-file <file.yaml>`（ROS 2 と同じ形式。`/**` で全ノード共通の値を書けます）
 
-Zenoh と Native のバックエンドでは、型付きの API（`declare_parameter<T>`、`declare_parameters`）、`ParameterDescriptor` の検査（読み取り専用、範囲）、パラメータ設定のコールバックが rclcpp と同じに動きます。ほかのバックエンドは、より小さいパラメータ API のままです。詳しくは [docs/api_specification.md](docs/api_specification.md#41-node) を参照してください。
+全バックエンドの `light` から、型付きの API（`declare_parameter<T>`、`declare_parameters`）、`ParameterDescriptor` の検査（読み取り専用、範囲）、パラメータ設定のコールバックが rclcpp と同じに動きます。詳しくは [docs/api_specification.md](docs/api_specification.md#41-node) を参照してください。
+
+全構成で最新の `rcl_interfaces` が必要です。型定義が古い場合は先に `./build_data_types.sh <backend> install` を実行してください。`all` のパラメータサービスとイベントは、Zenoh・Native では既定で有効です。DDS 系と vsomeip では、必要なノードだけで次のように有効にします。
+
+```cpp
+rclcpp::NodeOptions options;
+options.start_parameter_services(true).start_parameter_event_publisher(true);
+auto node = std::make_shared<rclcpp::Node>("controller", options);
+```
 
 ### シミュレーション時間（use_sim_time）
 
@@ -904,7 +912,7 @@ Native — standalone CDR. Zenoh C 1.10.1, rmw_zenoh_cpp 0.2.13. lwrcl — Cyclo
 
 ## 機能対応表
 
-LWRCL の5列は[ビルド時に選ぶプロファイル](#lwrcl-本体の機能を選ぶ)です。右端は ROS 2 Jazzy の rclcpp と関連パッケージです。**✓** は対応、**—** は対象外または未対応、**Z/N** は Zenoh・Native で対応、**△** はバックエンドなどの条件によって異なります。
+LWRCL の5列は[ビルド時に選ぶプロファイル](#lwrcl-本体の機能を選ぶ)です。右端は ROS 2 Jazzy の rclcpp と関連パッケージです。**✓** は対応、**—** は対象外または未対応、**△** はバックエンドなどの条件によって異なります。
 
 | 機能 | light | basic | standard | extended | all | rclcpp |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -918,9 +926,9 @@ LWRCL の5列は[ビルド時に選ぶプロファイル](#lwrcl-本体の機能
 | QoS（Deadline、Lifespan、Liveliness） | △ | △ | △ | △ | △ | ✓ |
 | QoS プリセット | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | ローカルパラメータ（declare / get / set） | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| パラメータのコールバックと記述子 | Z/N | Z/N | Z/N | Z/N | Z/N | ✓ |
+| パラメータのコールバックと記述子 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | YAML ファイル、`--ros-args -p` | — | — | ✓ | ✓ | ✓ | ✓ |
-| パラメータサービス、クライアント、イベント | — | — | — | — | Z/N | ✓ |
+| パラメータサービス、クライアント、イベント | — | — | — | — | △ | ✓ |
 | Time / Duration / Clock / Rate | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | 時刻ジャンプのコールバック | — | — | — | ✓ | ✓ | ✓ |
 | シミュレーション時刻（`use_sim_time`、`/clock`） | — | — | — | — | ✓ | ✓ |
@@ -930,11 +938,13 @@ LWRCL の5列は[ビルド時に選ぶプロファイル](#lwrcl-本体の機能
 | シリアライズ / デシリアライズ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Loaned Message（ゼロコピー） | △ | △ | △ | △ | △ | ✓ |
 | プロセス内通信 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Lifecycle Node | — | Z/N | Z/N | Z/N | Z/N | ✓ |
-| Action | — | Z/N | Z/N | Z/N | Z/N | ✓ |
-| Component | — | Z/N | Z/N | Z/N | Z/N | ✓ |
+| Lifecycle Node | — | △ | △ | △ | △ | ✓ |
+| Action | — | △ | △ | △ | △ | ✓ |
+| Component | — | △ | △ | △ | △ | ✓ |
 | Topic Statistics | — | — | — | — | — | ✓ |
 
+- Lifecycle・Action・Component は `basic` 以上、リモートパラメータは `all` で利用できます。従来の Zenoh・Native に加え、Fast DDS、Cyclone DDS、vsomeip で LWRCL 同士の通信とコンポーネントの動的ロードを確認しました。RTI DDS は未検証です。Adaptive AUTOSAR は通信先のマニフェスト登録が必要です。
+- Fast DDS の Action 型は生成ヘッダーを読み込んだ後に `LWRCL_FASTDDS_REGISTER_ACTION(example_interfaces::action::Fibonacci);` のように登録します。vsomeip の同じサービスのサーバーとクライアントは別ノードで実行します。
 - QoS の反映範囲とゼロコピーの可否は通信方式や型によります。Native はプロセス内で参照を共有します。グラフの問い合わせは Zenoh ではグラフ全体、Native と DDS 系ではプロセス内が対象です。
 - Reentrant グループの並列実行には対応バックエンドとマルチスレッド Executor が必要です。Native のパラメータサービスは Native IPC 内に限られます。コンポーネントは静的構成と動的ロードに対応し、コンテナ管理サービスは未対応です。
 - TF2 / TF2 ROS はプロファイルの対象外です。ビルドの有無は従来どおりバックエンドによります。
@@ -943,8 +953,8 @@ LWRCL の5列は[ビルド時に選ぶプロファイル](#lwrcl-本体の機能
 
 | ファイル | light | basic | standard | extended | all | rclcpp |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| ビルド・配布時 | 290.1 | 359.2 | 455.1 | 471.2 | 610.4 | 2,595.7 |
-| `strip --strip-unneeded` | 213.0 | 280.4 | 364.8 | 376.9 | 481.3 | 2,595.7 |
+| ビルド・配布時 | 365.3 | 440.5 | 531.8 | 551.9 | 1,223.5 | 2,595.7 |
+| `strip --strip-unneeded` | 269.6 | 348.8 | 429.2 | 445.3 | 946.6 | 2,595.7 |
 
 Linux x86-64 で、LWRCL は Fast DDS、GCC 13.3 の Release ビルド（`light` は `-Os`、ほかは `-O3`）、rclcpp は Jazzy 28.1.23 の配布パッケージを使用しました。実測対象は `liblwrcl.so` と `librclcpp.so` のみです。依存ライブラリとアプリ側のテンプレート実装は含みません。配布パッケージとはビルド条件が異なります。
 

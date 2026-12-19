@@ -120,3 +120,23 @@ TEST_F(ParameterTest, SetAndCheckParameters) {
   EXPECT_TRUE(node->get_parameter("speed", speed));
   EXPECT_EQ(speed, 25);
 }
+
+TEST_F(ParameterTest, OverridesDescriptorsAndCallbacks) {
+  auto options = rclcpp::NodeOptions().parameter_overrides({rclcpp::Parameter("speed", 3)});
+  auto node = rclcpp::Node::make_shared("param_constraints", options);
+  rcl_interfaces::msg::ParameterDescriptor descriptor;
+  descriptor.description = "Speed";
+  rcl_interfaces::msg::IntegerRange range;
+  range.from_value = 0;
+  range.to_value = 10;
+  range.step = 1;
+  descriptor.integer_range.push_back(range);
+  EXPECT_EQ(node->declare_parameter<int>("speed", 1, descriptor), 3);
+  EXPECT_EQ(node->describe_parameter("speed").description, "Speed");
+  int updates = 0;
+  auto handle = node->add_post_set_parameters_callback(
+      [&](const std::vector<rclcpp::Parameter> &) { ++updates; });
+  EXPECT_FALSE(node->set_parameter(rclcpp::Parameter("speed", 11)).successful);
+  EXPECT_TRUE(node->set_parameter(rclcpp::Parameter("speed", 5)).successful);
+  EXPECT_EQ(updates, 1);
+}

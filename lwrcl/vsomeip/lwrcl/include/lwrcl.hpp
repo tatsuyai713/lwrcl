@@ -29,6 +29,8 @@
 #include "clock_time_duration.hpp"
 #include "logger.hpp"
 #include "parameter.hpp"
+#include "core/middleware_node.hpp"
+#include <unordered_map>
 #include "publisher.hpp"
 #include "qos.hpp"
 #include "rate.hpp"
@@ -63,43 +65,9 @@ namespace lwrcl
   public:
     using SharedPtr = std::shared_ptr<Node>;
 
-    struct NodeOptions
-    {
-      bool use_intra_process_comms_ = false;
-      bool start_parameter_services_ = true;
-      bool start_parameter_event_publisher_ = true;
-      bool allow_undeclared_parameters_ = false;
-      bool automatically_declare_parameters_from_overrides_ = false;
+    SharedPtr get_node_base_interface() { return shared_from_this(); }
 
-      NodeOptions &set_use_intra_process_comms(bool value) { use_intra_process_comms_ = value; return *this; }
-      NodeOptions &use_intra_process_comms(bool value) { use_intra_process_comms_ = value; return *this; }
-      bool use_intra_process_comms() const { return use_intra_process_comms_; }
-
-      NodeOptions &set_allow_undeclared_parameters(bool value) { allow_undeclared_parameters_ = value; return *this; }
-      NodeOptions &allow_undeclared_parameters(bool value) { allow_undeclared_parameters_ = value; return *this; }
-      bool allow_undeclared_parameters() const { return allow_undeclared_parameters_; }
-
-      NodeOptions &start_parameter_services(bool value) { start_parameter_services_ = value; return *this; }
-      bool start_parameter_services() const { return start_parameter_services_; }
-
-      NodeOptions &start_parameter_event_publisher(bool value) { start_parameter_event_publisher_ = value; return *this; }
-      bool start_parameter_event_publisher() const { return start_parameter_event_publisher_; }
-
-      NodeOptions &automatically_declare_parameters_from_overrides(bool value) { automatically_declare_parameters_from_overrides_ = value; return *this; }
-      bool automatically_declare_parameters_from_overrides() const { return automatically_declare_parameters_from_overrides_; }
-
-      // Parameter values that take precedence over the params file and
-      // command line, e.g. {Parameter("use_sim_time", true)}.
-      NodeOptions &parameter_overrides(const std::vector<Parameter> &value)
-      {
-        parameter_overrides_ = value;
-        return *this;
-      }
-      const std::vector<Parameter> &parameter_overrides() const { return parameter_overrides_; }
-
-    private:
-      std::vector<Parameter> parameter_overrides_;
-    };
+#include "core/node_options.inc"
 
     std::shared_ptr<vsomeip::application> get_participant() const;
     // As rclcpp: C strings that stay valid for the life of the node.
@@ -133,9 +101,8 @@ namespace lwrcl
 
     friend class core::NodeEntities<Node, Service, Client>;
 
-    template <typename T>
-    std::shared_ptr<Service<T>> make_transport_service(const std::string &resolved,
-        std::function<void(std::shared_ptr<typename T::Request>, std::shared_ptr<typename T::Response>)> callback_function)
+    template <typename T, typename Callback>
+    std::shared_ptr<Service<T>> make_transport_service(const std::string &resolved, Callback callback_function)
     {
       return std::make_shared<Service<T>>(
           app_, resolved, std::move(callback_function), callback_mutex_);
@@ -189,96 +156,7 @@ namespace lwrcl
     Node(Node &&) = delete;
     Node &operator=(Node &&) = delete;
 
-    void set_parameters(const std::vector<std::shared_ptr<ParameterBase>> &parameters);
-    void set_parameters(const std::vector<Parameter> &parameters);
-    bool declare_parameter(const std::string &name, const bool &default_value);
-    int declare_parameter(const std::string &name, const int &default_value);
-    int64_t declare_parameter(const std::string &name, const int64_t &default_value);
-    double declare_parameter(const std::string &name, const double &default_value);
-    std::string declare_parameter(const std::string &name, const std::string &default_value);
-    std::string declare_parameter(const std::string &name, const char *default_value);
-    std::vector<bool> declare_parameter(const std::string &name, const std::vector<bool> &default_value);
-    std::vector<int> declare_parameter(const std::string &name, const std::vector<int> &default_value);
-    std::vector<int64_t> declare_parameter(const std::string &name, const std::vector<int64_t> &default_value);
-    std::vector<double> declare_parameter(const std::string &name, const std::vector<double> &default_value);
-    std::vector<std::string> declare_parameter(const std::string &name, const std::vector<std::string> &default_value);
-    std::vector<uint8_t> declare_parameter(const std::string &name, const std::vector<uint8_t> &default_value);
-
-    template <typename T>
-    T declare_parameter(const std::string &name) { return declare_parameter(name, T{}); }
-
-    Parameter get_parameter(const std::string &name) const;
-    bool get_parameter(const std::string &name, bool &bool_data) const;
-    bool get_parameter(const std::string &name, int &int_data) const;
-    bool get_parameter(const std::string &name, int64_t &int_data) const;
-    bool get_parameter(const std::string &name, double &double_data) const;
-    bool get_parameter(const std::string &name, std::string &string_data) const;
-    bool get_parameter(const std::string &name, std::vector<bool> &out) const;
-    bool get_parameter(const std::string &name, std::vector<int> &out) const;
-    bool get_parameter(const std::string &name, std::vector<int64_t> &out) const;
-    bool get_parameter(const std::string &name, std::vector<double> &out) const;
-    bool get_parameter(const std::string &name, std::vector<std::string> &out) const;
-    bool get_parameter(const std::string &name, std::vector<uint8_t> &out) const;
-
-    template <typename T>
-    bool get_parameter_or(const std::string &name, T &value, const T &alternative_value) const
-    {
-      if (get_parameter(name, value)) return true;
-      value = alternative_value;
-      return false;
-    }
-
-    bool has_parameter(const std::string &name) const
-    {
-      std::lock_guard<std::mutex> lock(parameters_mutex_);
-      return parameters_.find(name) != parameters_.end();
-    }
-    void undeclare_parameter(const std::string &name)
-    {
-      std::lock_guard<std::mutex> lock(parameters_mutex_);
-      parameters_.erase(name);
-    }
-    void set_parameter(const Parameter &param)
-    {
-      {
-        std::lock_guard<std::mutex> lock(parameters_mutex_);
-        parameters_[param.get_name()] = param;
-      }
-      on_parameter_set(param);
-    }
-    std::vector<Parameter> get_parameters(const std::vector<std::string> &names) const
-    {
-      std::vector<Parameter> result;
-      result.reserve(names.size());
-      for (const auto &n : names) result.push_back(get_parameter(n));
-      return result;
-    }
-    std::vector<std::string> list_parameters(
-        const std::vector<std::string> &prefixes, uint64_t /*depth*/) const
-    {
-      std::vector<std::string> result;
-      std::lock_guard<std::mutex> lock(parameters_mutex_);
-      for (const auto &kv : parameters_)
-      {
-        if (prefixes.empty())
-        {
-          result.push_back(kv.first);
-        }
-        else
-        {
-          for (const auto &prefix : prefixes)
-          {
-            if (kv.first.size() >= prefix.size() &&
-                kv.first.substr(0, prefix.size()) == prefix)
-            {
-              result.push_back(kv.first);
-              break;
-            }
-          }
-        }
-      }
-      return result;
-    }
+#include "core/parameters.inc"
 
     std::atomic<bool> closed_{false};
     void stop_spin();
@@ -298,7 +176,6 @@ namespace lwrcl
     virtual void spin_some();
     void init_vsomeip_app(const std::string &app_name);
     void notify_spin_wakeup();
-    Parameter declare_parameter_impl(const std::string &name, const Parameter &default_param);
 
     struct RegState
     {
@@ -366,7 +243,7 @@ namespace lwrcl
 
   namespace executors
   {
-    class SingleThreadedExecutor
+    class SingleThreadedExecutor : public Executor
     {
     public:
       SingleThreadedExecutor();
@@ -392,11 +269,13 @@ namespace lwrcl
     };
 
 #if LWRCL_HAS_MULTI_EXECUTOR
-    class MultiThreadedExecutor
+    class MultiThreadedExecutor : public Executor
     {
     public:
       explicit MultiThreadedExecutor(size_t number_of_threads = 0);
-      ~MultiThreadedExecutor();
+      MultiThreadedExecutor(const ExecutorOptions &, size_t threads = 0)
+          : MultiThreadedExecutor(threads) { (void)threads; }
+      ~MultiThreadedExecutor() override;
 
       MultiThreadedExecutor(const MultiThreadedExecutor &) = delete;
       MultiThreadedExecutor &operator=(const MultiThreadedExecutor &) = delete;
@@ -448,16 +327,16 @@ namespace lwrcl
     using SharedRequest = std::shared_ptr<typename T::Request>;
     using SharedResponse = std::shared_ptr<typename T::Response>;
 
+    template <class Callback>
     Service(
         std::shared_ptr<vsomeip::application> app,
         const std::string &service_name,
-        std::function<void(SharedRequest, SharedResponse)> callback_function,
+        Callback callback_function,
         std::shared_ptr<std::mutex> node_mutex)
         : IService(),
           std::enable_shared_from_this<Service<T>>(),
           app_(std::move(app)),
           service_name_(service_name),
-          callback_function_(std::move(callback_function)),
           node_mutex_(std::move(node_mutex)),
           service_id_(someip_id::topic_to_service_id(std::string("srv/") + service_name_)),
           instance_id_(someip_id::default_instance_id()),
@@ -468,6 +347,7 @@ namespace lwrcl
       {
         throw std::invalid_argument("vsomeip application pointer must not be null");
       }
+      set_callback(std::move(callback_function));
       auto st = state_;
       app_->register_message_handler(
           service_id_, instance_id_, method_id_,
@@ -497,7 +377,42 @@ namespace lwrcl
       state_->alive.store(false, std::memory_order_release);
     }
 
+    void send_response(const rmw_request_id_t &header, const typename T::Response &response)
+    {
+      std::shared_ptr<vsomeip::message> message;
+      {
+        std::lock_guard<std::mutex> lock(pending_mutex_);
+        auto request = pending_.extract(header.sequence_number);
+        if (!request || !state_->alive.load()) throw std::runtime_error("Unknown or completed service request");
+        message = std::move(request.mapped());
+      }
+      reply(message, response);
+    }
+
   private:
+    using Immediate = std::function<void(SharedRequest, SharedResponse)>;
+    using Deferred = std::function<void(std::shared_ptr<rmw_request_id_t>, SharedRequest)>;
+    void set_callback(Immediate callback) { callback_function_ = std::move(callback); }
+    void set_callback(Deferred callback) { deferred_ = std::move(callback); }
+
+    void reply(const std::shared_ptr<vsomeip::message> &message, const typename T::Response &response)
+    {
+      if (!state_->alive.load(std::memory_order_acquire)) return;
+
+      SerializedMessage serialized_response;
+      Serialization<typename T::Response>::serialize_message(&response, &serialized_response);
+
+      auto response_payload = vsomeip::runtime::get()->create_payload();
+      const auto &raw = serialized_response.get_rcl_serialized_message();
+      response_payload->set_data(
+          reinterpret_cast<const vsomeip::byte_t *>(raw.buffer),
+          static_cast<vsomeip::length_t>(raw.length));
+
+      auto response_message = vsomeip::runtime::get()->create_response(message);
+      response_message->set_payload(response_payload);
+      app_->send(response_message);
+    }
+
     struct CallbackState
     {
       std::mutex cb_mutex;
@@ -506,7 +421,7 @@ namespace lwrcl
 
     void handle_request(const std::shared_ptr<vsomeip::message> &message)
     {
-      if (!message || !message->get_payload() || !app_ || !callback_function_) return;
+      if (!message || !message->get_payload() || !app_ || (!callback_function_ && !deferred_)) return;
       if (message->get_message_type() != vsomeip::message_type_e::MT_REQUEST) return;
 
       try
@@ -520,6 +435,22 @@ namespace lwrcl
         auto request = std::make_shared<typename T::Request>();
         Serialization<typename T::Request>::deserialize_message(&serialized_request, request.get());
 
+        if (deferred_)
+        {
+          // Keep the original SOME/IP client and session for create_response().
+          static std::atomic<int64_t> next{1};
+          auto header = std::make_shared<rmw_request_id_t>();
+          header->sequence_number = next.fetch_add(1, std::memory_order_relaxed);
+          {
+            std::lock_guard<std::mutex> lock(pending_mutex_);
+            pending_.emplace(header->sequence_number, message);
+          }
+          std::unique_lock<std::mutex> lock;
+          if (node_mutex_) lock = std::unique_lock<std::mutex>(*node_mutex_);
+          deferred_(header, request);
+          return;
+        }
+
         auto response = std::make_shared<typename T::Response>();
         {
           std::unique_lock<std::mutex> lock;
@@ -527,20 +458,7 @@ namespace lwrcl
           callback_function_(request, response);
         }
 
-        if (!state_->alive.load(std::memory_order_acquire)) return;
-
-        SerializedMessage serialized_response;
-        Serialization<typename T::Response>::serialize_message(response.get(), &serialized_response);
-
-        auto response_payload = vsomeip::runtime::get()->create_payload();
-        const auto &raw = serialized_response.get_rcl_serialized_message();
-        response_payload->set_data(
-            reinterpret_cast<const vsomeip::byte_t *>(raw.buffer),
-            static_cast<vsomeip::length_t>(raw.length));
-
-        auto response_message = vsomeip::runtime::get()->create_response(message);
-        response_message->set_payload(response_payload);
-        app_->send(response_message);
+        reply(message, *response);
       }
       catch (const std::exception &e)
       {
@@ -554,7 +472,10 @@ namespace lwrcl
 
     std::shared_ptr<vsomeip::application> app_;
     std::string service_name_;
-    std::function<void(SharedRequest, SharedResponse)> callback_function_;
+    Immediate callback_function_;
+    Deferred deferred_;
+    std::mutex pending_mutex_;
+    std::map<int64_t, std::shared_ptr<vsomeip::message>> pending_;
     std::shared_ptr<std::mutex> node_mutex_;
     vsomeip::service_t service_id_;
     vsomeip::instance_t instance_id_;
@@ -632,6 +553,7 @@ namespace lwrcl
     using SharedRequest = std::shared_ptr<typename T::Request>;
     using SharedResponse = std::shared_ptr<typename T::Response>;
     using SharedFuture = std::shared_future<SharedResponse>;
+    using PendingResponse = core::ResponsePromise<SharedResponse>;
 
     Client(
         std::shared_ptr<vsomeip::application> app,
@@ -690,7 +612,7 @@ namespace lwrcl
       }
 
       const vsomeip::session_t session_id = message->get_session();
-      std::shared_ptr<std::promise<SharedResponse>> promise = pop_pending_by_session(session_id);
+      std::shared_ptr<PendingResponse> promise = pop_pending_by_session(session_id);
       if (!promise) return;
 
       if (!message->get_payload())
@@ -743,10 +665,10 @@ namespace lwrcl
       cv_.notify_all();
     }
 
-    SharedFuture async_send_request(SharedRequest request)
+    SharedFuture async_send_request(SharedRequest request, std::function<void(SharedFuture)> callback = {})
     {
-      auto promise = std::make_shared<std::promise<SharedResponse>>();
-      auto future = promise->get_future().share();
+      auto promise = std::make_shared<PendingResponse>(std::move(callback));
+      auto future = promise->future();
 
       if (!request)
       {
@@ -786,9 +708,10 @@ namespace lwrcl
 
       vsomeip::session_t session_id = 0;
       {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         if (!state_->alive.load(std::memory_order_acquire))
         {
+          lock.unlock();
           set_promise_exception(promise, "vsomeip client is stopped");
           return future;
         }
@@ -855,7 +778,7 @@ namespace lwrcl
       std::atomic<bool> alive{true};
     };
 
-    std::shared_ptr<std::promise<SharedResponse>> pop_pending_by_session(vsomeip::session_t session_id)
+    std::shared_ptr<PendingResponse> pop_pending_by_session(vsomeip::session_t session_id)
     {
       std::lock_guard<std::mutex> lock(mutex_);
       auto it = pending_by_session_.find(session_id);
@@ -877,7 +800,7 @@ namespace lwrcl
 
     void fail_pending_requests(const std::string &msg)
     {
-      std::unordered_map<vsomeip::session_t, std::shared_ptr<std::promise<SharedResponse>>> pending;
+      std::unordered_map<vsomeip::session_t, std::shared_ptr<PendingResponse>> pending;
       {
         std::lock_guard<std::mutex> lock(mutex_);
         pending.swap(pending_by_session_);
@@ -889,7 +812,7 @@ namespace lwrcl
     }
 
     static void set_promise_exception(
-        const std::shared_ptr<std::promise<SharedResponse>> &promise, const std::string &msg)
+        const std::shared_ptr<PendingResponse> &promise, const std::string &msg)
     {
       if (!promise) return;
       try { promise->set_exception(std::make_exception_ptr(std::runtime_error(msg))); }
@@ -906,7 +829,7 @@ namespace lwrcl
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     vsomeip::session_t next_session_id_{1};
-    std::unordered_map<vsomeip::session_t, std::shared_ptr<std::promise<SharedResponse>>> pending_by_session_;
+    std::unordered_map<vsomeip::session_t, std::shared_ptr<PendingResponse>> pending_by_session_;
   };
 
   template <typename DurationT = std::chrono::nanoseconds>

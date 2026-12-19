@@ -291,10 +291,7 @@ set(COMMON_MESSAGE_LIBS std_msgs sensor_msgs geometry_msgs builtin_interfaces ro
 if(DDS_BACKEND STREQUAL "fastdds" OR DDS_BACKEND STREQUAL "cyclonedds" OR DDS_BACKEND STREQUAL "rtidds" OR DDS_BACKEND STREQUAL "zenoh")
     list(APPEND COMMON_MESSAGE_LIBS fixedsized_msgs)
 endif()
-# Zenoh: rclcpp.hpp includes the generated rcl_interfaces messages (parameter API), as rclcpp does.
-if(DDS_BACKEND STREQUAL "zenoh")
-    list(APPEND COMMON_MESSAGE_LIBS rcl_interfaces)
-endif()
+list(APPEND COMMON_MESSAGE_LIBS rcl_interfaces)
 
 set(COMMON_LIBS ${DDS_LIBRARIES} ${COMMON_MESSAGE_LIBS} lwrcl yaml-cpp gtest gtest_main)
 
@@ -386,22 +383,27 @@ add_lwrcl_test(test_qos_presets           src/test_qos_presets.cpp)
 # Simulation time: use_sim_time + /clock
 add_lwrcl_test(test_sim_time              src/test_sim_time.cpp)
 
+# These integration tests create dynamic topic names. Adaptive AUTOSAR
+# requires each service and topic to be in its deployment manifest.
+if(DDS_BACKEND MATCHES "^(fastdds|cyclonedds|vsomeip|zenoh)$")
+    add_lwrcl_test(test_parameter_services src/test_parameter_services.cpp)
+    add_lwrcl_test(test_lifecycle src/test_lifecycle.cpp)
+    target_link_libraries(test_lifecycle PRIVATE lifecycle_msgs)
+    add_lwrcl_test(test_action src/test_action.cpp)
+    target_link_libraries(test_action PRIVATE std_srvs action_msgs example_interfaces unique_identifier_msgs)
+
+    add_library(test_component_lib MODULE src/test_component_lib.cpp)
+    target_link_libraries(test_component_lib PRIVATE ${DDS_LIBRARIES} ${COMMON_MESSAGE_LIBS} lwrcl)
+    add_lwrcl_test(test_component_loading src/test_component_loading.cpp)
+    target_link_libraries(test_component_loading PRIVATE ${CMAKE_DL_LIBS})
+    target_compile_definitions(test_component_loading PRIVATE LWRCL_TEST_COMPONENT_LIB="$<TARGET_FILE:test_component_lib>")
+    add_dependencies(test_component_loading test_component_lib)
+endif()
+
 # rclcpp API conformance (the same source also builds against real rclcpp)
 if(DDS_BACKEND STREQUAL "zenoh")
     add_lwrcl_test(test_rclcpp_conformance src/test_rclcpp_conformance.cpp)
     target_link_libraries(test_rclcpp_conformance PRIVATE std_srvs rcl_interfaces)
-    # rclcpp parameter services, /parameter_events, parameter clients and event handler
-    add_lwrcl_test(test_parameter_services src/test_parameter_services.cpp)
-    target_link_libraries(test_parameter_services PRIVATE rcl_interfaces)
-    # rclcpp_lifecycle (header-only LifecycleNode; lifecycle_msgs types)
-    add_lwrcl_test(test_lifecycle src/test_lifecycle.cpp)
-    target_link_libraries(test_lifecycle PRIVATE lifecycle_msgs)
-    # rclcpp_action (header-only; action_msgs/example_interfaces types) and deferred service responses
-    add_lwrcl_test(test_action src/test_action.cpp)
-    target_link_libraries(test_action PRIVATE std_srvs action_msgs example_interfaces unique_identifier_msgs)
-    # Node interfaces, sub-nodes, rclcpp_components (a component library loaded with dlopen)
-    add_library(test_component_lib MODULE src/test_component_lib.cpp)
-    target_link_libraries(test_component_lib PRIVATE ${DDS_LIBRARIES} ${COMMON_MESSAGE_LIBS} lwrcl)
     add_lwrcl_test(test_node_interfaces src/test_node_interfaces.cpp)
     target_link_libraries(test_node_interfaces PRIVATE lifecycle_msgs ${CMAKE_DL_LIBS})
     target_compile_definitions(test_node_interfaces PRIVATE LWRCL_TEST_COMPONENT_LIB="$<TARGET_FILE:test_component_lib>")
@@ -416,6 +418,7 @@ endif()
 # ============================================================================
 # 19. Normal ROS-compatible publish/subscribe API
 add_lwrcl_test(test_zero_copy             src/test_zero_copy.cpp)
+target_link_libraries(test_zero_copy PRIVATE fixedsized_msgs)
 
 if(DDS_BACKEND STREQUAL "cyclonedds")
     # 20. iceoryx SHM path with fixed-size messages and normal API

@@ -57,6 +57,6 @@ for mode in "${modes[@]}"; do
     echo "Building $name"
     "${CXX:-g++}" -O2 -DNDEBUG -std=c++17 -pthread "${flags[@]}" \
         -I"$prefix/include" -I"$dds/include" "$here/src/delivery.cpp" \
-        -L"$prefix/lib" -L"$dds/lib" -Wl,-rpath-link,"$prefix/lib:$dds/lib${ice:+:$ice/lib}" "$runtime" "${messages[@]}" -lbuiltin_interfaces \
+        -L"$prefix/lib" -L"$dds/lib" -Wl,-rpath-link,"$prefix/lib:$dds/lib${ice:+:$ice/lib}" "$runtime" "${messages[@]}" -lbuiltin_interfaces -lrcl_interfaces \
         "${extra[@]}" -lyaml-cpp -o "$out/$name"
 done

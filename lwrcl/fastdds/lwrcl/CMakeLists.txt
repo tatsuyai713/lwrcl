@@ -21,6 +21,7 @@ install(TARGETS ${PROJECT_NAME}
 install(FILES
   include/lwrcl.hpp
   include/fast_dds_header.hpp
+  include/parameter_type_support.hpp
   include/publisher.hpp
   include/subscription.hpp
   DESTINATION include)

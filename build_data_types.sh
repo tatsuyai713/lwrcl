@@ -14,6 +14,10 @@ else
     JOBS=4
 fi
 BREW_PREFIX="$(brew --prefix 2>/dev/null || true)"
+# The Cyclone IDL umbrella generator uses GNU sed addresses and in-place edits.
+if [[ -n "$BREW_PREFIX" && -x "$BREW_PREFIX/opt/gnu-sed/libexec/gnubin/sed" ]]; then
+    export PATH="$BREW_PREFIX/opt/gnu-sed/libexec/gnubin:$PATH"
+fi
 
 ensure_dir() {
     local dir="$1"

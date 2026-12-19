@@ -14,8 +14,6 @@ target_include_directories(${PROJECT_NAME} BEFORE PUBLIC
 )
 
 target_link_libraries(${PROJECT_NAME} PUBLIC ${DDS_LIBRARIES})
-# The parameter API uses the generated rcl_interfaces messages (rclcpp.hpp includes them).
-target_link_libraries(${PROJECT_NAME} PUBLIC rcl_interfaces)
 
 install(TARGETS ${PROJECT_NAME}
         LIBRARY DESTINATION lib

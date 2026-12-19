@@ -94,7 +94,7 @@ Graph queries (Zenoh, Native and the DDS fallback):
 
 Parameter operations:
 
-Zenoh and Native follow rclcpp (the other backends keep the earlier, smaller API):
+The following local parameter operations share one implementation on all full LWRCL backends, starting with `light`.
 
 - `declare_parameters<T>(namespace, {name: default, ...})` (declares `namespace.name`, as rclcpp)
 - `declare_parameter(name, default[, descriptor, ignore_override])` and the typed
@@ -114,7 +114,7 @@ Zenoh and Native follow rclcpp (the other backends keep the earlier, smaller API
   `ParameterValue`, `ParameterEvent`, `srv/ListParameters`, `DescribeParameters`, `GetParameters`,
   `GetParameterTypes`, `SetParameters`, `SetParametersAtomically`) are the generated `rcl_interfaces`
   classes of the data types package (Jazzy IDL), as in rclcpp: `rclcpp.hpp` includes them and programs
-  link `rcl_interfaces` (the Zenoh and Native `lwrcl` CMake targets do so publicly). LWRCL defines no
+  link `rcl_interfaces` (the runtime CMake targets link it publicly). LWRCL defines no
   message type of its own; the only LWRCL-specific struct is Native's internal multiplexed parameter
   call (`core/parameter_wire.hpp`), which carries the CDR of those generated requests and responses
 - `add_on_set_parameters_callback`, `add_pre_set_parameters_callback`,
@@ -371,7 +371,23 @@ The per-area programs in `test/src/rclcpp_conformance/*.cpp` extend this; each o
 against real rclcpp Jazzy. `run.sh` additionally runs `interop_*.sh` against real ROS 2 nodes
 (rmw_zenoh_cpp) on a private router.
 
-### Coverage (Zenoh and Native; other backends unchanged unless noted)
+### Backend and profile coverage
+
+The parameter callbacks and constraints in section 4.1 work in every profile.
+In `all`, Zenoh and Native start parameter services and events by default. On
+DDS and SOME/IP transports select `NodeOptions().start_parameter_services(true)`
+and `.start_parameter_event_publisher(true)` independently. The latter creates
+a publisher on the first change. Service clients do not need either setting.
+
+From `basic` onward the lifecycle, component and action headers use the same
+node API. Fast DDS, Cyclone DDS and vsomeip have integration tests for these
+features and remote parameters between LWRCL nodes. The DDS request/reply
+transport uses FIFO order, without per-client wire correlation. Use one client
+per service. On vsomeip use separate nodes for client and server. Adaptive
+AUTOSAR requires manifest entries for all endpoints. RTI DDS has not been
+verified. The ROS 2 interop column below applies only to Zenoh.
+
+### Zenoh and Native coverage
 
 | Area (header) | Zenoh | Native | Interop with ROS 2 (Zenoh) | Notes |
 |---|---|---|---|---|

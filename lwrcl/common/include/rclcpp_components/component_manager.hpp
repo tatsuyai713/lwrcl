@@ -1,4 +1,4 @@
-// rclcpp_components::ComponentManager (Zenoh and Native backends).
+// rclcpp_components::ComponentManager.
 //
 // Supported as in rclcpp: get_component_resources() reads the ament index entries that
 // rclcpp_components_register_nodes() installs (<prefix>/share/ament_index/resource_index/

@@ -22,6 +22,10 @@
 #include "example_interfaces/action/fibonacci.hpp"
 #include "std_srvs/srv/trigger.hpp"
 
+#ifdef LWRCL_FAST_DDS_HEADER_HPP_
+LWRCL_FASTDDS_REGISTER_ACTION(example_interfaces::action::Fibonacci);
+#endif
+
 using namespace std::chrono_literals;
 
 namespace test_action
@@ -71,6 +75,15 @@ protected:
     if (rclcpp::ok()) rclcpp::shutdown();
   }
   static std::string suffix() { return std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()); }
+  static rclcpp::Node::SharedPtr client_for(const rclcpp::Node::SharedPtr &server)
+  {
+#ifdef LWRCL_BACKEND_VSOMEIP
+    // SOME/IP registers a single handler per method and application.
+    return std::make_shared<rclcpp::Node>("action_client_" + suffix());
+#else
+    return server;
+#endif
+  }
   template <typename Pred>
   static bool spin_until(const rclcpp::Node::SharedPtr &node, Pred pred, std::chrono::milliseconds timeout = 5000ms)
   {
@@ -98,7 +111,8 @@ TEST_F(ActionTest, DeferredServiceResponse)
         std::lock_guard<std::mutex> lock(mutex);
         pending = header;
       });
-  auto client = node->create_client<std_srvs::srv::Trigger>(name);
+  auto client_node = client_for(node);
+  auto client = client_node->create_client<std_srvs::srv::Trigger>(name);
   ASSERT_TRUE(client->wait_for_service(5s));
   auto future = client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>());
   ASSERT_TRUE(spin_until(node, [&] { std::lock_guard<std::mutex> lock(mutex); return pending != nullptr; }));
@@ -131,7 +145,8 @@ TEST_F(ActionTest, GoalFeedbackResultCancel)
         std::lock_guard<std::mutex> lock(mutex);
         accepted = handle;
       });
-  auto client = rclcpp_action::create_client<Fibonacci>(node, name);
+  auto client_node = client_for(node);
+  auto client = rclcpp_action::create_client<Fibonacci>(client_node, name);
   ASSERT_TRUE(client->wait_for_action_server(5s));
 
   Fibonacci::Goal goal;

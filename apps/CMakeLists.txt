@@ -30,6 +30,8 @@ if(DDS_BACKEND STREQUAL "native")
     return()
 endif()
 
+link_libraries(rcl_interfaces)
+
 if(APPLE)
     set(CMAKE_MACOSX_RPATH ON)
     set(CMAKE_BUILD_WITH_INSTALL_RPATH OFF)
@@ -312,7 +314,7 @@ elseif(DDS_BACKEND STREQUAL "zenoh")
     link_directories(${ZENOH_PREFIX}/lib)
 
     # rclcpp.hpp includes the generated rcl_interfaces messages (parameter API).
-    set(DDS_LIBRARIES zenohcxx::zenohc lwrcl_cdr rcl_interfaces CACHE INTERNAL "Transport + CDR link libraries")
+    set(DDS_LIBRARIES zenohcxx::zenohc lwrcl_cdr CACHE INTERNAL "Transport + CDR link libraries")
 
     add_subdirectory(lwrcl_example)
 

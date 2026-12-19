@@ -1,4 +1,4 @@
-// rclcpp parameter infrastructure on LWRCL (Zenoh): the generated rcl_interfaces classes carry
+// rclcpp parameter infrastructure on LWRCL: the generated rcl_interfaces classes carry
 // Jazzy's type hashes, the parameter services answer Sync/AsyncParametersClient, changes reach
 // ParameterEventHandler, and undeclared parameters follow rclcpp (allow_undeclared_parameters).
 #include <gtest/gtest.h>
@@ -26,6 +26,7 @@ protected:
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 };
 
+#ifndef LWRCL_MIDDLEWARE_NODE
 TEST_F(ParameterServicesTest, GeneratedTypesHaveJazzyTypeHashes)
 {
   // The parameter services and /parameter_events use the generated rcl_interfaces classes; the hashes
@@ -48,6 +49,7 @@ TEST_F(ParameterServicesTest, GeneratedTypesHaveJazzyTypeHashes)
             "RIHS01_0e192ef259c07fc3c07a13191d27002222e65e00ccec653ca05e856f79285fcd");
 }
 
+#endif
 TEST_F(ParameterServicesTest, UndeclaredParametersFollowRclcpp)
 {
   auto strict = rclcpp::Node::make_shared("ps_strict");
@@ -73,7 +75,8 @@ TEST_F(ParameterServicesTest, ListDepthAndPrefixes)
 
 TEST_F(ParameterServicesTest, ServicesAndEvents)
 {
-  auto server = rclcpp::Node::make_shared("ps_server", "/ps");
+  auto server = rclcpp::Node::make_shared("ps_server", "/ps",
+      rclcpp::NodeOptions().start_parameter_services(true).start_parameter_event_publisher(true));
   server->declare_parameter("speed", 1);
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(server);

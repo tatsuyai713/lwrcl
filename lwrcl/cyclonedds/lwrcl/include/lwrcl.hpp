@@ -30,6 +30,8 @@
 #include "clock_time_duration.hpp"
 #include "logger.hpp"
 #include "parameter.hpp"
+#include "core/middleware_node.hpp"
+#include <unordered_map>
 #include "publisher.hpp"
 #include "qos.hpp"
 #include "rate.hpp"
@@ -65,43 +67,9 @@ namespace lwrcl
   public:
     using SharedPtr = std::shared_ptr<Node>;
 
-    struct NodeOptions
-    {
-      bool use_intra_process_comms_ = false;
-      bool start_parameter_services_ = true;
-      bool start_parameter_event_publisher_ = true;
-      bool allow_undeclared_parameters_ = false;
-      bool automatically_declare_parameters_from_overrides_ = false;
+    SharedPtr get_node_base_interface() { return shared_from_this(); }
 
-      NodeOptions &set_use_intra_process_comms(bool value) { use_intra_process_comms_ = value; return *this; }
-      NodeOptions &use_intra_process_comms(bool value) { use_intra_process_comms_ = value; return *this; }
-      bool use_intra_process_comms() const { return use_intra_process_comms_; }
-
-      NodeOptions &set_allow_undeclared_parameters(bool value) { allow_undeclared_parameters_ = value; return *this; }
-      NodeOptions &allow_undeclared_parameters(bool value) { allow_undeclared_parameters_ = value; return *this; }
-      bool allow_undeclared_parameters() const { return allow_undeclared_parameters_; }
-
-      NodeOptions &start_parameter_services(bool value) { start_parameter_services_ = value; return *this; }
-      bool start_parameter_services() const { return start_parameter_services_; }
-
-      NodeOptions &start_parameter_event_publisher(bool value) { start_parameter_event_publisher_ = value; return *this; }
-      bool start_parameter_event_publisher() const { return start_parameter_event_publisher_; }
-
-      NodeOptions &automatically_declare_parameters_from_overrides(bool value) { automatically_declare_parameters_from_overrides_ = value; return *this; }
-      bool automatically_declare_parameters_from_overrides() const { return automatically_declare_parameters_from_overrides_; }
-
-      // Parameter values that take precedence over the params file and
-      // command line, e.g. {Parameter("use_sim_time", true)}.
-      NodeOptions &parameter_overrides(const std::vector<Parameter> &value)
-      {
-        parameter_overrides_ = value;
-        return *this;
-      }
-      const std::vector<Parameter> &parameter_overrides() const { return parameter_overrides_; }
-
-    private:
-      std::vector<Parameter> parameter_overrides_;
-    };
+#include "core/node_options.inc"
 
     std::shared_ptr<dds::domain::DomainParticipant> get_participant() const;
     // As rclcpp: C strings that stay valid for the life of the node.
@@ -134,9 +102,8 @@ namespace lwrcl
 
     friend class core::NodeEntities<Node, Service, Client>;
 
-    template <typename T>
-    std::shared_ptr<Service<T>> make_transport_service(const std::string &resolved,
-        std::function<void(std::shared_ptr<typename T::Request>, std::shared_ptr<typename T::Response>)> callback_function)
+    template <typename T, typename Callback>
+    std::shared_ptr<Service<T>> make_transport_service(const std::string &resolved, Callback callback_function)
     {
       return std::make_shared<Service<T>>(
           participant_, resolved, std::move(callback_function), callback_mutex_);
@@ -193,96 +160,7 @@ namespace lwrcl
     Node(Node &&) = delete;
     Node &operator=(Node &&) = delete;
 
-    void set_parameters(const std::vector<std::shared_ptr<ParameterBase>> &parameters);
-    void set_parameters(const std::vector<Parameter> &parameters);
-    bool declare_parameter(const std::string &name, const bool &default_value);
-    int declare_parameter(const std::string &name, const int &default_value);
-    int64_t declare_parameter(const std::string &name, const int64_t &default_value);
-    double declare_parameter(const std::string &name, const double &default_value);
-    std::string declare_parameter(const std::string &name, const std::string &default_value);
-    std::string declare_parameter(const std::string &name, const char *default_value);
-    std::vector<bool> declare_parameter(const std::string &name, const std::vector<bool> &default_value);
-    std::vector<int> declare_parameter(const std::string &name, const std::vector<int> &default_value);
-    std::vector<int64_t> declare_parameter(const std::string &name, const std::vector<int64_t> &default_value);
-    std::vector<double> declare_parameter(const std::string &name, const std::vector<double> &default_value);
-    std::vector<std::string> declare_parameter(const std::string &name, const std::vector<std::string> &default_value);
-    std::vector<uint8_t> declare_parameter(const std::string &name, const std::vector<uint8_t> &default_value);
-
-    template <typename T>
-    T declare_parameter(const std::string &name) { return declare_parameter(name, T{}); }
-
-    Parameter get_parameter(const std::string &name) const;
-    bool get_parameter(const std::string &name, bool &bool_data) const;
-    bool get_parameter(const std::string &name, int &int_data) const;
-    bool get_parameter(const std::string &name, int64_t &int_data) const;
-    bool get_parameter(const std::string &name, double &double_data) const;
-    bool get_parameter(const std::string &name, std::string &string_data) const;
-    bool get_parameter(const std::string &name, std::vector<bool> &out) const;
-    bool get_parameter(const std::string &name, std::vector<int> &out) const;
-    bool get_parameter(const std::string &name, std::vector<int64_t> &out) const;
-    bool get_parameter(const std::string &name, std::vector<double> &out) const;
-    bool get_parameter(const std::string &name, std::vector<std::string> &out) const;
-    bool get_parameter(const std::string &name, std::vector<uint8_t> &out) const;
-
-    template <typename T>
-    bool get_parameter_or(const std::string &name, T &value, const T &alternative_value) const
-    {
-      if (get_parameter(name, value)) return true;
-      value = alternative_value;
-      return false;
-    }
-
-    bool has_parameter(const std::string &name) const
-    {
-      std::lock_guard<std::mutex> lock(parameters_mutex_);
-      return parameters_.find(name) != parameters_.end();
-    }
-    void undeclare_parameter(const std::string &name)
-    {
-      std::lock_guard<std::mutex> lock(parameters_mutex_);
-      parameters_.erase(name);
-    }
-    void set_parameter(const Parameter &param)
-    {
-      {
-        std::lock_guard<std::mutex> lock(parameters_mutex_);
-        parameters_[param.get_name()] = param;
-      }
-      on_parameter_set(param);
-    }
-    std::vector<Parameter> get_parameters(const std::vector<std::string> &names) const
-    {
-      std::vector<Parameter> result;
-      result.reserve(names.size());
-      for (const auto &n : names) result.push_back(get_parameter(n));
-      return result;
-    }
-    std::vector<std::string> list_parameters(
-        const std::vector<std::string> &prefixes, uint64_t /*depth*/) const
-    {
-      std::vector<std::string> result;
-      std::lock_guard<std::mutex> lock(parameters_mutex_);
-      for (const auto &kv : parameters_)
-      {
-        if (prefixes.empty())
-        {
-          result.push_back(kv.first);
-        }
-        else
-        {
-          for (const auto &prefix : prefixes)
-          {
-            if (kv.first.size() >= prefix.size() &&
-                kv.first.substr(0, prefix.size()) == prefix)
-            {
-              result.push_back(kv.first);
-              break;
-            }
-          }
-        }
-      }
-      return result;
-    }
+#include "core/parameters.inc"
 
     std::atomic<bool> closed_{false};
     void stop_spin();
@@ -301,7 +179,6 @@ namespace lwrcl
     virtual void spin();
     virtual void spin_some();
     void notify_spin_wakeup();
-    Parameter declare_parameter_impl(const std::string &name, const Parameter &default_param);
 
     std::shared_ptr<dds::domain::DomainParticipant> participant_;
     std::shared_ptr<std::mutex> callback_mutex_;
@@ -357,7 +234,7 @@ namespace lwrcl
 
   namespace executors
   {
-    class SingleThreadedExecutor
+    class SingleThreadedExecutor : public Executor
     {
     public:
       SingleThreadedExecutor();
@@ -383,11 +260,13 @@ namespace lwrcl
     };
 
 #if LWRCL_HAS_MULTI_EXECUTOR
-    class MultiThreadedExecutor
+    class MultiThreadedExecutor : public Executor
     {
     public:
       explicit MultiThreadedExecutor(size_t number_of_threads = 0);
-      ~MultiThreadedExecutor();
+      MultiThreadedExecutor(const ExecutorOptions &, size_t threads = 0)
+          : MultiThreadedExecutor(threads) { (void)threads; }
+      ~MultiThreadedExecutor() override;
 
       MultiThreadedExecutor(const MultiThreadedExecutor &) = delete;
       MultiThreadedExecutor &operator=(const MultiThreadedExecutor &) = delete;
@@ -431,125 +310,7 @@ namespace lwrcl
     IService() = default;
   };
 
-  template <typename T>
-  class Service : public IService, public std::enable_shared_from_this<Service<T>>
-  {
-  public:
-    using SharedPtr = std::shared_ptr<Service>;
-    using SharedRequest = std::shared_ptr<typename T::Request>;
-    using SharedResponse = std::shared_ptr<typename T::Response>;
-
-    Service(
-        std::shared_ptr<dds::domain::DomainParticipant> participant_owner,
-        const std::string &service_name,
-        std::function<void(SharedRequest, SharedResponse)> callback_function,
-        std::shared_ptr<std::mutex> node_mutex)
-        : IService(),
-          std::enable_shared_from_this<Service<T>>(),
-          participant_owner_(std::move(participant_owner)),
-          participant_(participant_owner_.get()),
-          service_name_(service_name),
-          callback_function_(std::move(callback_function)),
-          request_topic_name_(service_name_ + "_Request"),
-          response_topic_name_(service_name_ + "_Response"),
-          stopped_(false)
-    {
-      init_entities(std::move(node_mutex));
-    }
-
-    Service(
-        dds::domain::DomainParticipant *participant,
-        const std::string &service_name,
-        std::function<void(SharedRequest, SharedResponse)> callback_function,
-        std::shared_ptr<std::mutex> node_mutex)
-        : IService(),
-          std::enable_shared_from_this<Service<T>>(),
-          participant_owner_(nullptr),
-          participant_(participant),
-          service_name_(service_name),
-          callback_function_(std::move(callback_function)),
-          request_topic_name_(service_name_ + "_Request"),
-          response_topic_name_(service_name_ + "_Response"),
-          stopped_(false)
-    {
-      init_entities(std::move(node_mutex));
-    }
-
-    ~Service() override { stop(); }
-
-    Service(const Service &) = delete;
-    Service &operator=(const Service &) = delete;
-    Service(Service &&) = delete;
-    Service &operator=(Service &&) = delete;
-
-    void stop() override
-    {
-      if (stopped_.exchange(true, std::memory_order_acq_rel)) return;
-      std::shared_ptr<Subscription<typename T::Request>> sub;
-      std::shared_ptr<Publisher<typename T::Response>> pub;
-      {
-        std::lock_guard<std::mutex> lock(entity_mutex_);
-        sub = std::move(subscription_);
-        pub = std::move(publisher_);
-      }
-      if (sub) sub->stop();
-    }
-
-  private:
-    void init_entities(std::shared_ptr<std::mutex> node_mutex)
-    {
-      RMWQoSProfile rmw_qos_profile_services = rmw_qos_profile_services_default;
-      QoS service_qos(KeepLast(10), rmw_qos_profile_services);
-
-      if (participant_owner_)
-      {
-        publisher_ = std::make_shared<Publisher<typename T::Response>>(
-            participant_owner_, std::string("rp/") + response_topic_name_, service_qos);
-      }
-      else
-      {
-        publisher_ = std::make_shared<Publisher<typename T::Response>>(
-            participant_, std::string("rp/") + response_topic_name_, service_qos);
-      }
-
-      auto req_cb = [this](SharedRequest request) {
-        if (stopped_.load(std::memory_order_acquire) || !callback_function_) return;
-        auto response = std::make_shared<typename T::Response>();
-        callback_function_(request, response);
-        std::shared_ptr<Publisher<typename T::Response>> pub;
-        {
-          std::lock_guard<std::mutex> lock(entity_mutex_);
-          pub = publisher_;
-        }
-        if (!stopped_.load(std::memory_order_acquire) && pub) pub->publish(response);
-      };
-
-      auto mutex_to_use = node_mutex ? std::move(node_mutex) : std::make_shared<std::mutex>();
-      if (participant_owner_)
-      {
-        subscription_ = std::make_shared<Subscription<typename T::Request>>(
-            participant_owner_, std::string("rp/") + request_topic_name_, service_qos,
-            std::move(req_cb), std::move(mutex_to_use));
-      }
-      else
-      {
-        subscription_ = std::make_shared<Subscription<typename T::Request>>(
-            participant_, std::string("rp/") + request_topic_name_, service_qos,
-            std::move(req_cb), std::move(mutex_to_use));
-      }
-    }
-
-    std::shared_ptr<dds::domain::DomainParticipant> participant_owner_;
-    dds::domain::DomainParticipant *participant_;
-    std::string service_name_;
-    std::function<void(SharedRequest, SharedResponse)> callback_function_;
-    std::mutex entity_mutex_;
-    std::shared_ptr<Publisher<typename T::Response>> publisher_;
-    std::shared_ptr<Subscription<typename T::Request>> subscription_;
-    std::string request_topic_name_;
-    std::string response_topic_name_;
-    std::atomic<bool> stopped_;
-  };
+#include "core/dds_service.inc"
 
   class IClient
   {
@@ -613,200 +374,7 @@ namespace lwrcl
     std::shared_future<std::shared_ptr<T>> future_;
   };
 
-  template <typename T>
-  class Client : public IClient, public std::enable_shared_from_this<Client<T>>
-  {
-  public:
-    using SharedPtr = std::shared_ptr<Client>;
-    using SharedRequest = std::shared_ptr<typename T::Request>;
-    using SharedResponse = std::shared_ptr<typename T::Response>;
-    using SharedFuture = std::shared_future<SharedResponse>;
-
-    Client(
-        std::shared_ptr<dds::domain::DomainParticipant> participant_owner,
-        const std::string &service_name,
-        std::shared_ptr<std::mutex> node_mutex)
-        : IClient(),
-          std::enable_shared_from_this<Client<T>>(),
-          participant_owner_(std::move(participant_owner)),
-          participant_(participant_owner_.get()),
-          service_name_(service_name),
-          request_topic_name_(service_name_ + "_Request"),
-          response_topic_name_(service_name_ + "_Response"),
-          stopped_(false)
-    {
-      init_entities(std::move(node_mutex));
-    }
-
-    Client(
-        dds::domain::DomainParticipant *participant,
-        const std::string &service_name,
-        std::shared_ptr<std::mutex> node_mutex)
-        : IClient(),
-          std::enable_shared_from_this<Client<T>>(),
-          participant_owner_(nullptr),
-          participant_(participant),
-          service_name_(service_name),
-          request_topic_name_(service_name_ + "_Request"),
-          response_topic_name_(service_name_ + "_Response"),
-          stopped_(false)
-    {
-      init_entities(std::move(node_mutex));
-    }
-
-    ~Client() override { stop(); }
-
-    Client(const Client &) = delete;
-    Client &operator=(const Client &) = delete;
-    Client(Client &&) = delete;
-    Client &operator=(Client &&) = delete;
-
-    void handle_response(SharedResponse response)
-    {
-      if (stopped_.load(std::memory_order_acquire)) return;
-      std::shared_ptr<std::promise<SharedResponse>> promise;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!response_promises_.empty())
-        {
-          promise = std::move(response_promises_.front());
-          response_promises_.pop();
-        }
-      }
-      if (promise) promise->set_value(std::move(response));
-    }
-
-    void stop() override
-    {
-      if (stopped_.exchange(true, std::memory_order_acq_rel)) return;
-      std::shared_ptr<Subscription<typename T::Response>> sub;
-      std::shared_ptr<Publisher<typename T::Request>> pub;
-      std::queue<std::shared_ptr<std::promise<SharedResponse>>> pending;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        sub = std::move(subscription_);
-        pub = std::move(publisher_);
-        pending.swap(response_promises_);
-      }
-      if (sub) sub->stop();
-      while (!pending.empty())
-      {
-        try
-        {
-          pending.front()->set_exception(
-              std::make_exception_ptr(std::runtime_error("Client stopped before response received")));
-        }
-        catch (...) {}
-        pending.pop();
-      }
-    }
-
-    SharedFuture async_send_request(SharedRequest request)
-    {
-      auto promise = std::make_shared<std::promise<SharedResponse>>();
-      auto future = promise->get_future().share();
-
-      if (!request)
-      {
-        promise->set_exception(std::make_exception_ptr(std::invalid_argument("Request pointer is null")));
-        return future;
-      }
-
-      std::shared_ptr<Publisher<typename T::Request>> pub;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (stopped_.load(std::memory_order_acquire) || !publisher_)
-        {
-          promise->set_exception(std::make_exception_ptr(std::runtime_error("Client is stopped")));
-          return future;
-        }
-        pub = publisher_;
-        response_promises_.push(promise);
-      }
-
-      try
-      {
-        pub->publish(request);
-      }
-      catch (...)
-      {
-        promise->set_exception(std::current_exception());
-      }
-
-      return future;
-    }
-
-    template <typename DurationT = std::chrono::nanoseconds>
-    bool wait_for_service(const DurationT &timeout = std::chrono::nanoseconds(-1))
-    {
-      const auto timeout_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(timeout);
-      const bool infinite = timeout_ns.count() < 0;
-      const auto end_time = infinite
-                                ? std::chrono::steady_clock::time_point::max()
-                                : (std::chrono::steady_clock::now() + timeout_ns);
-
-      while (ok() && !stopped_.load(std::memory_order_acquire))
-      {
-        if (service_is_ready()) return true;
-        if (!infinite && std::chrono::steady_clock::now() >= end_time) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-      }
-      return service_is_ready();
-    }
-
-    bool service_is_ready() const
-    {
-      if (stopped_.load(std::memory_order_acquire)) return false;
-      std::lock_guard<std::mutex> lock(mutex_);
-      return publisher_ && subscription_ &&
-             publisher_->get_subscriber_count() > 0 &&
-             subscription_->get_publisher_count() > 0;
-    }
-
-  private:
-    void init_entities(std::shared_ptr<std::mutex> node_mutex)
-    {
-      RMWQoSProfile rmw_qos_profile_services = rmw_qos_profile_services_default;
-      QoS client_qos(KeepLast(10), rmw_qos_profile_services);
-
-      if (participant_owner_)
-      {
-        publisher_ = std::make_shared<Publisher<typename T::Request>>(
-            participant_owner_, std::string("rp/") + request_topic_name_, client_qos);
-      }
-      else
-      {
-        publisher_ = std::make_shared<Publisher<typename T::Request>>(
-            participant_, std::string("rp/") + request_topic_name_, client_qos);
-      }
-
-      auto resp_cb = [this](SharedResponse resp) { handle_response(std::move(resp)); };
-      auto mutex_to_use = node_mutex ? std::move(node_mutex) : std::make_shared<std::mutex>();
-      if (participant_owner_)
-      {
-        subscription_ = std::make_shared<Subscription<typename T::Response>>(
-            participant_owner_, std::string("rp/") + response_topic_name_, client_qos,
-            std::function<void(SharedResponse)>(std::move(resp_cb)), std::move(mutex_to_use));
-      }
-      else
-      {
-        subscription_ = std::make_shared<Subscription<typename T::Response>>(
-            participant_, std::string("rp/") + response_topic_name_, client_qos,
-            std::function<void(SharedResponse)>(std::move(resp_cb)), std::move(mutex_to_use));
-      }
-    }
-
-    std::shared_ptr<dds::domain::DomainParticipant> participant_owner_;
-    dds::domain::DomainParticipant *participant_;
-    std::string service_name_;
-    std::queue<std::shared_ptr<std::promise<SharedResponse>>> response_promises_;
-    std::shared_ptr<Publisher<typename T::Request>> publisher_;
-    std::shared_ptr<Subscription<typename T::Response>> subscription_;
-    std::string request_topic_name_;
-    std::string response_topic_name_;
-    mutable std::mutex mutex_;
-    std::atomic<bool> stopped_;
-  };
+#include "core/dds_client.inc"
 
   template <typename DurationT = std::chrono::nanoseconds>
   FutureReturnCode spin_until_future_complete(

@@ -1,6 +1,9 @@
 #include "core/names.hpp"
 #include "core/executor.hpp"
 #include "lwrcl.hpp"
+#if LWRCL_HAS_PARAMETER_SERVICES
+#include "core/parameter_msg.hpp"
+#endif
 #if LWRCL_HAS_SIM_TIME
 #include "sim_time_support.hpp"
 #endif
@@ -221,8 +224,10 @@ namespace lwrcl
     {
       throw std::runtime_error("Failed to create RTI DDS DomainParticipant: " + std::string(e.what()));
     }
-    register_active_node(this);
+    init_parameter_overrides();
     init_sim_time();
+    start_parameter_infrastructure();
+    register_active_node(this);
   }
 
   Node::Node(int domain_id) : Node(domain_id, "lwrcl_default_node", "", NodeOptions()) {}
@@ -254,8 +259,10 @@ namespace lwrcl
     {
       throw std::invalid_argument("DomainParticipant shared_ptr must not be null");
     }
-    register_active_node(this);
+    init_parameter_overrides();
     init_sim_time();
+    start_parameter_infrastructure();
+    register_active_node(this);
   }
 
   Node::~Node()
@@ -470,6 +477,7 @@ namespace lwrcl
   void Node::shutdown()
   {
     if (closed_.exchange(true, std::memory_order_acq_rel)) return;
+    stop_parameter_infrastructure();
     clock_->set_ros_time_update_callback(nullptr);
     {
       std::shared_ptr<void> sim_time_source;
@@ -513,213 +521,9 @@ namespace lwrcl
   // -------------------------------------------------------------------------
   // Parameter methods
   // -------------------------------------------------------------------------
-  Parameter Node::declare_parameter_impl(const std::string &name, const Parameter &default_param)
-  {
-    const std::string fq_name = get_fully_qualified_name();
-    const std::string node_name = get_name();
+#include "local_parameters.inc"
+#include "parameter_runtime.inc"
 
-    Parameter override_param;
-    const bool overridden = find_parameter_override(
-        node_options_.parameter_overrides(), fq_name, node_name, name, override_param);
-
-    std::lock_guard<std::mutex> local_lock(parameters_mutex_);
-    if (name == "use_sim_time")
-    {
-      // Declared by the node itself; keep the value that drives the clock.
-      auto it = parameters_.find(name);
-      if (it != parameters_.end()) return it->second;
-    }
-    Parameter chosen = overridden ? override_param : default_param;
-    parameters_[name] = chosen;
-    return chosen;
-  }
-
-  void Node::set_parameters(const std::vector<std::shared_ptr<ParameterBase>> &parameters)
-  {
-    std::lock_guard<std::mutex> lock(parameters_mutex_);
-    for (const auto &param : parameters)
-    {
-      if (!param) throw std::runtime_error("Parameter pointer is null");
-      auto parameter = std::dynamic_pointer_cast<Parameter>(param);
-      if (!parameter) throw std::runtime_error("Parameter type is invalid");
-      const std::string &param_name = parameter->get_name();
-      if (!node_options_.allow_undeclared_parameters() &&
-          parameters_.find(param_name) == parameters_.end())
-      {
-        throw std::runtime_error("Parameter not found: " + param_name);
-      }
-      parameters_[param_name] = *parameter;
-    }
-    for (const auto &param : parameters)
-    {
-      if (auto typed = std::dynamic_pointer_cast<Parameter>(param)) on_parameter_set(*typed);
-    }
-  }
-
-  void Node::set_parameters(const std::vector<Parameter> &parameters)
-  {
-    std::lock_guard<std::mutex> lock(parameters_mutex_);
-    for (const auto &param : parameters)
-    {
-      const std::string &param_name = param.get_name();
-      if (!node_options_.allow_undeclared_parameters() &&
-          parameters_.find(param_name) == parameters_.end())
-      {
-        throw std::runtime_error("Parameter not found: " + param_name);
-      }
-      parameters_[param_name] = param;
-    }
-    for (const auto &param : parameters) on_parameter_set(param);
-  }
-
-  bool Node::declare_parameter(const std::string &name, const bool &default_value)
-  {
-    return declare_parameter_impl(name, Parameter(name, default_value)).as_bool();
-  }
-  int Node::declare_parameter(const std::string &name, const int &default_value)
-  {
-    return static_cast<int>(declare_parameter_impl(name, Parameter(name, default_value)).as_int());
-  }
-  int64_t Node::declare_parameter(const std::string &name, const int64_t &default_value)
-  {
-    return declare_parameter_impl(name, Parameter(name, default_value)).as_int();
-  }
-  double Node::declare_parameter(const std::string &name, const double &default_value)
-  {
-    return declare_parameter_impl(name, Parameter(name, default_value)).as_double();
-  }
-  std::string Node::declare_parameter(const std::string &name, const std::string &default_value)
-  {
-    return declare_parameter_impl(name, Parameter(name, default_value)).as_string();
-  }
-  std::string Node::declare_parameter(const std::string &name, const char *default_value)
-  {
-    return declare_parameter_impl(name, Parameter(name, default_value)).as_string();
-  }
-  std::vector<bool> Node::declare_parameter(const std::string &name, const std::vector<bool> &default_value)
-  {
-    return declare_parameter_impl(name, Parameter(name, default_value)).as_bool_array();
-  }
-  std::vector<int> Node::declare_parameter(const std::string &name, const std::vector<int> &default_value)
-  {
-    return declare_parameter_impl(name, Parameter(name, default_value)).as_int32_array();
-  }
-  std::vector<int64_t> Node::declare_parameter(const std::string &name, const std::vector<int64_t> &default_value)
-  {
-    return declare_parameter_impl(name, Parameter(name, default_value)).as_int64_array();
-  }
-  std::vector<double> Node::declare_parameter(const std::string &name, const std::vector<double> &default_value)
-  {
-    return declare_parameter_impl(name, Parameter(name, default_value)).as_double_array();
-  }
-  std::vector<std::string> Node::declare_parameter(const std::string &name, const std::vector<std::string> &default_value)
-  {
-    return declare_parameter_impl(name, Parameter(name, default_value)).as_string_array();
-  }
-  std::vector<uint8_t> Node::declare_parameter(const std::string &name, const std::vector<uint8_t> &default_value)
-  {
-    return declare_parameter_impl(name, Parameter(name, default_value)).as_byte_array();
-  }
-
-  Parameter Node::get_parameter(const std::string &name) const
-  {
-    std::lock_guard<std::mutex> lock(parameters_mutex_);
-    auto it = parameters_.find(name);
-    if (it != parameters_.end()) return it->second;
-    throw std::runtime_error("Parameter not found: " + name);
-  }
-  bool Node::get_parameter(const std::string &name, bool &bool_data) const
-  {
-    std::lock_guard<std::mutex> lock(parameters_mutex_);
-    auto it = parameters_.find(name);
-    if (it == parameters_.end()) return false;
-    bool_data = it->second.as_bool();
-    return true;
-  }
-  bool Node::get_parameter(const std::string &name, int &int_data) const
-  {
-    std::lock_guard<std::mutex> lock(parameters_mutex_);
-    auto it = parameters_.find(name);
-    if (it == parameters_.end()) return false;
-    int_data = static_cast<int>(it->second.as_int());
-    return true;
-  }
-  bool Node::get_parameter(const std::string &name, int64_t &int_data) const
-  {
-    std::lock_guard<std::mutex> lock(parameters_mutex_);
-    auto it = parameters_.find(name);
-    if (it == parameters_.end()) return false;
-    int_data = it->second.as_int();
-    return true;
-  }
-  bool Node::get_parameter(const std::string &name, double &double_data) const
-  {
-    std::lock_guard<std::mutex> lock(parameters_mutex_);
-    auto it = parameters_.find(name);
-    if (it == parameters_.end()) return false;
-    double_data = it->second.as_double();
-    return true;
-  }
-  bool Node::get_parameter(const std::string &name, std::string &string_data) const
-  {
-    std::lock_guard<std::mutex> lock(parameters_mutex_);
-    auto it = parameters_.find(name);
-    if (it == parameters_.end()) return false;
-    string_data = it->second.as_string();
-    return true;
-  }
-  bool Node::get_parameter(const std::string &name, std::vector<bool> &out) const
-  {
-    std::lock_guard<std::mutex> lock(parameters_mutex_);
-    auto it = parameters_.find(name);
-    if (it == parameters_.end()) return false;
-    out = it->second.as_bool_array();
-    return true;
-  }
-  bool Node::get_parameter(const std::string &name, std::vector<int> &out) const
-  {
-    std::lock_guard<std::mutex> lock(parameters_mutex_);
-    auto it = parameters_.find(name);
-    if (it == parameters_.end()) return false;
-    out = it->second.as_int32_array();
-    return true;
-  }
-  bool Node::get_parameter(const std::string &name, std::vector<int64_t> &out) const
-  {
-    std::lock_guard<std::mutex> lock(parameters_mutex_);
-    auto it = parameters_.find(name);
-    if (it == parameters_.end()) return false;
-    out = it->second.as_int64_array();
-    return true;
-  }
-  bool Node::get_parameter(const std::string &name, std::vector<double> &out) const
-  {
-    std::lock_guard<std::mutex> lock(parameters_mutex_);
-    auto it = parameters_.find(name);
-    if (it == parameters_.end()) return false;
-    out = it->second.as_double_array();
-    return true;
-  }
-  bool Node::get_parameter(const std::string &name, std::vector<std::string> &out) const
-  {
-    std::lock_guard<std::mutex> lock(parameters_mutex_);
-    auto it = parameters_.find(name);
-    if (it == parameters_.end()) return false;
-    out = it->second.as_string_array();
-    return true;
-  }
-  bool Node::get_parameter(const std::string &name, std::vector<uint8_t> &out) const
-  {
-    std::lock_guard<std::mutex> lock(parameters_mutex_);
-    auto it = parameters_.find(name);
-    if (it == parameters_.end()) return false;
-    out = it->second.as_byte_array();
-    return true;
-  }
-
-  // -------------------------------------------------------------------------
-  // Global runtime API
-  // -------------------------------------------------------------------------
   void init(int argc, char *argv[])
   {
     global_stop_flag.store(false, std::memory_order_release);

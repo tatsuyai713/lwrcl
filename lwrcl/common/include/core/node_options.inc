@@ -2,8 +2,15 @@
     {
 #include "core/node_options_ext.inc"
       bool use_intra_process_comms_ = false;
+#ifdef LWRCL_MIDDLEWARE_NODE
+      // On request/reply transports each service creates its own endpoints.
+      // Preserve the default resource footprint of existing nodes.
+      bool start_parameter_services_ = false;
+      bool start_parameter_event_publisher_ = false;
+#else
       bool start_parameter_services_ = true;
       bool start_parameter_event_publisher_ = true;
+#endif
       bool allow_undeclared_parameters_ = false;
       bool automatically_declare_parameters_from_overrides_ = false;
 
