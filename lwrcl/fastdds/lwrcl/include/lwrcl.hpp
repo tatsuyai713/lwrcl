@@ -470,6 +470,7 @@ namespace lwrcl
       std::mutex mutex_;
     };
 
+#if LWRCL_HAS_MULTI_EXECUTOR
     class MultiThreadedExecutor
     {
     public:
@@ -498,6 +499,7 @@ namespace lwrcl
       std::atomic<size_t> active_threads_{0};
       mutable std::mutex mutex_;
     };
+#endif
   } // namespace executors
 
   class IService

@@ -17,15 +17,12 @@ target_include_directories(${PROJECT_NAME} BEFORE PUBLIC
 # Adaptive AUTOSAR DDS headers require this compile definition
 target_compile_definitions(${PROJECT_NAME} PUBLIC ARA_COM_USE_CYCLONEDDS=1)
 
-# Link against Adaptive AUTOSAR libraries + yaml-cpp
+# Link against Adaptive AUTOSAR libraries
 # CycloneDDS (ddsc/ddscxx) is a transitive dependency via ara_com — not linked directly.
 target_link_libraries(${PROJECT_NAME} PUBLIC
   AdaptiveAutosarAP::ara_core
   AdaptiveAutosarAP::ara_com
-  yaml-cpp
 )
-# rosgraph_msgs/Clock for simulation time (use_sim_time).
-target_link_libraries(${PROJECT_NAME} PRIVATE rosgraph_msgs builtin_interfaces)
 
 # Install targets
 install(TARGETS ${PROJECT_NAME}
@@ -40,4 +37,4 @@ install(FILES
   include/subscription.hpp
   DESTINATION include)
 
-install(DIRECTORY ../../common/include/ DESTINATION include)
+lwrcl_configure_runtime(${PROJECT_NAME})

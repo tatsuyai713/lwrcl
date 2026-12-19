@@ -181,6 +181,7 @@
     // of a MutuallyExclusive group never overlap (a busy group is skipped, not waited for);
     // callbacks of a Reentrant group run in parallel. yield_before_execute and timeout are not
     // used.
+#if LWRCL_HAS_MULTI_EXECUTOR
     class MultiThreadedExecutor : public Executor
     {
     public:
@@ -198,6 +199,7 @@
     private:
       size_t number_of_threads_;
     };
+#endif
   } // namespace executors
 
   namespace experimental

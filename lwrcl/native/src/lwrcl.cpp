@@ -1,7 +1,11 @@
 #include "core/executor.hpp"
 #include "lwrcl.hpp"
+#if LWRCL_HAS_PARAMETER_SERVICES
 #include "core/parameter_msg.hpp"
-#include "../../common/src/sim_time_support.hpp"
+#endif
+#if LWRCL_HAS_SIM_TIME
+#include "sim_time_support.hpp"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -167,30 +171,7 @@ namespace lwrcl
     }
     return count;
   }
-  void Node::apply_use_sim_time(bool enable)
-  {
-    std::shared_ptr<void> released;
-    std::lock_guard<std::mutex> lock(sim_time_mutex_);
-    if (enable == bool(sim_time_source_) || closed_) return;
-    if (enable)
-      sim_time_source_ = std::make_shared<detail::SimTimeSource<Node>>(
-          domain_, name_, get_namespace(), clock_);
-    else
-      released = std::move(sim_time_source_);
-  }
-
-  void Node::on_parameter_set(const Parameter &param)
-  {
-    if (param.get_name() != "use_sim_time" || detail::is_sim_clock_node_name(name_))
-    {
-      return;
-    }
-    bool enable = false;
-    if (detail::use_sim_time_from_parameter(param, enable))
-    {
-      apply_use_sim_time(enable);
-    }
-  }
+#include "node_clock.inc"
 
   void Node::notify_spin_wakeup() { interrupt_wait(); }
   void Node::wake_for_clock_update() { interrupt_wait(); }

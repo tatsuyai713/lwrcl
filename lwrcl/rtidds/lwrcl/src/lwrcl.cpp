@@ -1,6 +1,9 @@
+#include "core/names.hpp"
 #include "core/executor.hpp"
 #include "lwrcl.hpp"
-#include "../../../common/src/sim_time_support.hpp"
+#if LWRCL_HAS_SIM_TIME
+#include "sim_time_support.hpp"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -193,141 +196,9 @@ namespace lwrcl
       });
     }
 
-    MultiThreadedExecutor::MultiThreadedExecutor(size_t number_of_threads)
-        : stop_flag_(true), configured_threads_(number_of_threads) {}
-
-    MultiThreadedExecutor::~MultiThreadedExecutor()
-    {
-      cancel();
-      std::vector<std::thread> to_join;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        to_join.swap(threads_);
-      }
-      for (auto &t : to_join)
-      {
-        if (t.joinable())
-        {
-          if (t.get_id() == std::this_thread::get_id()) t.detach();
-          else t.join();
-        }
-      }
-      clear();
-    }
-
-    void MultiThreadedExecutor::add_node(Node::SharedPtr node)
-    {
-      if (node == nullptr)
-      {
-        throw std::runtime_error("Error: Node pointer is null, cannot add to executor.");
-      }
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (std::find(nodes_.begin(), nodes_.end(), node) == nodes_.end())
-      {
-        nodes_.emplace_back(std::move(node));
-      }
-    }
-
-    void MultiThreadedExecutor::remove_node(Node::SharedPtr node)
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (node != nullptr)
-      {
-        nodes_.erase(std::remove(nodes_.begin(), nodes_.end(), node), nodes_.end());
-      }
-    }
-
-    void MultiThreadedExecutor::cancel()
-    {
-      cancel_requested_.store(true, std::memory_order_release);
-      stop_flag_.store(true, std::memory_order_release);
-      std::vector<Node::SharedPtr> snapshot;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        snapshot = nodes_;
-      }
-      for (const auto &node : snapshot)
-      {
-        if (node != nullptr && !node->closed_.load(std::memory_order_acquire))
-        {
-          node->stop_spin();
-        }
-      }
-    }
-
-    void MultiThreadedExecutor::clear()
-    {
-      cancel();
-      std::vector<std::thread> to_join;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        to_join.swap(threads_);
-        nodes_.clear();
-      }
-      for (auto &t : to_join)
-      {
-        if (t.joinable())
-        {
-          if (t.get_id() == std::this_thread::get_id()) t.detach();
-          else t.join();
-        }
-      }
-    }
-
-    void MultiThreadedExecutor::spin()
-    {
-      if (cancel_requested_.exchange(false, std::memory_order_acq_rel)) return;
-
-      std::vector<Node::SharedPtr> nodes_snapshot;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        stop_flag_.store(false, std::memory_order_release);
-        nodes_snapshot = nodes_;
-      }
-      if (nodes_snapshot.empty()) return;
-
-      active_threads_.store(nodes_snapshot.size(), std::memory_order_release);
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto &node : nodes_snapshot)
-        {
-          threads_.emplace_back([this, node]() {
-            if (node != nullptr && !node->closed_.load(std::memory_order_acquire) &&
-                !stop_flag_.load(std::memory_order_acquire))
-            {
-              lwrcl::spin(node);
-            }
-          });
-        }
-      }
-
-      std::vector<std::thread> local_threads;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        local_threads.swap(threads_);
-      }
-      for (auto &t : local_threads)
-      {
-        if (t.joinable()) t.join();
-      }
-      active_threads_.store(0, std::memory_order_release);
-    }
-
-    void MultiThreadedExecutor::spin_some()
-    {
-      core::dispatch_nodes(mutex_, nodes_, [](const Node::SharedPtr &node) {
-        if (node && !node->closed_.load(std::memory_order_acquire)) lwrcl::spin_some(node);
-      });
-    }
-
-    int MultiThreadedExecutor::get_number_of_threads() const
-    {
-      const size_t active = active_threads_.load(std::memory_order_acquire);
-      if (active > 0) return static_cast<int>(active);
-      if (configured_threads_ > 0) return static_cast<int>(configured_threads_);
-      std::lock_guard<std::mutex> lock(mutex_);
-      return static_cast<int>(nodes_.size());
-    }
+#if LWRCL_HAS_MULTI_EXECUTOR
+#include "../../../common/src/multi_executor.inc"
+#endif
   } // namespace executors
 
   // -------------------------------------------------------------------------
@@ -339,7 +210,7 @@ namespace lwrcl
         callback_mutex_(std::make_shared<std::mutex>()),
         clock_(std::make_shared<Clock>(Clock::ClockType::ROS_TIME)),
         name_(name),
-        namespace_(ns),
+        namespace_(core::absolute_namespace(ns)),
         node_options_(options)
   {
     try
@@ -376,7 +247,7 @@ namespace lwrcl
         callback_mutex_(std::make_shared<std::mutex>()),
         clock_(std::make_shared<Clock>(Clock::ClockType::ROS_TIME)),
         name_(name),
-        namespace_(ns),
+        namespace_(core::absolute_namespace(ns)),
         node_options_()
   {
     if (!participant_)
@@ -589,78 +460,7 @@ namespace lwrcl
   // -------------------------------------------------------------------------
   // Simulation time (use_sim_time)
   // -------------------------------------------------------------------------
-  void Node::init_sim_time()
-  {
-    // Re-evaluate ROS-time timers whenever simulation time moves.
-    clock_->set_ros_time_update_callback([this]() { wake_for_clock_update(); });
-    if (detail::is_sim_clock_node_name(name_))
-    {
-      return;
-    }
-    bool use_sim_time = false;
-    Parameter override_param;
-    if (find_parameter_override(
-            node_options_.parameter_overrides(), get_fully_qualified_name(), name_, "use_sim_time", override_param))
-    {
-      (void)detail::use_sim_time_from_parameter(override_param, use_sim_time);
-    }
-    {
-      std::lock_guard<std::mutex> lock(parameters_mutex_);
-      parameters_["use_sim_time"] = Parameter("use_sim_time", use_sim_time);
-    }
-    if (use_sim_time)
-    {
-      apply_use_sim_time(true);
-    }
-  }
-
-  void Node::apply_use_sim_time(bool enable)
-  {
-    std::shared_ptr<void> released;
-    {
-      std::lock_guard<std::mutex> lock(sim_time_mutex_);
-      if (enable == static_cast<bool>(sim_time_source_))
-      {
-        return;
-      }
-      if (enable)
-      {
-        if (closed_.load(std::memory_order_acquire))
-        {
-          return;
-        }
-        try
-        {
-          sim_time_source_ = std::make_shared<detail::SimTimeSource<Node>>(
-              get_participant(), name_, get_namespace(), clock_);
-        }
-        catch (const std::exception &e)
-        {
-          // Keep running on system time rather than failing the node.
-          get_logger().log(WARN, "use_sim_time: cannot subscribe to /clock (%s); using system time", e.what());
-        }
-      }
-      else
-      {
-        released = std::move(sim_time_source_);
-      }
-    }
-    // The time source joins its thread on destruction: do it unlocked.
-    released.reset();
-  }
-
-  void Node::on_parameter_set(const Parameter &param)
-  {
-    if (param.get_name() != "use_sim_time" || detail::is_sim_clock_node_name(name_))
-    {
-      return;
-    }
-    bool enable = false;
-    if (detail::use_sim_time_from_parameter(param, enable))
-    {
-      apply_use_sim_time(enable);
-    }
-  }
+#include "node_clock.inc"
 
   void Node::wake_for_clock_update()
   {

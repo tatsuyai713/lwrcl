@@ -47,7 +47,7 @@ namespace rclcpp
   namespace executors
   {
     using SingleThreadedExecutor = lwrcl::executors::SingleThreadedExecutor;
-#ifndef LWRCL_ZENOH_PICO
+#if !defined(LWRCL_ZENOH_PICO) && LWRCL_HAS_MULTI_EXECUTOR
     using MultiThreadedExecutor = lwrcl::executors::MultiThreadedExecutor;
 #endif
 #ifdef LWRCL_HAS_EXECUTOR_BASE
@@ -587,8 +587,10 @@ namespace rclcpp
 #define RCLCPP_FATAL_STREAM_SKIPFIRST_THROTTLE(logger, clock, duration, stream_arg) _LWRCL_STREAM_COND(::lwrcl::FATAL, logger, _LWRCL_COND_SKIPFIRST_THROTTLE_BEFORE(clock, duration), _LWRCL_COND_END2, stream_arg)
 
 
+#if LWRCL_HAS_PARAMETER_SERVICES
 // As rclcpp.hpp: the parameter clients and the parameter event handler (Zenoh and Native).
 #include "rclcpp/parameter_client.hpp"
 #include "rclcpp/parameter_event_handler.hpp"
+#endif
 
 #endif // RCLCPP_HPP_

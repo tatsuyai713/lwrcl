@@ -304,6 +304,11 @@ namespace lwrcl
       return out;
     }
 
+    inline std::string absolute_namespace(const std::string &ns)
+    {
+      return ns.empty() || ns.front() != '/' ? "/" + ns : ns;
+    }
+
     // The node identity after "__node:=" / "__ns:=" remapping (local arguments first, then the
     // global ones), validated as rclcpp's NodeBase does (an empty namespace is "/", a relative one
     // becomes absolute).
@@ -331,8 +336,7 @@ namespace lwrcl
           }
         }
       }
-      if (ns.empty()) ns = "/";
-      else if (ns[0] != '/') ns.insert(0, "/");
+      ns = absolute_namespace(ns);
       validate_node_name(name);
       validate_namespace(ns);
     }

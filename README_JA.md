@@ -134,6 +134,30 @@ Subscriber 側に `I heard: 'Hello, world! ...'` と表示されれば成功で�
 - 第 2 引数を `clean` にすると、ビルドディレクトリを削除します。ビルドディレクトリはバックエンドごとに分かれているので、バックエンドを切り替えるときに clean する必要はありません。
 - lwrcl を更新したときは、データ型から入れ直してください（`build_data_types.sh` → `build_lwrcl.sh` → `build_apps.sh`）。データ型が古いままだと、`build_lwrcl.sh` が「rosgraph_msgs is not installed」と表示して止まります。
 
+### LWRCL 本体の機能を選ぶ
+
+手順 3 で `--profile` を指定します。上の段階の機能を引き継ぎ、指定しなければ従来どおり `all` です。通信バックエンドと TF2 / TF2 ROS のビルドはこの選択で変わりません。
+
+| プロファイル | この段階で使えるようになる機能 |
+|---|---|
+| `light` | Node、Pub/Sub、Service/Client、Timer、Rate、QoS、ログ、ローカルパラメータ、SingleThreadedExecutor |
+| `basic` | MultiThreadedExecutor、Action・Lifecycle・Component 用ヘッダー |
+| `standard` | YAML パラメータファイルと ROS 引数の `-p` / `--param` |
+| `extended` | ROS 時刻の手動上書きと時刻ジャンプのコールバック |
+| `all` | `use_sim_time` による `/clock` 購読、対応する実装でのパラメータサービスとイベント |
+
+```bash
+./build_lwrcl.sh fastdds --profile light --src
+./build_lwrcl.sh fastdds install --profile standard
+./build_lwrcl.sh fastdds clean --profile light
+```
+
+環境変数 `LWRCL_PROFILE` または CMake の `-DLWRCL_PROFILE=light` でも選択できます。ライブラリだけをコンパイルする場合は構成済みのビルドディレクトリで `cmake --build <build-dir> --target lwrcl` を実行します。Native のターゲットは `lwrcl_native` です。
+
+`--src` は Python 3 と GCC / Clang の依存関係出力を使い、本体が読み込んだリポジトリ内のソース、ヘッダー、`.inc` と生成した `common/include/lwrcl_profile.hpp` を `lwrcl/build-<backend>-<profile>/src/` に保存します。`all` の場合は `lwrcl/build-<backend>/src/` です。毎回この出力先を置き換えます。ファイル単位の確認用で、無効な条件分岐はファイル内に残ります。外部依存、アプリ専用ヘッダー、TF、ビルド手順は含みません。
+
+インストール先は各構成で共通です。複数構成を併用するときは、依存ライブラリと型を含めて `LWRCL_PREFIX` を分けてください。構成変更後はアプリも再ビルドします。サンプル一式には `all` を推奨します。Native と Zenoh は軽量構成でも通信設定に yaml-cpp を使います。
+
 ### バックエンドのインストール
 
 使うバックエンドの通信ライブラリを先にインストールします。どれも `/opt` 配下に入ります。
@@ -880,32 +904,49 @@ Native — standalone CDR. Zenoh C 1.10.1, rmw_zenoh_cpp 0.2.13. lwrcl — Cyclo
 
 ## 機能対応表
 
-| 機能 | lwrcl | rclcpp |
-|---|:---:|:---:|
-| Node / Namespace | ✅ | ✅ |
-| Publisher / Subscription | ✅ | ✅ |
-| Service / Client | ✅ | ✅ |
-| Timer（`create_timer` / `create_wall_timer`） | ✅ | ✅ |
-| Executor（Single / Multi-threaded）、WaitSet | ✅ | ✅ |
-| QoS（History、Reliability、Durability） | ✅（反映範囲はバックエンドによる） | ✅ |
-| QoS（Deadline、Lifespan、Liveliness） | ⚠️ バックエンドによる | ✅ |
-| QoS プリセット（`SensorDataQoS`、`ClockQoS` など） | ✅ | ✅ |
-| Parameter（declare / get / set） | ✅ | ✅ |
-| パラメータファイル（YAML）、`--ros-args -p` | ✅ | ✅ |
-| Time / Duration / Clock / Rate | ✅ | ✅ |
-| シミュレーション時間（`use_sim_time`、`/clock`） | ✅ | ✅ |
-| パラメータのコールバックと記述子（読み取り専用、範囲） | ✅（Zenoh、Native） | ✅ |
-| コールバックグループ | ⚠️ 受け付けるが、1 つのノードのコールバックは 1 つずつ実行（Reentrant でも並列にならない） | ✅ |
-| グラフの問い合わせ（`count_publishers`、`get_topic_names_and_types` など） | ⚠️ Zenoh は全体。Native と DDS 系はこのプロセスの中だけ | ✅ |
-| ログ（`RCLCPP_*` のすべての派生形、レベル、`--log-level`） | ✅ | ✅ |
-| シリアライズ / デシリアライズ | ✅ | ✅ |
-| Loaned Message（ゼロコピー） | ⚠️ バックエンド・型・転送方式による | ✅ |
-| プロセス内通信 | ✅（Nativeでは参照共有） | ✅ |
-| tf2 / tf2_ros | ✅ | ✅ |
-| Lifecycle Node | ❌ | ✅ |
-| Action | ❌ | ✅ |
-| Component | ❌ | ✅ |
-| Topic Statistics | ❌ | ✅ |
+LWRCL の5列は[ビルド時に選ぶプロファイル](#lwrcl-本体の機能を選ぶ)です。右端は ROS 2 Jazzy の rclcpp と関連パッケージです。**✓** は対応、**—** は対象外または未対応、**Z/N** は Zenoh・Native で対応、**△** はバックエンドなどの条件によって異なります。
+
+| 機能 | light | basic | standard | extended | all | rclcpp |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Node / Namespace | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Publisher / Subscription | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Service / Client | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Timer（`create_timer` / `create_wall_timer`） | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| SingleThreadedExecutor / WaitSet | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| MultiThreadedExecutor | — | ✓ | ✓ | ✓ | ✓ | ✓ |
+| QoS（History、Reliability、Durability） | △ | △ | △ | △ | △ | ✓ |
+| QoS（Deadline、Lifespan、Liveliness） | △ | △ | △ | △ | △ | ✓ |
+| QoS プリセット | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| ローカルパラメータ（declare / get / set） | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| パラメータのコールバックと記述子 | Z/N | Z/N | Z/N | Z/N | Z/N | ✓ |
+| YAML ファイル、`--ros-args -p` | — | — | ✓ | ✓ | ✓ | ✓ |
+| パラメータサービス、クライアント、イベント | — | — | — | — | Z/N | ✓ |
+| Time / Duration / Clock / Rate | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| 時刻ジャンプのコールバック | — | — | — | ✓ | ✓ | ✓ |
+| シミュレーション時刻（`use_sim_time`、`/clock`） | — | — | — | — | ✓ | ✓ |
+| コールバックグループ | △ | △ | △ | △ | △ | ✓ |
+| グラフの問い合わせ | △ | △ | △ | △ | △ | ✓ |
+| ログ（`RCLCPP_*`、`--log-level`） | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| シリアライズ / デシリアライズ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Loaned Message（ゼロコピー） | △ | △ | △ | △ | △ | ✓ |
+| プロセス内通信 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Lifecycle Node | — | Z/N | Z/N | Z/N | Z/N | ✓ |
+| Action | — | Z/N | Z/N | Z/N | Z/N | ✓ |
+| Component | — | Z/N | Z/N | Z/N | Z/N | ✓ |
+| Topic Statistics | — | — | — | — | — | ✓ |
+
+- QoS の反映範囲とゼロコピーの可否は通信方式や型によります。Native はプロセス内で参照を共有します。グラフの問い合わせは Zenoh ではグラフ全体、Native と DDS 系ではプロセス内が対象です。
+- Reentrant グループの並列実行には対応バックエンドとマルチスレッド Executor が必要です。Native のパラメータサービスは Native IPC 内に限られます。コンポーネントは静的構成と動的ロードに対応し、コンテナ管理サービスは未対応です。
+- TF2 / TF2 ROS はプロファイルの対象外です。ビルドの有無は従来どおりバックエンドによります。
+
+**本体の共有ライブラリのファイルサイズ（KiB）**
+
+| ファイル | light | basic | standard | extended | all | rclcpp |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ビルド・配布時 | 290.1 | 359.2 | 455.1 | 471.2 | 610.4 | 2,595.7 |
+| `strip --strip-unneeded` | 213.0 | 280.4 | 364.8 | 376.9 | 481.3 | 2,595.7 |
+
+Linux x86-64 で、LWRCL は Fast DDS、GCC 13.3 の Release ビルド（`light` は `-Os`、ほかは `-O3`）、rclcpp は Jazzy 28.1.23 の配布パッケージを使用しました。実測対象は `liblwrcl.so` と `librclcpp.so` のみです。依存ライブラリとアプリ側のテンプレート実装は含みません。配布パッケージとはビルド条件が異なります。
 
 rclcpp 適合試験（`test/src/test_rclcpp_conformance.cpp`）は、同じソースを rclcpp と LWRCL の両方でビルドします。詳しくは [docs/api_specification.md](docs/api_specification.md#8-rclcpp-conformance) を参照してください。
 

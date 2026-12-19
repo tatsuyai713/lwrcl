@@ -134,6 +134,30 @@ A build has four steps, and they must run in this order. Each step installs into
 - Passing `clean` as the second argument removes the build directories. Each backend has its own build directories, so you don't need to clean when you switch backends.
 - After updating lwrcl, reinstall from the data types on (`build_data_types.sh` → `build_lwrcl.sh` → `build_apps.sh`). If the data types are out of date, `build_lwrcl.sh` stops with "rosgraph_msgs is not installed".
 
+### LWRCL runtime profiles
+
+Select a cumulative profile at step 3. The default is `all`. Backend selection and the TF2 / TF2 ROS build stay unchanged.
+
+| Profile | Features added |
+|---|---|
+| `light` | Node, pub/sub, services and clients, timers, Rate, QoS, logging, local parameters and SingleThreadedExecutor |
+| `basic` | MultiThreadedExecutor and headers for actions, lifecycle nodes and components |
+| `standard` | YAML parameter files and ROS `-p` / `--param` arguments |
+| `extended` | Manual ROS time overrides and clock jump callbacks |
+| `all` | `use_sim_time` with `/clock`, parameter services and events where supported |
+
+```bash
+./build_lwrcl.sh fastdds --profile light --src
+./build_lwrcl.sh fastdds install --profile standard
+./build_lwrcl.sh fastdds clean --profile light
+```
+
+Alternatively set `LWRCL_PROFILE` in the environment or pass `-DLWRCL_PROFILE=light` to CMake. To compile just the runtime in a configured tree, use `cmake --build <build-dir> --target lwrcl` (`lwrcl_native` for Native).
+
+`--src` uses Python 3 and GCC / Clang dependency output to copy the runtime's project sources, headers, included fragments and generated `common/include/lwrcl_profile.hpp` into `lwrcl/build-<backend>-<profile>/src/` (`lwrcl/build-<backend>/src/` for `all`). Each export replaces that directory. This file-level snapshot retains inactive branches inside selected files. It excludes external dependencies, application-only headers, TF and build scripts.
+
+Profiles share the install location. For side-by-side installs use separate `LWRCL_PREFIX` directories with their prerequisites and message types. Rebuild applications after switching profiles. Use `all` for the complete sample suite. Native and Zenoh still need yaml-cpp for transport configuration in smaller profiles.
+
 ### Installing a Backend
 
 Install the transport library for your backend first. Everything goes under `/opt`.
@@ -889,32 +913,49 @@ The common directory contains 6,692 lines. Counts include C/C++ sources, headers
 
 ## Feature Support
 
-| Feature | lwrcl | rclcpp |
-|---|:---:|:---:|
-| Node / namespace | ✅ | ✅ |
-| Publisher / subscription | ✅ | ✅ |
-| Service / client | ✅ | ✅ |
-| Timer (`create_timer` / `create_wall_timer`) | ✅ | ✅ |
-| Executors (single / multi-threaded), WaitSet | ✅ | ✅ |
-| QoS (history, reliability, durability) | ✅ (coverage depends on the backend) | ✅ |
-| QoS (deadline, lifespan, liveliness) | ⚠️ depends on the backend | ✅ |
-| QoS presets (`SensorDataQoS`, `ClockQoS`, …) | ✅ | ✅ |
-| Parameters (declare / get / set) | ✅ | ✅ |
-| Parameter files (YAML), `--ros-args -p` | ✅ | ✅ |
-| Time / Duration / Clock / Rate | ✅ | ✅ |
-| Simulation time (`use_sim_time`, `/clock`) | ✅ | ✅ |
-| Parameter callbacks and descriptors (read-only, ranges) | ✅ (Zenoh, Native) | ✅ |
-| Callback groups | ⚠️ accepted; callbacks of a node run one at a time (Reentrant is not parallel) | ✅ |
-| Graph queries (`count_publishers`, `get_topic_names_and_types`, …) | ⚠️ Zenoh full; Native and DDS from this process | ✅ |
-| Logging (all `RCLCPP_*` variants, levels, `--log-level`) | ✅ | ✅ |
-| Serialization / deserialization | ✅ | ✅ |
-| Loaned messages (zero copy) | ⚠️ depends on the backend, type and transport | ✅ |
-| Intra-process communication | ✅ (shared references with Native) | ✅ |
-| tf2 / tf2_ros | ✅ | ✅ |
-| Lifecycle nodes | ❌ | ✅ |
-| Actions | ❌ | ✅ |
-| Components | ❌ | ✅ |
-| Topic statistics | ❌ | ✅ |
+The five LWRCL columns correspond to [build profiles](#lwrcl-runtime-profiles). The last column covers ROS 2 Jazzy rclcpp and its companion packages. **✓** available, **—** excluded or unavailable, **Z/N** supported on Zenoh and Native, **△** backend-dependent.
+
+| Feature | light | basic | standard | extended | all | rclcpp |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Node / namespace | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Publisher / subscription | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Service / client | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Timer (`create_timer` / `create_wall_timer`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| SingleThreadedExecutor / WaitSet | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| MultiThreadedExecutor | — | ✓ | ✓ | ✓ | ✓ | ✓ |
+| QoS (history, reliability, durability) | △ | △ | △ | △ | △ | ✓ |
+| QoS (deadline, lifespan, liveliness) | △ | △ | △ | △ | △ | ✓ |
+| QoS presets | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Local parameters (declare / get / set) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Parameter callbacks and descriptors | Z/N | Z/N | Z/N | Z/N | Z/N | ✓ |
+| YAML files and `--ros-args -p` | — | — | ✓ | ✓ | ✓ | ✓ |
+| Parameter services, clients and events | — | — | — | — | Z/N | ✓ |
+| Time / Duration / Clock / Rate | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Clock jump callbacks | — | — | — | ✓ | ✓ | ✓ |
+| Simulation time (`use_sim_time`, `/clock`) | — | — | — | — | ✓ | ✓ |
+| Callback groups | △ | △ | △ | △ | △ | ✓ |
+| Graph queries | △ | △ | △ | △ | △ | ✓ |
+| Logging (`RCLCPP_*`, `--log-level`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Serialization / deserialization | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Loaned messages (zero copy) | △ | △ | △ | △ | △ | ✓ |
+| Intra-process communication | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Lifecycle nodes | — | Z/N | Z/N | Z/N | Z/N | ✓ |
+| Actions | — | Z/N | Z/N | Z/N | Z/N | ✓ |
+| Components | — | Z/N | Z/N | Z/N | Z/N | ✓ |
+| Topic statistics | — | — | — | — | — | ✓ |
+
+- QoS enforcement and loaning depend on the transport and message type. Native shares references in-process. Graph queries cover the Zenoh graph or the local process on Native and DDS.
+- Parallel Reentrant callbacks require a multi-threaded executor and backend support. Native parameter services are local to Native IPC. Components support static composition and dynamic loading, without container management services.
+- TF2 and TF2 ROS are separate from the profiles. Their build still depends on the backend.
+
+**Runtime library file size (KiB)**
+
+| File | light | basic | standard | extended | all | rclcpp |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| As built / packaged | 290.1 | 359.2 | 455.1 | 471.2 | 610.4 | 2,595.7 |
+| `strip --strip-unneeded` | 213.0 | 280.4 | 364.8 | 376.9 | 481.3 | 2,595.7 |
+
+Linux x86-64. LWRCL uses Fast DDS and GCC 13.3 Release (`-Os` for `light`, `-O3` otherwise). The reference is the Jazzy 28.1.23 binary package. Only `liblwrcl.so` and `librclcpp.so` were measured. Dependencies and application template code are excluded. Build flags differ between packages.
 
 The rclcpp conformance test (`test/src/test_rclcpp_conformance.cpp`) builds the same source against
 rclcpp and LWRCL; see [docs/api_specification.md](docs/api_specification.md#8-rclcpp-conformance).

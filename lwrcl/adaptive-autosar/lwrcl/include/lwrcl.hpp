@@ -391,6 +391,7 @@ namespace lwrcl
       std::atomic<bool> stop_flag_{true};
     };
 
+#if LWRCL_HAS_MULTI_EXECUTOR
     class MultiThreadedExecutor
     {
     public:
@@ -416,6 +417,7 @@ namespace lwrcl
       mutable std::mutex mutex_;
       std::atomic<bool> stop_flag_{true};
     };
+#endif
   } // namespace executors
 
   class IService

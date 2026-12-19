@@ -13,11 +13,9 @@ target_include_directories(${PROJECT_NAME} BEFORE PUBLIC
   ../../common/include
 )
 
-target_link_libraries(${PROJECT_NAME} PUBLIC ${DDS_LIBRARIES} yaml-cpp)
+target_link_libraries(${PROJECT_NAME} PUBLIC ${DDS_LIBRARIES})
 # The parameter API uses the generated rcl_interfaces messages (rclcpp.hpp includes them).
 target_link_libraries(${PROJECT_NAME} PUBLIC rcl_interfaces)
-# rosgraph_msgs/Clock for simulation time (use_sim_time).
-target_link_libraries(${PROJECT_NAME} PRIVATE rosgraph_msgs builtin_interfaces)
 
 install(TARGETS ${PROJECT_NAME}
         LIBRARY DESTINATION lib
@@ -33,4 +31,4 @@ install(FILES
   include/subscription.hpp
   DESTINATION include)
 
-install(DIRECTORY ../../common/include/ DESTINATION include)
+lwrcl_configure_runtime(${PROJECT_NAME})

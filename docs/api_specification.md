@@ -354,6 +354,9 @@ Errors are primarily reported via `std::runtime_error`.
 
 ## 8. rclcpp Conformance
 
+The coverage below describes the default `all` build. See the [comparison with rclcpp](../README.md#feature-support)
+for the features and measured library sizes of `light`, `basic`, `standard`, `extended` and `all`.
+
 `test/src/test_rclcpp_conformance.cpp` is one source that builds against real rclcpp (ROS 2
 Jazzy) and against LWRCL. It runs in the Zenoh gtest build (`test_rclcpp_conformance`) and, for
 Zenoh and Native, from the robot SDK (`sdk/tests/rclcpp_conformance/run.sh`). It covers init/ok/

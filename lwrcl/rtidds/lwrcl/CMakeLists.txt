@@ -10,9 +10,7 @@ target_include_directories(${PROJECT_NAME} BEFORE PUBLIC
   ../../common/include
 )
 
-target_link_libraries(${PROJECT_NAME} PUBLIC nddsmetp nddscpp2 nddsc nddscore yaml-cpp dl m pthread rt)
-# rosgraph_msgs/Clock for simulation time (use_sim_time).
-target_link_libraries(${PROJECT_NAME} PRIVATE rosgraph_msgs builtin_interfaces)
+target_link_libraries(${PROJECT_NAME} PUBLIC nddsmetp nddscpp2 nddsc nddscore dl m pthread rt)
 
 install(TARGETS ${PROJECT_NAME}
         LIBRARY DESTINATION lib
@@ -25,4 +23,4 @@ install(FILES
   include/subscription.hpp
   DESTINATION include)
 
-install(DIRECTORY ../../common/include/ DESTINATION include)
+lwrcl_configure_runtime(${PROJECT_NAME})

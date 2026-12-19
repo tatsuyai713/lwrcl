@@ -27,6 +27,8 @@
 #elif !defined(LWRCL_RCLCPP_CONTEXT_HPP_)
 #define LWRCL_RCLCPP_CONTEXT_HPP_
 
+#include "core/context_graph.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>

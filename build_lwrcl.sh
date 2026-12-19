@@ -2,7 +2,29 @@
 set -euo pipefail
 
 BACKEND="${1:-}"
-ACTION="${2:-}"
+ACTION=""
+PROFILE="${LWRCL_PROFILE:-all}"
+EXPORT_SRC=OFF
+usage() {
+    echo "Usage: $0 <native|fastdds|cyclonedds|rtidds|vsomeip|zenoh|adaptive-autosar> [install|clean] [--profile light|basic|standard|extended|all] [--src]"
+}
+if [[ "$BACKEND" == --help || "$BACKEND" == -h ]]; then usage; exit 0; fi
+if [[ $# -gt 0 ]]; then shift; fi
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        install|clean) ACTION="$1" ;;
+        ""|build) ;;
+        --profile) [[ $# -ge 2 ]] || { usage >&2; exit 1; }; shift; PROFILE="$1" ;;
+        --profile=*) PROFILE="${1#*=}" ;;
+        --src) EXPORT_SRC=ON ;;
+        *) usage >&2; exit 1 ;;
+    esac
+    shift
+done
+case "$PROFILE" in
+    light|basic|standard|extended|all) ;;
+    *) usage >&2; exit 1 ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if command -v nproc >/dev/null 2>&1; then
@@ -12,6 +34,18 @@ elif [ "$(uname -s)" = "Darwin" ]; then
 else
     JOBS=4
 fi
+JOBS="${CMAKE_BUILD_PARALLEL_LEVEL:-$JOBS}"
+BUILD_DIR="$SCRIPT_DIR/lwrcl/build-$BACKEND"
+if [[ "$PROFILE" != all ]]; then BUILD_DIR+="-$PROFILE"; fi
+PROFILE_ARGS=(-DLWRCL_PROFILE="$PROFILE" -DCMAKE_EXPORT_COMPILE_COMMANDS="$EXPORT_SRC")
+
+build_runtime() {
+    cmake --build "$BUILD_DIR" -j "$JOBS"
+    if [[ "$EXPORT_SRC" == ON ]]; then
+        python3 "$SCRIPT_DIR/scripts/export_lwrcl_sources.py" "$BUILD_DIR"
+    fi
+}
+
 BREW_PREFIX="$(brew --prefix 2>/dev/null || true)"
 
 ensure_dir() {
@@ -43,11 +77,10 @@ cmake_install() {
 
 if [ "$BACKEND" = native ]; then
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/native-libs}"
-    BUILD_DIR="$SCRIPT_DIR/lwrcl/build-native"
     if [ "$ACTION" = clean ]; then rm -rf "$BUILD_DIR"; exit 0; fi
-    cmake -S "$SCRIPT_DIR/lwrcl/native" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}" \
+    cmake "${PROFILE_ARGS[@]}" -S "$SCRIPT_DIR/lwrcl/native" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}" \
         -DLWRCL_INSTALL_PREFIX="$LWRCL_PREFIX" -DNATIVE_TESTS="${NATIVE_TESTS:-OFF}"
-    cmake --build "$BUILD_DIR" -j "$JOBS"
+    build_runtime
     if [ "$ACTION" = install ]; then cmake_install "$BUILD_DIR" "$LWRCL_PREFIX"; fi
     exit 0
 fi
@@ -74,11 +107,9 @@ elif [ "$BACKEND" = "adaptive-autosar" ]; then
     DDS_PREFIX="${DDS_PREFIX:-/opt/cyclonedds}"
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/autosar-ap-libs}"
 else
-    echo "Usage: $0 <native|fastdds|cyclonedds|rtidds|vsomeip|adaptive-autosar> [install|clean]"
+    usage >&2
     exit 1
 fi
-
-BUILD_DIR="${SCRIPT_DIR}/lwrcl/build-${BACKEND}"
 
 if [ "$ACTION" = "clean" ]; then
     rm -rf "$BUILD_DIR"
@@ -162,8 +193,8 @@ elif [ "$BACKEND" = "adaptive-autosar" ]; then
     )
 fi
 
-cmake "${CMAKE_ARGS[@]}"
-cmake --build "$BUILD_DIR" -j "$JOBS"
+cmake "${CMAKE_ARGS[@]}" "${PROFILE_ARGS[@]}"
+build_runtime
 
 if [ "$ACTION" = "install" ]; then
     cmake_install "$BUILD_DIR" "$LWRCL_PREFIX"

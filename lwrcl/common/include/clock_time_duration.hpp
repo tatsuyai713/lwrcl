@@ -1,6 +1,17 @@
 #ifndef LWRCL_CLOCK_TIME_DURATION_HPP_
 #define LWRCL_CLOCK_TIME_DURATION_HPP_
 
+#if __has_include(<lwrcl_profile.hpp>)
+#include <lwrcl_profile.hpp>
+#else
+// Source-only consumers (including Zenoh Pico) retain the full API.
+#define LWRCL_HAS_MULTI_EXECUTOR 1
+#define LWRCL_HAS_CLOCK_OVERRIDE 1
+#define LWRCL_HAS_SIM_TIME 1
+#define LWRCL_HAS_PARAMETER_YAML 1
+#define LWRCL_HAS_PARAMETER_SERVICES 1
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -477,6 +488,7 @@ namespace lwrcl
     bool wait_until_started();
     bool wait_until_started(const Duration &timeout, const Duration &wait_tick_ns = Duration(0, 10000000));
 
+#if LWRCL_HAS_CLOCK_OVERRIDE
     // rclcpp::Clock::create_jump_callback(): pre_callback before and post_callback after a ROS time
     // jump that crosses the threshold, or a switch of use_sim_time when on_clock_change is set.
     // Only a ROS_TIME clock jumps; on other clocks the handlers are never called (as rcl).
@@ -488,6 +500,7 @@ namespace lwrcl
     void enable_ros_time_override();
     void disable_ros_time_override();
     void set_ros_time_override(const Time &time);
+#endif
     void set_ros_time_update_callback(std::function<void()> callback);
 
   private:

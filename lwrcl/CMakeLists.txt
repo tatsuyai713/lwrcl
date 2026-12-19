@@ -21,6 +21,8 @@ if(DDS_BACKEND STREQUAL "native")
     return()
 endif()
 
+include(common/profiles.cmake)
+
 if(APPLE)
     set(CMAKE_MACOSX_RPATH ON)
     set(CMAKE_BUILD_WITH_INSTALL_RPATH OFF)
@@ -377,7 +379,7 @@ endif()
 
 # liblwrcl links rosgraph_msgs (simulation time). Fail early with a clear hint
 # instead of installing a library whose dependency is missing.
-if(DEFINED LWRCL_INSTALL_PREFIX AND NOT EXISTS "${LWRCL_INSTALL_PREFIX}/include/rosgraph_msgs/msg/clock.hpp")
+if(LWRCL_HAS_SIM_TIME AND DEFINED LWRCL_INSTALL_PREFIX AND NOT EXISTS "${LWRCL_INSTALL_PREFIX}/include/rosgraph_msgs/msg/clock.hpp")
     message(FATAL_ERROR
         "rosgraph_msgs is not installed in ${LWRCL_INSTALL_PREFIX}. "
         "Build and install the data types first: ./build_data_types.sh ${DDS_BACKEND} install")
