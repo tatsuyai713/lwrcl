@@ -42,6 +42,36 @@ ROS_DOMAIN_ID=42 BENCH_CPUS=0-15 "$bench/profile_native.py" --local-string \
 
 For a Native-only check use `--modes native`. The application needs no CPU isolation, scheduling priority or busy-wait loop. On an idle system, CPU power management and scheduler wakeups can account for much of the observed latency. Report p99, missed transmit slots and loss alongside the median.
 
+### Fast DDS by LWRCL profile
+
+[Trial CSV](results/same-host/profiles.csv) · [Driver](compare_profiles.py)
+
+The profile comparison repeats the local String workload in five shuffled blocks. Each profile has a separate application and library. The driver checks the installed header and the runtime loaded by each process. The application uses `-O2` throughout. The Release library uses `-Os` in LIGHT and `-O3` in the other profiles. The comparison includes the effect of those compiler options.
+
+Start with a Fast DDS prefix containing the generated message types and yaml-cpp. Build the five profiles, then stage each in an empty directory. Use a fresh output path for each run.
+
+```bash
+set -e
+bench=./benchmarks/latency
+types=$(realpath "${LWRCL_PREFIX:-/opt/fast-dds-libs}")
+root=$(mktemp -d)
+for level in light basic standard extended all; do
+  ./build_lwrcl.sh fastdds --profile "$level"
+  build=lwrcl/build-fastdds-$level
+  if [ "$level" = all ]; then build=lwrcl/build-fastdds; fi
+  prefix="$root/$level"
+  cmake --install "$build" --prefix "$prefix"
+  for name in builtin_interfaces geometry_msgs rcl_interfaces std_msgs sensor_msgs rosgraph_msgs unique_identifier_msgs action_msgs lifecycle_msgs yaml-cpp; do
+    ln -s "$types/include/$name" "$prefix/include/$name"
+    for file in "$types/lib/lib$name".so*; do
+      if [ -f "$file" ]; then ln -s "$file" "$prefix/lib/"; fi
+    done
+  done
+  BIN_DIR="$prefix/bin" LWRCL_PREFIX="$prefix" "$bench/build_delivery.sh" fastdds
+done
+ROS_DOMAIN_ID=42 BENCH_CPUS=0-15 python3 "$bench/compare_profiles.py" "$root" --output profiles.csv
+```
+
 ### Inter-process latency and memory
 
 Use the same installations as the full run. Each trial starts the subscriber and publisher in separate processes and checks discovery before sending. The Native callback verifies the actual path for each sample. The 64-byte String uses a Unix datagram and the 640×480 mono8 Image uses sealed shared memory. The [fixed-size image test](#fixed-vga-ipc) includes the time to allocate or borrow and fill the image.
@@ -80,7 +110,7 @@ The [same source](src/delivery.cpp) drives every mode. The `native` executable u
 - **Resources** — Count process CPU time over the timed window across all threads and both endpoints, with 100% equal to one logical CPU. Take the median of three snapshots at 25%, 50% and 75% of the window, summing processes first. PSS apportions shared pages, summed RSS can count them twice and VmSize includes reservations. Endpoint tables exclude the driver and external services.
 - **Footprint** — Direct dependencies come from ELF DT_NEEDED. At the end of each timed window collect the union of mapped shared objects from both endpoints, including runtime plugins, the loader and system libraries. Count each resolved path once per mode across all trials. Report file bytes before and after GNU strip --strip-unneeded on temporary copies. Totals include the executable once. They describe observed files, excluding headers, tools, unused plugins and other installation files.
 
-The local String and IPC workloads each use a separate session with all eight configurations interleaved. Local Image uses separate sessions for DDS, Native, Zenoh and AUTOSAR on the same host. Both Zenoh configurations ran in the same session. Host load can affect cross-session comparisons.
+The 2026-12-20 run used LWRCL [4802e6f](https://github.com/tatsuyai713/lwrcl/commit/4802e6fec59d086d4036f0cb78f024da39283c57) with the `all` profile. All eight configurations and four workloads ran in the same session, shuffled in each of five blocks. The fixed-image and profile comparisons ran separately. The desktop already had a Zenoh router on port 7447, so the test used a private loopback listener. Both client stacks used a copy of `zenoh-client.json5` with port 27447 alongside the driver. The test router used `ZENOH_ROUTER_CONFIG_URI` with its listen endpoint changed to `tcp/127.0.0.1:27447`.
 
 The host used an Intel Core i7-14700K, CPUs 0–15, powersave governor, Ubuntu 24.04.5, kernel 7.0.0-44-generic and GCC 13.3 with C++17 and -O2 for all delivery applications. The host was running a desktop session. DDS libraries differ across installations. Check the ELF manifest before attributing differences to the API layer.
 

@@ -29,13 +29,18 @@ These measurements use a 64-byte String at 1 kHz in one process. **p50 is the me
 
 | Configuration | One-way p50 | One-way p99 | CPU | PSS |
 |---|---:|---:|---:|---:|
-| LWRCL Native | 10.0 µs | 43.7 µs | 1.88% | 2.2 MiB |
-| LWRCL Cyclone DDS | 14.5 µs | 75.2 µs | 2.57% | 6.3 MiB |
-| ROS 2 Jazzy Cyclone DDS | 17.9 µs | 97.9 µs | 3.42% | 13.1 MiB |
-| LWRCL Fast DDS | 16.5 µs | 81.8 µs | 3.01% | 16.6 MiB |
-| ROS 2 Jazzy Fast DDS | 23.8 µs | 99.5 µs | 4.83% | 24.0 MiB |
+| LWRCL Native | 18.0 µs | 39.3 µs | 2.94% | 2.7 MiB |
+| LWRCL Cyclone DDS | 13.2 µs | 68.2 µs | 2.53% | 7.0 MiB |
+| ROS 2 Jazzy Cyclone DDS | 28.4 µs | 79.3 µs | 4.47% | 12.3 MiB |
+| LWRCL Fast DDS | 27.2 µs | 103.3 µs | 4.11% | 18.2 MiB |
+| ROS 2 Jazzy Fast DDS | 41.9 µs | 109.4 µs | 7.71% | 23.5 MiB |
+| LWRCL Zenoh | 22.4 µs | 72.1 µs | 3.63% | 38.3 MiB |
+| ROS 2 Jazzy Zenoh | 10.6 µs | 108.8 µs | 3.52% | 15.2 MiB |
+| LWRCL Adaptive AUTOSAR (iceoryx) | 43.8 µs | 95.5 µs | 7.29% | 8.4 MiB |
 
-Native delivered all 20,000 messages before the next scheduled send. Between two processes on the same host, Native measured 23.0 µs p50 and 94.4 µs p99. These results compare backends. The five build profiles were not benchmarked separately. See [full results and test conditions](#performance) for images and other workloads.
+CPU and PSS cover the application process. The [external process results](benchmarks/latency/results/same-host/summary.md#external-processes) include the Zenoh router and RouDi.
+
+Between two processes on the same host, Native measured 6.2 µs p50 and 47.2 µs p99. LWRCL uses ALL in this table. See the [five-profile comparison](#feature-support) and [full results including images](#performance).
 
 ## Quick Start
 
@@ -133,6 +138,18 @@ The five LWRCL columns correspond to [build profiles](#lwrcl-runtime-profiles). 
 | `strip --strip-unneeded` | 277.7 | 433.2 | 445.3 | 549.6 | 986.9 | 2,595.7 |
 
 Linux x86-64. LWRCL uses Fast DDS and GCC 13.3 Release (`-Os` for `light`, `-O3` otherwise). The reference is the Jazzy 28.1.23 binary package. Only `liblwrcl.so` and `librclcpp.so` were measured. Dependencies and application template code are excluded. Build flags differ between packages.
+
+**Fast DDS measurements by profile**
+
+Each profile ran five times with a 64-byte String at 1 kHz in one process, in a separate session from the backend comparison. The p50 ranges overlap, so the medians alone cannot establish a speed ranking. All shortfalls were missed send slots. Every published message arrived. [Trial CSV](benchmarks/latency/results/same-host/profiles.csv)
+
+| Profile | p50 µs | p50 range µs | p99 µs | CPU % | PSS MiB | Received / scheduled |
+|---|---:|---:|---:|---:|---:|---:|
+| LIGHT | 5.3 | 5.0–13.6 | 51.1 | 1.04 | 16.6 | 20,000 / 20,000 |
+| BASIC | 26.5 | 4.8–28.2 | 60.5 | 4.00 | 16.9 | 20,000 / 20,000 |
+| STANDARD | 16.9 | 4.8–27.6 | 89.1 | 3.13 | 16.9 | 19,996 / 20,000 |
+| EXTENDED | 26.4 | 5.7–28.1 | 80.0 | 3.83 | 17.1 | 20,000 / 20,000 |
+| ALL | 6.7 | 4.9–27.8 | 79.1 | 2.03 | 18.5 | 19,998 / 20,000 |
 
 The rclcpp conformance test (`test/src/test_rclcpp_conformance.cpp`) builds the same source against
 rclcpp and LWRCL; see [docs/api_specification.md](docs/api_specification.md#8-rclcpp-conformance).
@@ -771,18 +788,18 @@ The table shows **one-way latency p50 / p99 (µs)** from just before `publish()`
 
 - **Workload** — One publisher and one subscriber exchange a 64-byte String at 1 kHz or a 640×480 mono8 Image at 30 Hz. The application requests best effort with depth 10. AUTOSAR uses its manifest for QoS.
 - **Statistics** — Each cell gives the median of five trial percentiles over received messages. Each trial has one second of warm-up and four seconds of measurement. Image p99 is sensitive to individual frames with at most 120 per trial.
-- **Environment** — Intel Core i7-14700K, CPUs 0–15, Ubuntu 24.04.5, GCC 13.3, `-O2`. Load can vary across sessions. Both Zenoh stacks use a local `rmw_zenohd`.
+- **Environment** — 2026-12-20 · LWRCL `4802e6f` (ALL) · Intel Core i7-14700K, CPUs 0–15, Ubuntu 24.04.5, GCC 13.3, `-O2`. Load can vary across sessions. Both Zenoh stacks use a local `rmw_zenohd`.
 
 | Stack | Local String | Local Image | IPC String | IPC Image |
 |---|---:|---:|---:|---:|
-| Native | 10.0 / 43.7 | 31.9 / 108.8 | 23.0 / 94.4 | 482.0 / 1350.1 |
-| lwrcl CycloneDDS | 14.5 / 75.2 | 194.9 / 339.9 | 41.0 / 180.6 | 499.9 / 1412.5 |
-| lwrcl Fast DDS | 16.5 / 81.8 | 121.3 / 275.1 | 41.7 / 173.3 | 331.2 / 594.9 |
-| lwrcl Zenoh | 11.4 / 51.0 | 71.6 / 125.5 | 166.1 / 613.5 | 832.4 / 2693.8 |
-| Adaptive AUTOSAR (iceoryx) | 24.3 / 82.3 | 221.8 / 318.1 | 30.1 / 117.8 | 515.7 / 1244.4 |
-| Jazzy CycloneDDS | 17.9 / 97.9 | 176.8 / 466.5 | 40.5 / 194.4 | 803.2 / 1884.8 |
-| Jazzy Fast DDS | 23.8 / 99.5 | 153.8 / 340.1 | 47.7 / 216.8 | 461.3 / 663.9 |
-| Jazzy Zenoh | 19.6 / 83.3 | 105.8 / 189.3 | 159.6 / 605.4 | 871.2 / 2081.1 |
+| Native | 18.0 / 39.3 | 35.2 / 60.9 | 6.2 / 47.2 | 213.6 / 939.6 |
+| lwrcl CycloneDDS | 13.2 / 68.2 | 269.8 / 400.7 | 63.2 / 167.4 | 1017.8 / 1197.5 |
+| lwrcl Fast DDS | 27.2 / 103.3 | 131.5 / 370.0 | 55.4 / 164.7 | 428.6 / 580.3 |
+| lwrcl Zenoh | 22.4 / 72.1 | 95.1 / 305.7 | 275.6 / 640.0 | 679.9 / 2844.5 |
+| Adaptive AUTOSAR (iceoryx) | 43.8 / 95.5 | 1079.2 / 1270.7 | 8.1 / 95.5 | 1086.7 / 1336.8 |
+| Jazzy CycloneDDS | 28.4 / 79.3 | 814.7 / 1010.7 | 13.5 / 99.0 | 1342.3 / 1645.7 |
+| Jazzy Fast DDS | 41.9 / 109.4 | 271.9 / 408.2 | 15.0 / 121.8 | 488.5 / 643.8 |
+| Jazzy Zenoh | 10.6 / 108.8 | 245.8 / 373.1 | 55.8 / 320.5 | 620.4 / 1449.0 |
 
 ### Local String delivery
 
@@ -790,14 +807,14 @@ All eight configurations ran in shuffled order in one session. CPU (100% per log
 
 | Stack | CPU % | PSS MiB | Received | Missed slots | Lost | Late |
 |---|---:|---:|---:|---:|---:|---:|
-| Native | 1.88 | 2.2 | 20,000 | 0 | 0 | 0 |
-| lwrcl CycloneDDS | 2.57 | 6.3 | 19,998 | 2 | 0 | 1 |
-| lwrcl Fast DDS | 3.01 | 16.6 | 19,999 | 1 | 0 | 1 |
-| lwrcl Zenoh | 2.23 | 10.3 | 20,000 | 0 | 0 | 1 |
-| Adaptive AUTOSAR (iceoryx) | 4.73 | 7.6 | 19,997 | 3 | 0 | 2 |
-| Jazzy CycloneDDS | 3.42 | 13.1 | 20,000 | 0 | 0 | 0 |
-| Jazzy Fast DDS | 4.83 | 24.0 | 19,999 | 1 | 0 | 0 |
-| Jazzy Zenoh | 3.52 | 14.9 | 20,000 | 0 | 0 | 0 |
+| Native | 2.94 | 2.7 | 19,996 | 4 | 0 | 0 |
+| lwrcl CycloneDDS | 2.53 | 7.0 | 19,997 | 3 | 0 | 0 |
+| lwrcl Fast DDS | 4.11 | 18.2 | 19,999 | 1 | 0 | 0 |
+| lwrcl Zenoh | 3.63 | 38.3 | 19,996 | 4 | 0 | 4 |
+| Adaptive AUTOSAR (iceoryx) | 7.29 | 8.4 | 20,000 | 0 | 0 | 0 |
+| Jazzy CycloneDDS | 4.47 | 12.3 | 20,000 | 0 | 0 | 0 |
+| Jazzy Fast DDS | 7.71 | 23.5 | 20,000 | 0 | 0 | 0 |
+| Jazzy Zenoh | 3.52 | 15.2 | 20,000 | 0 | 0 | 0 |
 
 <details>
 <summary>Detailed latency, minima and trial variability</summary>
@@ -806,53 +823,53 @@ All eight configurations ran in shuffled order in one session. CPU (100% per log
 
 | Stack | Min | p50 | p90 | p99 | p50 range |
 |---|---:|---:|---:|---:|---:|
-| Native | 2.3 | 10.0 | 19.1 | 43.7 | 9.2–10.8 |
-| lwrcl CycloneDDS | 3.2 | 14.5 | 27.8 | 75.2 | 12.8–15.3 |
-| lwrcl Fast DDS | 3.7 | 16.5 | 35.0 | 81.8 | 14.5–17.2 |
-| lwrcl Zenoh | 2.5 | 11.4 | 25.1 | 51.0 | 10.0–12.4 |
-| Adaptive AUTOSAR (iceoryx) | 5.3 | 24.3 | 48.9 | 82.3 | 20.1–30.1 |
-| Jazzy CycloneDDS | 3.5 | 17.9 | 34.5 | 97.9 | 15.3–18.2 |
-| Jazzy Fast DDS | 5.1 | 23.8 | 50.0 | 99.5 | 19.8–26.2 |
-| Jazzy Zenoh | 4.3 | 19.6 | 40.6 | 83.3 | 19.0–20.8 |
+| Native | 2.2 | 18.0 | 24.0 | 39.3 | 2.9–18.9 |
+| lwrcl CycloneDDS | 3.1 | 13.2 | 27.7 | 68.2 | 4.3–24.5 |
+| lwrcl Fast DDS | 3.7 | 27.2 | 43.4 | 103.3 | 5.3–28.6 |
+| lwrcl Zenoh | 2.8 | 22.4 | 32.1 | 72.1 | 3.9–23.5 |
+| Adaptive AUTOSAR (iceoryx) | 5.4 | 43.8 | 59.4 | 95.5 | 7.7–59.0 |
+| Jazzy CycloneDDS | 3.5 | 28.4 | 34.5 | 79.3 | 5.4–36.8 |
+| Jazzy Fast DDS | 5.0 | 41.9 | 56.5 | 109.4 | 7.3–42.2 |
+| Jazzy Zenoh | 4.1 | 10.6 | 45.8 | 108.8 | 6.7–36.2 |
 
 **Local / Image (µs)**
 
 | Stack | Min | p50 | p90 | p99 | p50 range |
 |---|---:|---:|---:|---:|---:|
-| Native | 12.4 | 31.9 | 61.6 | 108.8 | 27.4–39.7 |
-| lwrcl CycloneDDS | 84.8 | 194.9 | 281.5 | 339.9 | 121.9–227.4 |
-| lwrcl Fast DDS | 43.6 | 121.3 | 238.6 | 275.1 | 75.3–174.2 |
-| lwrcl Zenoh | 48.4 | 71.6 | 86.7 | 125.5 | 62.9–75.2 |
-| Adaptive AUTOSAR (iceoryx) | 168.5 | 221.8 | 263.3 | 318.1 | 218.4–227.9 |
-| Jazzy CycloneDDS | 133.1 | 176.8 | 354.4 | 466.5 | 169.2–257.8 |
-| Jazzy Fast DDS | 53.1 | 153.8 | 277.4 | 340.1 | 89.9–190.2 |
-| Jazzy Zenoh | 58.4 | 105.8 | 130.8 | 189.3 | 100.1–109.6 |
+| Native | 7.9 | 35.2 | 43.7 | 60.9 | 12.8–36.1 |
+| lwrcl CycloneDDS | 228.1 | 269.8 | 318.2 | 400.7 | 249.7–1047.4 |
+| lwrcl Fast DDS | 70.4 | 131.5 | 263.3 | 370.0 | 101.4–266.8 |
+| lwrcl Zenoh | 64.5 | 95.1 | 213.0 | 305.7 | 84.9–198.7 |
+| Adaptive AUTOSAR (iceoryx) | 234.1 | 1079.2 | 1173.8 | 1270.7 | 270.5–1126.1 |
+| Jazzy CycloneDDS | 159.1 | 814.7 | 878.6 | 1010.7 | 198.3–847.0 |
+| Jazzy Fast DDS | 80.1 | 271.9 | 339.1 | 408.2 | 115.7–275.1 |
+| Jazzy Zenoh | 84.2 | 245.8 | 333.3 | 373.1 | 110.3–283.0 |
 
 **IPC / String (µs)**
 
 | Stack | Min | p50 | p90 | p99 | p50 range |
 |---|---:|---:|---:|---:|---:|
-| Native | 4.2 | 23.0 | 52.8 | 94.4 | 20.9–24.8 |
-| lwrcl CycloneDDS | 7.8 | 41.0 | 97.3 | 180.6 | 33.1–45.9 |
-| lwrcl Fast DDS | 7.1 | 41.7 | 96.4 | 173.3 | 37.8–46.5 |
-| lwrcl Zenoh | 27.6 | 166.1 | 401.0 | 613.5 | 141.9–193.3 |
-| Adaptive AUTOSAR (iceoryx) | 5.5 | 30.1 | 67.9 | 117.8 | 25.5–33.4 |
-| Jazzy CycloneDDS | 7.8 | 40.5 | 104.1 | 194.4 | 34.2–50.8 |
-| Jazzy Fast DDS | 8.2 | 47.7 | 115.1 | 216.8 | 41.0–50.6 |
-| Jazzy Zenoh | 28.2 | 159.6 | 382.9 | 605.4 | 150.6–197.2 |
+| Native | 4.0 | 6.2 | 26.4 | 47.2 | 5.4–34.0 |
+| lwrcl CycloneDDS | 7.8 | 63.2 | 92.4 | 167.4 | 14.7–66.4 |
+| lwrcl Fast DDS | 7.0 | 55.4 | 78.0 | 164.7 | 10.2–61.7 |
+| lwrcl Zenoh | 27.4 | 275.6 | 457.7 | 640.0 | 43.4–305.9 |
+| Adaptive AUTOSAR (iceoryx) | 5.3 | 8.1 | 43.0 | 95.5 | 7.5–44.8 |
+| Jazzy CycloneDDS | 7.8 | 13.5 | 39.6 | 99.0 | 10.7–63.1 |
+| Jazzy Fast DDS | 8.1 | 15.0 | 45.0 | 121.8 | 10.9–80.3 |
+| Jazzy Zenoh | 26.5 | 55.8 | 104.3 | 320.5 | 47.2–257.7 |
 
 **IPC / Image (µs)**
 
 | Stack | Min | p50 | p90 | p99 | p50 range |
 |---|---:|---:|---:|---:|---:|
-| Native | 178.2 | 482.0 | 963.2 | 1350.1 | 413.0–825.2 |
-| lwrcl CycloneDDS | 273.5 | 499.9 | 1033.4 | 1412.5 | 478.3–679.3 |
-| lwrcl Fast DDS | 190.6 | 331.2 | 520.2 | 594.9 | 286.9–439.3 |
-| lwrcl Zenoh | 478.6 | 832.4 | 1882.3 | 2693.8 | 716.7–1645.6 |
-| Adaptive AUTOSAR (iceoryx) | 264.9 | 515.7 | 1065.2 | 1244.4 | 273.9–808.6 |
-| Jazzy CycloneDDS | 330.7 | 803.2 | 1492.6 | 1884.8 | 616.4–1211.9 |
-| Jazzy Fast DDS | 209.2 | 461.3 | 593.1 | 663.9 | 322.0–635.9 |
-| Jazzy Zenoh | 412.4 | 871.2 | 1613.7 | 2081.1 | 730.8–1428.3 |
+| Native | 171.6 | 213.6 | 479.0 | 939.6 | 202.4–906.7 |
+| lwrcl CycloneDDS | 237.7 | 1017.8 | 1135.6 | 1197.5 | 286.3–1035.1 |
+| lwrcl Fast DDS | 119.3 | 428.6 | 518.2 | 580.3 | 185.4–447.8 |
+| lwrcl Zenoh | 383.6 | 679.9 | 2040.0 | 2844.5 | 465.4–1855.6 |
+| Adaptive AUTOSAR (iceoryx) | 223.1 | 1086.7 | 1173.4 | 1336.8 | 266.7–1102.6 |
+| Jazzy CycloneDDS | 258.6 | 1342.3 | 1483.5 | 1645.7 | 303.9–1371.7 |
+| Jazzy Fast DDS | 145.6 | 488.5 | 572.2 | 643.8 | 204.7–505.9 |
+| Jazzy Zenoh | 373.8 | 620.4 | 794.6 | 1449.0 | 511.1–2067.1 |
 
 </details>
 
@@ -860,28 +877,26 @@ All eight configurations ran in shuffled order in one session. CPU (100% per log
 
 ### IPC delivery and resources
 
-For String, Native had the lowest p50, p99, CPU use and PSS among the eight configurations. For variable-length Image, lwrcl Fast DDS had the lowest p50 and p99, while Native had the lowest PSS.
-
 All eight configurations ran in shuffled order in one IPC session. Each cell gives **String / Image**. CPU and PSS are medians of both processes combined, with 100% equal to one logical CPU. Counts cover all five trials (20,000 / 600 scheduled). The deadline is the next scheduled slot.
 
 | Stack | CPU % | PSS MiB | Skipped slots | Lost | Late |
 |---|---:|---:|---:|---:|---:|
-| Native | 3.56 / 2.28 | 2.5 / 3.0 | 0 / 0 | 0 / 0 | 1 / 0 |
-| lwrcl CycloneDDS | 7.42 / 2.85 | 7.8 / 11.5 | 2 / 0 | 0 / 0 | 6 / 0 |
-| lwrcl Fast DDS | 6.34 / 1.44 | 21.7 / 22.9 | 0 / 0 | 0 / 0 | 4 / 0 |
-| lwrcl Zenoh | 12.37 / 2.86 | 12.6 / 15.5 | 1 / 0 | 0 / 0 | 34 / 0 |
-| Adaptive AUTOSAR (iceoryx) | 5.87 / 2.39 | 10.0 / 11.0 | 2 / 0 | 0 / 0 | 1 / 0 |
-| Jazzy CycloneDDS | 7.10 / 4.24 | 16.6 / 19.2 | 0 / 0 | 0 / 0 | 1 / 0 |
-| Jazzy Fast DDS | 8.40 / 1.97 | 32.6 / 34.4 | 4 / 0 | 0 / 0 | 5 / 0 |
-| Jazzy Zenoh | 13.36 / 2.91 | 20.4 / 49.6 | 10 / 0 | 0 / 0 | 54 / 0 |
+| Native | 1.46 / 1.13 | 3.4 / 3.8 | 0 / 0 | 0 / 0 | 1 / 0 |
+| lwrcl CycloneDDS | 10.01 / 3.87 | 8.8 / 12.5 | 0 / 0 | 0 / 0 | 4 / 0 |
+| lwrcl Fast DDS | 7.02 / 1.59 | 22.7 / 23.9 | 7 / 0 | 0 / 0 | 8 / 0 |
+| lwrcl Zenoh | 16.26 / 2.37 | 40.0 / 42.1 | 2 / 0 | 0 / 0 | 17 / 0 |
+| Adaptive AUTOSAR (iceoryx) | 2.56 / 3.66 | 11.0 / 11.9 | 1 / 0 | 0 / 0 | 1 / 0 |
+| Jazzy CycloneDDS | 2.42 / 5.76 | 15.9 / 18.6 | 3 / 0 | 0 / 0 | 1 / 0 |
+| Jazzy Fast DDS | 3.28 / 1.97 | 32.0 / 33.8 | 6 / 0 | 0 / 0 | 10 / 0 |
+| Jazzy Zenoh | 4.29 / 1.57 | 20.2 / 49.5 | 1 / 0 | 0 / 0 | 8 / 0 |
 
 External processes are measured separately below. Combined columns use the median of per-trial sums for the endpoints and the router or RouDi.
 
 | Stack | Daemon CPU % | Daemon PSS MiB | Total CPU % | Total PSS MiB |
 |---|---:|---:|---:|---:|
-| lwrcl Zenoh | 13.06 / 2.48 | 11.5 / 12.2 | 25.40 / 5.33 | 24.1 / 27.7 |
-| Jazzy Zenoh | 12.16 / 2.26 | 5.6 / 6.4 | 25.45 / 5.17 | 26.0 / 55.9 |
-| Adaptive AUTOSAR (iceoryx) | 0.10 / 0.10 | 208.7 / 208.5 | 5.96 / 2.50 | 218.7 / 219.5 |
+| lwrcl Zenoh | 17.99 / 1.89 | 11.4 / 12.2 | 34.25 / 3.89 | 51.4 / 54.2 |
+| Jazzy Zenoh | 3.78 / 1.02 | 5.5 / 6.2 | 7.87 / 2.56 | 25.8 / 55.8 |
+| Adaptive AUTOSAR (iceoryx) | 0.06 / 0.14 | 208.8 / 208.6 | 2.62 / 3.80 | 219.8 / 220.4 |
 
 RouDi preallocates shared memory pools at startup, so the combined PSS reflects the default pool configuration. When several applications share one router or RouDi, count that daemon once per host.
 
@@ -891,19 +906,19 @@ This uses `fixedsized_msgs::msg::FixedImageVgaMono8` at 30 Hz. Timing starts ear
 
 | Stack | p50 / p99 µs | CPU % | PSS MiB | Received / scheduled |
 |---|---:|---:|---:|---:|
-| lwrcl CycloneDDS | 1005.3 / 2187.9 | 4.35 | 11.4 | 600 / 600 |
-| Native (unique_ptr) | 421.4 / 828.8 | 1.86 | 2.5 | 600 / 600 |
-| Native (borrow_loaned_message) | 371.1 / 974.2 | 1.68 | 2.2 | 600 / 600 |
+| lwrcl CycloneDDS | 404.5 / 1302.3 | 2.59 | 12.8 | 600 / 600 |
+| Native (unique_ptr) | 151.8 / 345.9 | 0.62 | 3.3 | 600 / 600 |
+| Native (borrow_loaned_message) | 169.6 / 829.7 | 1.31 | 3.0 | 600 / 600 |
 
 ### Dependencies and file sizes
 
 | Stack | Direct dependencies | Loaded DSOs | Executable KiB | Wrapper KiB | Total MiB |
 |---|---:|---:|---:|---:|---:|
-| Native | 7 | 12 | 162.3 | 373.0 | 7.18 |
-| lwrcl CycloneDDS | 9 | 16 | 366.3 | 482.3 | 16.22 |
-| lwrcl Fast DDS | 7 | 18 | 186.3 | 381.0 | 29.45 |
-| lwrcl Zenoh | 8 | 13 | 246.3 | 433.6 | 21.97 |
-| Adaptive AUTOSAR (iceoryx) | 9 | 25 | 462.4 | 635.1 | 21.48 |
+| Native | 8 | 13 | 254.4 | 879.3 | 8.11 |
+| lwrcl CycloneDDS | 10 | 17 | 422.4 | 2403.3 | 18.24 |
+| lwrcl Fast DDS | 7 | 19 | 230.4 | 986.9 | 31.19 |
+| lwrcl Zenoh | 9 | 14 | 462.5 | 1153.0 | 22.99 |
+| Adaptive AUTOSAR (iceoryx) | 10 | 26 | 506.4 | 2817.3 | 23.73 |
 | Jazzy CycloneDDS | 12 | 69 | 902.6 | 2595.7 | 22.64 |
 | Jazzy Fast DDS | 12 | 80 | 902.6 | 2595.7 | 30.98 |
 | Jazzy Zenoh | 12 | 60 | 902.6 | 2595.7 | 30.12 |
@@ -919,26 +934,26 @@ These files are already included in the totals. AUTOSAR loads DDS and vsomeip li
 
 | Stack | File | As built | Stripped |
 |---|---|---:|---:|
-| Native | `delivery_native_normal` | 225.2 | 162.3 |
-| Native | `liblwrcl_native.so` | 470.7 | 373.0 |
-| lwrcl CycloneDDS | `delivery_cyclonedds_normal` | 538.6 | 366.3 |
+| Native | `delivery_native_normal` | 348.1 | 254.4 |
+| Native | `liblwrcl_native.so` | 1076.7 | 879.3 |
+| lwrcl CycloneDDS | `delivery_cyclonedds_normal` | 612.3 | 422.4 |
 | lwrcl CycloneDDS | `libddsc.so.11.1.0` | 1927.7 | 1713.0 |
 | lwrcl CycloneDDS | `libddscxx.so.11.1.0` | 1598.0 | 1197.3 |
-| lwrcl CycloneDDS | `liblwrcl.so` | 642.1 | 482.3 |
-| lwrcl Fast DDS | `delivery_fastdds_normal` | 262.3 | 186.3 |
+| lwrcl CycloneDDS | `liblwrcl.so` | 3183.8 | 2403.3 |
+| lwrcl Fast DDS | `delivery_fastdds_normal` | 320.5 | 230.4 |
 | lwrcl Fast DDS | `libfastcdr.so.2.3.8` | 131.3 | 99.0 |
 | lwrcl Fast DDS | `libfastdds.so.3.6.3.0` | 15983.7 | 13090.2 |
-| lwrcl Fast DDS | `liblwrcl.so` | 498.2 | 381.0 |
-| lwrcl Zenoh | `delivery_zenoh_normal` | 333.7 | 246.3 |
-| lwrcl Zenoh | `liblwrcl.so` | 553.4 | 433.6 |
+| lwrcl Fast DDS | `liblwrcl.so` | 1272.0 | 986.9 |
+| lwrcl Zenoh | `delivery_zenoh_normal` | 641.5 | 462.5 |
+| lwrcl Zenoh | `liblwrcl.so` | 1441.5 | 1153.0 |
 | lwrcl Zenoh | `libzenohc.so` | 17652.8 | 14755.2 |
-| Adaptive AUTOSAR (iceoryx) | `delivery_autosar_normal` | 662.6 | 462.4 |
+| Adaptive AUTOSAR (iceoryx) | `delivery_autosar_normal` | 719.6 | 506.4 |
 | Adaptive AUTOSAR (iceoryx) | `libddsc.so.11.1.0` | 1927.7 | 1713.0 |
 | Adaptive AUTOSAR (iceoryx) | `libddscxx.so.11.1.0` | 1598.0 | 1197.3 |
 | Adaptive AUTOSAR (iceoryx) | `libiceoryx_hoofs.so` | 359.9 | 296.7 |
 | Adaptive AUTOSAR (iceoryx) | `libiceoryx_platform.so` | 16.6 | 14.1 |
 | Adaptive AUTOSAR (iceoryx) | `libiceoryx_posh.so` | 715.6 | 613.7 |
-| Adaptive AUTOSAR (iceoryx) | `liblwrcl.so` | 835.1 | 635.1 |
+| Adaptive AUTOSAR (iceoryx) | `liblwrcl.so` | 3681.7 | 2817.3 |
 | Adaptive AUTOSAR (iceoryx) | `libvsomeip3.so.3.8.0` | 94226.5 | 3572.0 |
 | Jazzy CycloneDDS | `delivery_ros2` | 1377.8 | 902.6 |
 | Jazzy CycloneDDS | `libddsc.so.0.10.5` | 1380.6 | 1380.6 |
@@ -963,7 +978,7 @@ These files are already included in the totals. AUTOSAR loads DDS and vsomeip li
 
 Native — standalone CDR. Zenoh C 1.10.1, rmw_zenoh_cpp 0.2.13. lwrcl — CycloneDDS 11.1.0, Fast DDS 3.6.3. ROS 2 Jazzy — CycloneDDS 0.10.5, Fast RTPS 2.14.7.
 
-### Build time and source size
+### Build time and source size (historical)
 
 Three clean Release builds of the wrapper target with two jobs. Configuration, IDL generation, dependencies and applications are excluded. [CSV](benchmarks/latency/results/same-host/build.csv)
 
