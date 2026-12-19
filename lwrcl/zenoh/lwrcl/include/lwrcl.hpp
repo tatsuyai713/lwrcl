@@ -7,9 +7,11 @@
 #include <cstring>
 #include <deque>
 #include <forward_list>
+#include <cstdio>
 #include <functional>
 #include <future>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -26,10 +28,13 @@
 #include <org/eclipse/cyclonedds/core/cdr/basic_cdr_ser.hpp>
 
 #include "core/node_topics.hpp"
+#include "core/node_interfaces_fwd.hpp"
 #include "core/node_entities.hpp"
 #include "clock_time_duration.hpp"
 #include "logger.hpp"
 #include "parameter.hpp"
+#include "core/parameter_types.hpp"
+#include "core/graph.hpp"
 #include "publisher.hpp"
 #include "qos.hpp"
 #include "rate.hpp"
@@ -37,6 +42,7 @@
 #include "subscription.hpp"
 #include "timer.hpp"
 #include "zenoh_header.hpp"
+#include "core/client_requests.hpp"
 
 namespace lwrcl
 {
@@ -48,6 +54,11 @@ namespace lwrcl
   class IClient;
   template <typename T>
   class Client;
+
+  // rclcpp::GenericPublisher / GenericSubscription (see generic_endpoints.inc).
+#define LWRCL_HAS_GENERIC_TOPICS 1
+  using GenericPublisher = Publisher<SerializedMessage>;
+  using GenericSubscription = Subscription<SerializedMessage>;
 
   bool ok(void);
   void spin(std::shared_ptr<lwrcl::Node> node);
@@ -67,9 +78,10 @@ namespace lwrcl
 #include "core/node_options.inc"
 
     std::shared_ptr<ZenohParticipant> get_participant() const;
-    const std::string &get_name() const;
-    const std::string &get_namespace() const;
-    std::string get_fully_qualified_name() const;
+    // As rclcpp: C strings that stay valid for the life of the node.
+    const char *get_name() const;
+    const char *get_namespace() const;
+    const char *get_fully_qualified_name() const;
     Logger get_logger() const;
     const NodeOptions &get_node_options() const;
 
@@ -102,6 +114,16 @@ namespace lwrcl
     template <typename T>
     std::shared_ptr<Service<T>> make_transport_service(const std::string &resolved,
         std::function<void(std::shared_ptr<typename T::Request>, std::shared_ptr<typename T::Response>)> callback_function)
+    {
+      return std::make_shared<Service<T>>(
+          participant_, resolved, std::move(callback_function),
+          callback_mutex_, node_id_, namespace_, name_);
+    }
+
+    // Deferred-response service (rclcpp's (request_header, request) callback + send_response()).
+    template <typename T>
+    std::shared_ptr<Service<T>> make_transport_service(const std::string &resolved,
+        std::function<void(std::shared_ptr<rmw_request_id_t>, std::shared_ptr<typename T::Request>)> callback_function)
     {
       return std::make_shared<Service<T>>(
           participant_, resolved, std::move(callback_function),
@@ -157,10 +179,36 @@ namespace lwrcl
     Node &operator=(Node &&) = delete;
 
 #include "core/parameters.inc"
+#include "core/node_interfaces_methods.inc"
+#include "generic_endpoints.inc"
+
+    // Graph queries over the domain's liveliness tokens (all processes, as rmw_zenoh_cpp).
+    size_t count_publishers(const std::string &topic_name) const
+    {
+      return count_graph_entities("MP", resolve_topic_name(topic_name));
+    }
+    size_t count_subscribers(const std::string &topic_name) const
+    {
+      return count_graph_entities("MS", resolve_topic_name(topic_name));
+    }
+    size_t count_services(const std::string &service_name) const
+    {
+      return count_graph_entities("SS", resolve_service_name(service_name));
+    }
+    size_t count_clients(const std::string &service_name) const
+    {
+      return count_graph_entities("SC", resolve_service_name(service_name));
+    }
+    std::map<std::string, std::vector<std::string>> get_topic_names_and_types() const;
+    std::map<std::string, std::vector<std::string>> get_service_names_and_types() const;
+    std::vector<std::string> get_node_names() const;
 
     std::atomic<bool> closed_{false};
     void stop_spin();
     bool try_spin_some();
+    // Blocks up to timeout (no busy wait) until this node may have work: a message, a due timer,
+    // a wakeup (stop_spin(), a new timer), shutdown. Used by the executors' spin_once().
+    void wait_for_work(std::chrono::nanoseconds timeout);
 
   private:
     // Simulation time (use_sim_time): when enabled, a hidden node subscribes
@@ -176,7 +224,7 @@ namespace lwrcl
     virtual void spin_some();
     void init_zenoh_session(size_t domain_id);
     void notify_spin_wakeup();
-    Parameter declare_parameter_impl(const std::string &name, const Parameter &default_param);
+    size_t count_graph_entities(const char *kind, const std::string &name) const;
 
     std::shared_ptr<ZenohParticipant> participant_;
     std::optional<zenoh::LivelinessToken> node_lv_token_;
@@ -185,9 +233,14 @@ namespace lwrcl
     std::shared_ptr<std::condition_variable> node_cv_;
     std::shared_ptr<std::mutex> node_cv_mutex_;
     std::shared_ptr<std::atomic<bool>> node_data_pending_;
+    uint64_t wake_count_{0}; // guarded by *node_cv_mutex_; bumped by notify_spin_wakeup()
     Clock::SharedPtr clock_;
     std::string name_;
     std::string namespace_;
+    std::string fully_qualified_name_ = core::fully_qualified_node_name(namespace_, name_);
+    // Built once: get_logger() is called per log line and must not build strings or lock.
+    Logger logger_{detail::node_logger_name(namespace_, name_)};
+    core::LocalGraphNode graph_node_{fully_qualified_name_};
     NodeOptions node_options_;
     std::atomic<bool> stop_flag_{false};
     bool participant_owned_{true};
@@ -206,27 +259,23 @@ namespace lwrcl
     mutable std::mutex parameters_mutex_;
     Parameters parameters_;
 
-    std::string resolve_topic_name(const std::string &topic) const
-    {
-      if (!topic.empty() && topic.front() == '/') return topic;
-      if (namespace_.empty() || namespace_ == "/") return "/" + topic;
-      std::string ns = namespace_;
-      if (ns.front() != '/') ns = "/" + ns;
-      if (ns.back() != '/') ns += "/";
-      return ns + topic;
-    }
+    // As rclcpp: validated, expanded ("~/x", "{node}", relative names, sub-namespace) and remapped.
+    std::string resolve_topic_name(const std::string &topic) const { return lwrcl_resolve_name(topic, false); }
 
     std::string resolve_service_name(const std::string &service_name) const
     {
-      return resolve_topic_name(service_name);
+      return lwrcl_resolve_name(service_name, true);
     }
   };
 
+#include "core/future.inc"
 #include "core/executors.inc"
 
   class IService
   {
   public:
+
+    using SharedPtr = std::shared_ptr<IService>;
     virtual ~IService() = default;
     virtual void stop() = 0;
 
@@ -254,7 +303,8 @@ namespace lwrcl
         std::shared_ptr<std::mutex> node_mutex,
         size_t node_id = 0,
         const std::string &node_namespace = "/",
-        const std::string &node_name = "lwrcl_node")
+        const std::string &node_name = "lwrcl_node",
+        std::function<void(std::shared_ptr<rmw_request_id_t>, SharedRequest)> deferred_callback = nullptr)
         : IService(),
           std::enable_shared_from_this<Service<T>>(),
           participant_(std::move(participant)),
@@ -267,6 +317,7 @@ namespace lwrcl
         throw std::invalid_argument("ZenohParticipant pointer must not be null");
       }
       state_->callback = std::move(callback_function);
+      state_->deferred_callback = std::move(deferred_callback);
       state_->node_mutex = std::move(node_mutex);
 
       const std::string dds_srv_type = zenoh_compat::get_dds_service_type_name<typename T::Request>();
@@ -283,6 +334,11 @@ namespace lwrcl
         state_->worker = std::thread([st = state_]() { worker_loop(st); });
 
         auto st = state_;
+        // complete = true, as rmw_zenoh_cpp declares its services: its clients query with
+        // Z_QUERY_TARGET_ALL_COMPLETE, which no router forwards to an incomplete queryable
+        // (ros2 service call / rclcpp clients then wait forever).
+        zenoh::Session::QueryableOptions queryable_opts;
+        queryable_opts.complete = true;
         queryable_.emplace(participant_->session().declare_queryable(
             zenoh::KeyExpr(q_key),
             [st](const zenoh::Query &query) {
@@ -291,7 +347,7 @@ namespace lwrcl
               st->pending.push_back(query.clone());
               st->cv.notify_one();
             },
-            zenoh::closures::none));
+            zenoh::closures::none, std::move(queryable_opts)));
 
         const std::string lv_key = zenoh_compat::make_liveliness_keyexpr(
             domain_id,
@@ -315,7 +371,42 @@ namespace lwrcl
       }
     }
 
+    // rclcpp's deferred-response form: the callback gets (request_header, request) and the
+    // response is sent later with send_response(*request_header, response), from any thread.
+    Service(
+        std::shared_ptr<ZenohParticipant> participant,
+        const std::string &service_name,
+        std::function<void(std::shared_ptr<rmw_request_id_t>, SharedRequest)> deferred_callback,
+        std::shared_ptr<std::mutex> node_mutex,
+        size_t node_id = 0,
+        const std::string &node_namespace = "/",
+        const std::string &node_name = "lwrcl_node")
+        : Service(std::move(participant), service_name, std::function<void(SharedRequest, SharedResponse)>(),
+                  std::move(node_mutex), node_id, node_namespace, node_name, std::move(deferred_callback))
+    {
+    }
+
     ~Service() override { stop(); }
+
+    const char *get_service_name() const { return service_name_.c_str(); }
+
+    // Replies to a request taken by a deferred-response callback. Throws if the header is not one
+    // of this service's pending requests (as rclcpp does for an invalid request id).
+    void send_response(rmw_request_id_t &request_header, typename T::Response &response)
+    {
+      std::optional<zenoh::Query> query;
+      {
+        std::lock_guard<std::mutex> lock(state_->mtx);
+        auto it = state_->deferred.find(request_header.sequence_number);
+        if (it == state_->deferred.end())
+        {
+          throw std::runtime_error("send_response: unknown request id for service " + service_name_);
+        }
+        query.emplace(std::move(it->second));
+        state_->deferred.erase(it);
+      }
+      reply(*query, response);
+    }
 
     Service(const Service &) = delete;
     Service &operator=(const Service &) = delete;
@@ -324,8 +415,8 @@ namespace lwrcl
 
     void stop() override
     {
-      lv_token_.reset();
-      queryable_.reset();
+      zenoh_compat::release(lv_token_);
+      zenoh_compat::release(queryable_);
       {
         std::lock_guard<std::mutex> lock(state_->mtx);
         state_->alive = false;
@@ -344,6 +435,7 @@ namespace lwrcl
       }
       std::lock_guard<std::mutex> lock(state_->mtx);
       state_->pending.clear();
+      state_->deferred.clear();
     }
 
   private:
@@ -356,6 +448,10 @@ namespace lwrcl
       std::thread worker;
       std::function<void(SharedRequest, SharedResponse)> callback;
       std::shared_ptr<std::mutex> node_mutex;
+      // Deferred-response mode: requests waiting for send_response(), by local request id.
+      std::function<void(std::shared_ptr<rmw_request_id_t>, SharedRequest)> deferred_callback;
+      std::unordered_map<int64_t, zenoh::Query> deferred;
+      int64_t next_request_id = 1;
     };
 
     static void worker_loop(const std::shared_ptr<State> &st)
@@ -386,6 +482,27 @@ namespace lwrcl
         auto request = std::make_shared<typename T::Request>();
         Serialization<typename T::Request>::deserialize_from_buffer(payload.data(), payload.size(), request.get());
 
+        if (st.deferred_callback)
+        {
+          auto header = std::make_shared<rmw_request_id_t>();
+          std::memset(header->writer_guid, 0, sizeof(header->writer_guid));
+          if (auto att_opt = query.get_attachment())
+          {
+            zenoh_compat::AttachmentData req_att(att_opt->get());
+            const auto gid = req_att.source_gid();
+            std::memcpy(header->writer_guid, gid.data(), std::min(gid.size(), sizeof(header->writer_guid)));
+          }
+          {
+            std::lock_guard<std::mutex> lock(st.mtx);
+            header->sequence_number = st.next_request_id++;
+            st.deferred.emplace(header->sequence_number, query.clone());
+          }
+          std::unique_lock<std::mutex> lock;
+          if (st.node_mutex) lock = std::unique_lock<std::mutex>(*st.node_mutex);
+          st.deferred_callback(header, request);
+          return;
+        }
+
         auto response = std::make_shared<typename T::Response>();
         {
           std::unique_lock<std::mutex> lock;
@@ -393,7 +510,23 @@ namespace lwrcl
           if (!st.callback) return;
           st.callback(request, response);
         }
+        reply(query, *response);
+      }
+      catch (const std::exception &e)
+      {
+        std::cerr << "Zenoh service request failed: " << e.what() << std::endl;
+      }
+      catch (...)
+      {
+        std::cerr << "Zenoh service request failed: unknown exception" << std::endl;
+      }
+    }
 
+    static void reply(const zenoh::Query &query, const typename T::Response &response_ref)
+    {
+      try
+      {
+        const auto *response = &response_ref;
         std::vector<uint8_t> resp_buf = Serialization<typename T::Response>::serialize_to_vector(*response);
 
         zenoh::Query::ReplyOptions reply_opts;
@@ -431,6 +564,8 @@ namespace lwrcl
   class IClient
   {
   public:
+
+    using SharedPtr = std::shared_ptr<IClient>;
     virtual ~IClient() = default;
     virtual void stop() = 0;
 
@@ -443,7 +578,6 @@ namespace lwrcl
     IClient() = default;
   };
 
-#include "core/future.inc"
   template <typename T>
   class Client : public IClient, public std::enable_shared_from_this<Client<T>>
   {
@@ -451,7 +585,6 @@ namespace lwrcl
     using SharedPtr = std::shared_ptr<Client>;
     using SharedRequest = std::shared_ptr<typename T::Request>;
     using SharedResponse = std::shared_ptr<typename T::Response>;
-    using SharedFuture = std::shared_future<SharedResponse>;
 
     Client(
         std::shared_ptr<ZenohParticipant> participant,
@@ -519,24 +652,42 @@ namespace lwrcl
     void stop() override
     {
       state_->alive.store(false, std::memory_order_release);
-      srv_counter_.reset();
-      lv_token_.reset();
+      zenoh_compat::release(srv_counter_);
+      zenoh_compat::release(lv_token_);
     }
 
-    SharedFuture async_send_request(SharedRequest request)
-    {
-      auto promise = std::make_shared<std::promise<SharedResponse>>();
-      auto future = promise->get_future().share();
+    // async_send_request(request[, callback]) as rclcpp (FutureAndRequestId, ...), and
+    // remove_pending_request / prune_pending_requests / prune_requests_older_than. A callback runs
+    // on the Zenoh reply thread, not inside the node's executor, so it is not serialized with the
+    // node's other callbacks.
+    LWRCL_CLIENT_REQUEST_API(typename T::Response)
 
+    const char *get_service_name() const { return service_name_.c_str(); }
+
+  private:
+    using PendingComplete = typename ::lwrcl::detail::PendingRequests<typename T::Response>::Complete;
+
+    static std::exception_ptr client_error(const std::string &what)
+    {
+      return std::make_exception_ptr(std::runtime_error(what));
+    }
+
+    // Sends the request; returns its id (the rmw_zenoh sequence number). The result (or the
+    // error) goes to `complete`, unless the request was removed from the pending table before.
+    int64_t send_request_impl(SharedRequest request, PendingComplete complete)
+    {
+      const int64_t seq = seq_.fetch_add(1, std::memory_order_relaxed);
+      auto pending = pending_requests_;
+      pending->add(seq, std::move(complete));
       if (!request)
       {
-        set_promise_exception(promise, "Request pointer is null");
-        return future;
+        pending->complete(seq, nullptr, client_error("Request pointer is null"));
+        return seq;
       }
       if (!state_->alive.load(std::memory_order_acquire) || !participant_)
       {
-        set_promise_exception(promise, "Zenoh client is stopped");
-        return future;
+        pending->complete(seq, nullptr, client_error("Zenoh client is stopped"));
+        return seq;
       }
 
       std::vector<uint8_t> req_buf;
@@ -546,11 +697,10 @@ namespace lwrcl
       }
       catch (const std::exception &e)
       {
-        set_promise_exception(promise, std::string("Failed to serialize request: ") + e.what());
-        return future;
+        pending->complete(seq, nullptr, client_error(std::string("Failed to serialize request: ") + e.what()));
+        return seq;
       }
 
-      const int64_t seq = seq_.fetch_add(1, std::memory_order_relaxed);
       zenoh_compat::AttachmentData att(seq, zenoh_compat::now_ns(), gid_);
 
       zenoh::Session::GetOptions get_opts;
@@ -559,54 +709,47 @@ namespace lwrcl
       get_opts.target = Z_QUERY_TARGET_ALL;
       get_opts.consolidation = zenoh::ConsolidationMode::Z_CONSOLIDATION_MODE_NONE;
 
-      auto resolved = std::make_shared<std::atomic<bool>>(false);
       auto st = state_;
       try
       {
         participant_->session().get(
             zenoh::KeyExpr(srv_key_),
             "",
-            [promise, resolved, st](const zenoh::Reply &reply) {
+            [pending, seq, st](const zenoh::Reply &reply) {
               if (!st->alive.load(std::memory_order_acquire)) return;
               if (!reply.is_ok()) return;
-              if (resolved->exchange(true, std::memory_order_acq_rel)) return;
-
               try
               {
                 const std::vector<uint8_t> resp_bytes = reply.get_ok().get_payload().as_vector();
                 if (resp_bytes.size() < 4)
                 {
-                  set_promise_exception(promise, "Zenoh service response payload too short");
+                  pending->complete(seq, nullptr, client_error("Zenoh service response payload too short"));
                   return;
                 }
                 auto resp = std::make_shared<typename T::Response>();
                 Serialization<typename T::Response>::deserialize_from_buffer(
                     resp_bytes.data(), resp_bytes.size(), resp.get());
-                promise->set_value(std::move(resp));
+                pending->complete(seq, std::move(resp));
               }
               catch (const std::exception &e)
               {
-                set_promise_exception(promise, std::string("Zenoh response error: ") + e.what());
+                pending->complete(seq, nullptr, client_error(std::string("Zenoh response error: ") + e.what()));
               }
             },
-            [promise, resolved]() {
-              if (!resolved->exchange(true, std::memory_order_acq_rel))
-              {
-                set_promise_exception(promise, "Zenoh service query closed without reply");
-              }
+            [pending, seq]() {
+              // No-op when a reply completed (or the request was removed) before.
+              pending->complete(seq, nullptr, client_error("Zenoh service query closed without reply"));
             },
             std::move(get_opts));
       }
       catch (const std::exception &e)
       {
-        if (!resolved->exchange(true, std::memory_order_acq_rel))
-        {
-          set_promise_exception(promise, e.what());
-        }
+        pending->complete(seq, nullptr, client_error(e.what()));
       }
-
-      return future;
+      return seq;
     }
+
+  public:
 
     template <typename DurationT = std::chrono::nanoseconds>
     bool wait_for_service(const DurationT &timeout = std::chrono::nanoseconds(-1))
@@ -658,7 +801,10 @@ namespace lwrcl
 #include "core/spin_future.inc"
 
 #include "core/cdr_serialization.inc"
+#include "core/serialized_passthrough.inc"
 } // namespace lwrcl
+
+#include "core/node_interfaces.hpp"
 
 #define LWRCL_DEBUG(logger, ...) (logger).log(lwrcl::DEBUG, __VA_ARGS__)
 #define LWRCL_INFO(logger, ...) (logger).log(lwrcl::INFO, __VA_ARGS__)

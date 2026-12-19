@@ -14,6 +14,7 @@
 #include <functional>
 #include <future>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -30,12 +31,16 @@
 #include <org/eclipse/cyclonedds/core/cdr/basic_cdr_ser.hpp>
 
 #include "core/node_entities.hpp"
+#include "core/node_interfaces_fwd.hpp"
 #include "clock_time_duration.hpp"
 #include "logger.hpp"
 #include "parameter.hpp"
+#include "core/parameter_types.hpp"
+#include "core/graph.hpp"
 #include "qos.hpp"
 #include "rate.hpp"
 #include "serialized_message.hpp"
+#include "callback_helpers.hpp"
 #include "timer.hpp"
 
 #include "transport/route_config.hpp"
@@ -45,6 +50,7 @@
 namespace lwrcl
 {
 #include "core/cdr_serialization.inc"
+#include "core/serialized_passthrough.inc"
 #include "core/subscription_loan.inc"
 }
 #include "transport/idl.hpp"
@@ -63,8 +69,26 @@ namespace lwrcl
   template <class T> using Subscription = lwrcl::inprocess::Subscription<T>;
   template <class T> using LoanedMessage = lwrcl::native::Loan<T>;
   template <class T> using Client = lwrcl::native::Client<T>;
-  template <class T> using Service = Subscription<lwrcl::native::rpc::Envelope<typename T::Request>>;
+  template <class T> using Service = lwrcl::native::Service<T>;
   using WaitSet = lwrcl::core::PollingWaitSet<Subscription, lwrcl::SubscriptionHolder, lwrcl::ok>;
+  // Declared for source compatibility only: Node::create_generic_* throws on Native.
+  class GenericPublisher
+  {
+  public:
+    using SharedPtr = std::shared_ptr<GenericPublisher>;
+    GenericPublisher() = delete;
+    void publish(const SerializedMessage &) { throw std::runtime_error("GenericPublisher is not supported on Native"); }
+    std::string get_topic_name() const { return {}; }
+    size_t get_subscription_count() const { return 0; }
+  };
+  class GenericSubscription
+  {
+  public:
+    using SharedPtr = std::shared_ptr<GenericSubscription>;
+    GenericSubscription() = delete;
+    std::string get_topic_name() const { return {}; }
+    size_t get_publisher_count() const { return 0; }
+  };
 
 
   class Node : public std::enable_shared_from_this<Node>,
@@ -102,14 +126,10 @@ namespace lwrcl
 
     int domain_;
     std::shared_ptr<native::Node> transport_;
-    std::string resolve(const std::string &name) const
+    // As rclcpp: validated, expanded ("~/x", "{node}", relative names, sub-namespace) and remapped.
+    std::string resolve(const std::string &name, bool is_service = false) const
     {
-      if (name.empty()) throw std::invalid_argument("Missing topic or service name");
-      if (name.front() == '/') return name;
-      std::string ns = get_namespace();
-      if (ns.empty() || ns.front() != '/') ns.insert(0, "/");
-      if (ns.back() != '/') ns += "/";
-      return ns + name;
+      return lwrcl_resolve_name(name, is_service);
     }
 
     std::atomic<bool> wake_only_{false};
@@ -130,9 +150,10 @@ namespace lwrcl
   public:
     using SharedPtr = std::shared_ptr<Node>;
 #include "core/node_options.inc"
-    const std::string &get_name() const;
-    const std::string &get_namespace() const;
-    std::string get_fully_qualified_name() const;
+    // As rclcpp: C strings that stay valid for the life of the node.
+    const char *get_name() const;
+    const char *get_namespace() const;
+    const char *get_fully_qualified_name() const;
     Logger get_logger() const;
     const NodeOptions &get_node_options() const;
     template <class... Args>
@@ -144,25 +165,115 @@ namespace lwrcl
     template <class T, class Q, class... Args>
     auto create_publisher(const std::string &topic, const Q &qos, Args &&...)
     {
-      return transport_->create_publisher<T>(resolve(topic), qos);
+      const auto resolved = resolve(topic);
+      auto &owner = lwrcl_entity_owner(); // the parent of a sub-node
+      auto publisher = owner.transport_->create_publisher<T>(resolved, qos);
+      owner.register_endpoint<T>(core::EndpointKind::Publisher, resolved, publisher);
+      return publisher;
     }
 
     template <class T, class Q, class Callback, class... Args>
-    auto create_subscription(const std::string &topic, const Q &qos, Callback &&cb, Args &&...)
+    auto create_subscription(const std::string &topic, const Q &qos, Callback &&cb, Args &&...args)
     {
-      return transport_->create_subscription<T>(resolve(topic), qos, std::forward<Callback>(cb));
+      using Fn = std::decay_t<Callback>;
+      if constexpr (!std::is_same<T, SerializedMessage>::value && ::lwrcl::detail::serialized_callback_v<Fn>)
+      {
+        // rclcpp: a typed subscription whose callback takes the CDR of each sample.
+        return create_subscription<T>(topic, qos,
+            [fn = Fn(std::forward<Callback>(cb))](const T &msg, const MessageInfo &info) mutable {
+              ::lwrcl::detail::call_serialized<T>(fn, msg, info);
+            }, std::forward<Args>(args)...);
+      }
+      else
+      {
+      const auto resolved = resolve(topic);
+      // Callback group (SubscriptionOptions::callback_group): the default group uses the node's
+      // mutex, taken only when several threads dispatch this node (MultiThreadedExecutor).
+      auto &owner = lwrcl_entity_owner();
+      auto group = owner.lwrcl_entity_group(::lwrcl::detail::group_of(args...));
+      auto mutex = group ? group->lwrcl_callback_mutex() : owner.callback_mutex_;
+      auto subscription = owner.transport_->create_subscription<T>(resolved, qos, std::forward<Callback>(cb), group, mutex);
+      owner.register_endpoint<T>(core::EndpointKind::Subscription, resolved, subscription);
+      return subscription;
+      }
+    }
+
+    // rclcpp generic (type-name) topics need CDR on the wire; Native IPC carries typed samples.
+    template <class... Args>
+    std::shared_ptr<GenericPublisher> create_generic_publisher(const std::string &topic, const std::string &type,
+                                                               Args &&...)
+    {
+      throw std::runtime_error("create_generic_publisher('" + topic + "', '" + type +
+                               "') is not supported by the LWRCL Native transport (use Zenoh)");
+    }
+    template <class... Args>
+    std::shared_ptr<GenericSubscription> create_generic_subscription(const std::string &topic,
+                                                                     const std::string &type, Args &&...)
+    {
+      throw std::runtime_error("create_generic_subscription('" + topic + "', '" + type +
+                               "') is not supported by the LWRCL Native transport (use Zenoh)");
+    }
+
+    // Graph queries. Native IPC discovery files are keyed by topic and type, so other processes'
+    // publishers and subscriptions are counted for the topic/type pairs this process also uses;
+    // get_topic_names_and_types() and get_node_names() list the entities of this process only.
+    size_t count_publishers(const std::string &topic_name) const
+    {
+      return count_endpoints(core::EndpointKind::Publisher, resolve(topic_name));
+    }
+    size_t count_subscribers(const std::string &topic_name) const
+    {
+      return count_endpoints(core::EndpointKind::Subscription, resolve(topic_name));
+    }
+    std::map<std::string, std::vector<std::string>> get_topic_names_and_types() const
+    {
+      return core::LocalGraph::instance().topic_names_and_types();
+    }
+    std::vector<std::string> get_node_names() const
+    {
+      return core::LocalGraph::instance().node_names();
     }
 
     template <class T, class Callback, class... Args>
     auto create_service(const std::string &name, Callback &&cb, Args &&...)
     {
-      return transport_->create_service<T>(resolve(name), std::forward<Callback>(cb));
+      using Request = typename T::Request;
+      using Response = typename T::Response;
+      using Fn = std::decay_t<Callback>;
+      auto &owner = lwrcl_entity_owner();
+      if constexpr (std::is_invocable_v<Fn &, std::shared_ptr<Request>, std::shared_ptr<Response>>)
+      {
+        return lwrcl_registered_endpoint<T>(core::EndpointKind::Service, resolve(name, true), owner.transport_->create_service<T>(resolve(name, true), std::forward<Callback>(cb)));
+      }
+      else if constexpr (std::is_invocable_v<Fn &, std::shared_ptr<rmw_request_id_t>, std::shared_ptr<Request>>)
+      {
+        // rclcpp's deferred-response form: the response goes out with Service::send_response().
+        return lwrcl_registered_endpoint<T>(core::EndpointKind::Service, resolve(name, true), owner.transport_->create_deferred_service<T>(resolve(name, true),
+            [fn = Fn(std::forward<Callback>(cb))](int64_t id, std::shared_ptr<Request> request) mutable {
+              auto header = std::make_shared<rmw_request_id_t>();
+              std::memset(header->writer_guid, 0, sizeof(header->writer_guid));
+              header->sequence_number = id;
+              fn(std::move(header), std::move(request));
+            }));
+      }
+      else
+      {
+        // rclcpp also accepts (const std::shared_ptr<rmw_request_id_t>, request, response).
+        static_assert(std::is_invocable_v<Fn &, std::shared_ptr<rmw_request_id_t>, std::shared_ptr<Request>,
+                                          std::shared_ptr<Response>>,
+                      "Unsupported service callback signature");
+        return lwrcl_registered_endpoint<T>(core::EndpointKind::Service, resolve(name, true), owner.transport_->create_service<T>(resolve(name, true),
+            [fn = Fn(std::forward<Callback>(cb))](std::shared_ptr<Request> request,
+                                                  std::shared_ptr<Response> response) mutable {
+              fn(std::make_shared<rmw_request_id_t>(), std::move(request), std::move(response));
+            }));
+      }
     }
 
     template <class T, class... Args>
     auto create_client(const std::string &name, Args &&...)
     {
-      return transport_->create_client<T>(resolve(name));
+      return lwrcl_registered_endpoint<T>(core::EndpointKind::Client, resolve(name, true), lwrcl_entity_owner().transport_->create_client<T>(resolve(name, true)));
     }
     friend void lwrcl::spin(std::shared_ptr<Node> node);
     friend void lwrcl::spin_some(std::shared_ptr<Node> node);
@@ -187,9 +298,13 @@ namespace lwrcl
 
 
 #include "core/parameters.inc"
+#include "core/node_interfaces_methods.inc"
     std::atomic<bool> closed_{false};
     void stop_spin();
     bool try_spin_some();
+    // Blocks up to timeout (no busy wait) until this node may have work: a message, a due timer,
+    // a wakeup (stop_spin(), a new timer), shutdown. Used by the executors' spin_once().
+    void wait_for_work(std::chrono::nanoseconds timeout);
 
   private:
     // Simulation time (use_sim_time): when enabled, a hidden node subscribes
@@ -204,11 +319,31 @@ namespace lwrcl
     virtual void spin();
     virtual void spin_some();
     void notify_spin_wakeup();
-    Parameter declare_parameter_impl(const std::string &name, const Parameter &default_param);
     std::shared_ptr<std::mutex> callback_mutex_;
     Clock::SharedPtr clock_;
     std::string name_;
     std::string namespace_;
+    std::string fully_qualified_name_ = core::fully_qualified_node_name(namespace_, name_);
+    // Built once: get_logger() is called per log line and must not build strings or lock.
+    Logger logger_{detail::node_logger_name(namespace_, name_)};
+    core::LocalGraphNode graph_node_{fully_qualified_name_};
+
+    template <class T, class Endpoint>
+    void register_endpoint(core::EndpointKind kind, const std::string &topic, const std::shared_ptr<Endpoint> &endpoint)
+    {
+      core::LocalGraph::Endpoint e;
+      e.kind = kind;
+      e.node = fully_qualified_name_;
+      e.topic = topic;
+      e.type = core::ros_type_name<T>();
+      e.channel = native::channel<T>(topic);
+      e.alive = std::static_pointer_cast<const void>(endpoint);
+      core::LocalGraph::instance().add_endpoint(std::move(e));
+    }
+
+    size_t count_endpoints(core::EndpointKind kind, const std::string &topic) const;
+    mutable std::mutex peer_counts_mutex_;
+    mutable std::map<std::string, std::unique_ptr<native::PeerCountCache>> peer_counts_;
     NodeOptions node_options_;
     std::atomic<bool> stop_flag_{false};
     std::atomic<uint64_t> entity_generation_{0};
@@ -218,7 +353,9 @@ namespace lwrcl
     Parameters parameters_;
 
   };
-#include "core/executors.inc"
 #include "core/future.inc"
+#include "core/executors.inc"
 #include "core/spin_future.inc"
 } // namespace lwrcl
+
+#include "core/node_interfaces.hpp"

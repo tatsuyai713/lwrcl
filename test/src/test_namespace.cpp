@@ -30,13 +30,12 @@ protected:
 
 TEST_F(NamespaceTest, NodeNameAndNamespace) {
   auto node = rclcpp::Node::make_shared("ns_node", "my_ns");
-  EXPECT_EQ(node->get_name(), "ns_node");
-  auto ns = node->get_namespace();
-  EXPECT_TRUE(ns.find("my_ns") != std::string::npos);
-  auto fqn = node->get_fully_qualified_name();
-  EXPECT_FALSE(fqn.empty());
-  EXPECT_NE(fqn.find("my_ns"), std::string::npos);
-  EXPECT_NE(fqn.find("ns_node"), std::string::npos);
+  // As rclcpp: C strings.
+  EXPECT_STREQ(node->get_name(), "ns_node");
+  EXPECT_STREQ(node->get_namespace(), "/my_ns");
+  EXPECT_STREQ(node->get_fully_qualified_name(), "/my_ns/ns_node");
+  const std::string fqn = node->get_fully_qualified_name();
+  EXPECT_EQ(fqn, std::string(node->get_namespace()) + "/" + node->get_name());
 }
 
 TEST_F(NamespaceTest, RelativeTopicNameResolved) {

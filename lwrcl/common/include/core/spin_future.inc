@@ -34,10 +34,13 @@
     }
   }
 
-  template <typename ResponseT, typename DurationT = std::chrono::nanoseconds>
+  // Any future-like object with wait_for(): std::future, std::shared_future and the request
+  // futures of Client<T> (FutureAndRequestId, ...).
+  template <typename FutureT, typename DurationT = std::chrono::nanoseconds,
+            typename = decltype(std::declval<const FutureT &>().wait_for(std::chrono::seconds(0)))>
   FutureReturnCode spin_until_future_complete(
       std::shared_ptr<lwrcl::Node> node,
-      const std::shared_future<ResponseT> &future,
+      const FutureT &future,
       const DurationT &timeout = std::chrono::nanoseconds(-1))
   {
     const auto timeout_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(timeout);

@@ -1,23 +1,21 @@
-  const std::string &Node::get_name() const
+  const char *Node::get_name() const
   {
-    return name_;
+    return name_.c_str();
   }
 
-  const std::string &Node::get_namespace() const
+  const char *Node::get_namespace() const
   {
-    return namespace_;
+    return namespace_.c_str();
   }
 
-  std::string Node::get_fully_qualified_name() const
+  const char *Node::get_fully_qualified_name() const
   {
-    if (namespace_ == "/") return "/" + name_;
-    if (namespace_.back() == '/') return namespace_ + name_;
-    return namespace_ + "/" + name_;
+    return fully_qualified_name_.c_str();
   }
 
   Logger Node::get_logger() const
   {
-    return Logger(name_);
+    return logger_;
   }
 
   const Node::NodeOptions &Node::get_node_options() const
@@ -49,8 +47,7 @@
     }
     bool use_sim_time = false;
     Parameter override_param;
-    if (find_parameter_override(
-            node_options_.parameter_overrides(), get_fully_qualified_name(), name_, "use_sim_time", override_param))
+    if (find_node_parameter_override("use_sim_time", override_param))
     {
       (void)detail::use_sim_time_from_parameter(override_param, use_sim_time);
     }
@@ -58,7 +55,7 @@
       std::lock_guard<std::mutex> lock(parameters_mutex_);
       parameters_["use_sim_time"] = Parameter("use_sim_time", use_sim_time);
     }
-    if (use_sim_time)
+    if (use_sim_time && clock_->get_clock_type() == ClockType::ROS_TIME)
     {
       apply_use_sim_time(true);
     }

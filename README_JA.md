@@ -57,7 +57,7 @@ DDS バックエンドと Zenoh バックエンドは、ROS 2 のノードとそ
 
 ## 特徴
 
-- **rclcpp 互換 API**：`rclcpp` 名前空間をそのまま使えるため、既存の ROS 2 コードを少ない変更で移植できます。`RCLCPP_INFO` などのログマクロも使えます。
+- **rclcpp 互換 API**：`rclcpp` 名前空間をそのまま使えるため、既存の ROS 2 コードを少ない変更で移植できます。`RCLCPP_INFO` などのログマクロも使えます。ライフサイクルノード（`rclcpp_lifecycle`）、アクション（`rclcpp_action`）、コンポーネント、パラメーターのサービスとクライアント、ノードインターフェース、型名指定のトピック、WaitSet、コールバックグループ対応のエグゼキューターもあります。インクルードは `rclcpp/rclcpp.hpp`（と `rclcpp_lifecycle/…`、`rclcpp_action/…`）とメッセージのヘッダーだけです。対応範囲は [API 仕様 §8](docs/api_specification.md)。
 - **ROS 2 と相互通信**：DDS / Zenoh バックエンドは、同じ Domain 上の ROS 2 ノードと直接通信できます。
 - **Native IPC（Linux・実験機能）** は `./build_all.sh native install` でビルドします。DDSへのフォールバックはありません。既存の `rclcpp` コードのまま、同一Context内の参照共有、UDS、SHMを自動選択します。Nativeのトピックは同一ホスト専用で、ROS 2ノードと直接通信できません。[通信経路と設定](docs/common_core_ja.md)
 - [パフォーマンス](#パフォーマンス)で遅延、配送件数、CPU、メモリ、依存ライブラリ、ファイルサイズを比較しています。
@@ -386,6 +386,8 @@ node->set_parameter(rclcpp::Parameter("my_param", 7));
 2. コマンドラインの `--ros-args -p name:=value`
 3. `--params-file <file.yaml>`（ROS 2 と同じ形式。`/**` で全ノード共通の値を書けます）
 
+Zenoh と Native のバックエンドでは、型付きの API（`declare_parameter<T>`、`declare_parameters`）、`ParameterDescriptor` の検査（読み取り専用、範囲）、パラメータ設定のコールバックが rclcpp と同じに動きます。ほかのバックエンドは、より小さいパラメータ API のままです。詳しくは [docs/api_specification.md](docs/api_specification.md#41-node) を参照してください。
+
 ### シミュレーション時間（use_sim_time）
 
 `use_sim_time` パラメータを `true` にしたノードは、`/clock`（`rosgraph_msgs/msg/Clock`）の時刻で動きます。Gazebo や `ros2 bag play --clock` と組み合わせて使えます。全バックエンドで使えます。
@@ -413,6 +415,16 @@ RCLCPP_WARN(node->get_logger(), "Warning");
 RCLCPP_ERROR(node->get_logger(), "Error: %d", code);
 ```
 
+rclcpp のすべての派生形（`_ONCE`、`_EXPRESSION`、`_FUNCTION`、`_SKIPFIRST`、`_THROTTLE`、`_STREAM` など）を使えます。既定のレベルは INFO なので、レベルを下げるまで `RCLCPP_DEBUG` は何も出しません。
+
+```bash
+./my_node --ros-args --log-level debug          # すべてのロガー
+./my_node --ros-args --log-level my_node:=debug # 1 つのロガー
+LWRCL_LOG_LEVEL=debug ./my_node                 # 環境変数で既定のレベルを指定
+```
+
+コードでは `Logger::set_level()` で変えます。printf 形式の引数は trivially copyable な型に限ります。`std::string` は `.c_str()` で渡します。
+
 ### Executor
 
 ```cpp
@@ -422,6 +434,8 @@ executor.spin();
 ```
 
 `SingleThreadedExecutor`、`spin_some()`、`WaitSet` も使えます。
+
+コールバックグループ（`create_callback_group`、`MutuallyExclusive` / `Reentrant`）はすべての生成関数で受け付けますが、1 つのノードのコールバックは 1 つずつ実行するので、Reentrant でも並列にはなりません。Executor に追加できるのはノードだけで、グループは追加できません。グラフの問い合わせ（`count_publishers`、`count_subscribers`、`get_topic_names_and_types`、`get_node_names`）は、Zenoh では ROS 2 のグラフ全体を、Native と DDS 系ではこのプロセスの中だけを見ます。詳しくは [docs/api_specification.md](docs/api_specification.md#49-executors) を参照してください。
 
 ---
 
@@ -848,7 +862,7 @@ Native — standalone CDR. Zenoh C 1.10.1, rmw_zenoh_cpp 0.2.13. lwrcl — Cyclo
 | lwrcl Zenoh | 3.71 | 3.70–3.75 |
 | Adaptive AUTOSAR (iceoryx) | 3.88 | 3.86–3.88 |
 
-共通部分は6,692行です。C/C++のソース、ヘッダー、インクルードファイルのコメント・空行を含む物理行数を示します。
+共通部分は6,692行です。C/C++のソース、ヘッダー、インクルードファイルのコメント・空行を含む物理行数を示します。行数はコミット 2433980 の時点で数えたもので、その後の変更（rclcpp 互換の拡張）は含みません。
 
 | バックエンド | 固有部分（行） | 共通部分を含む合計（行） |
 |---|---:|---:|
@@ -880,7 +894,10 @@ Native — standalone CDR. Zenoh C 1.10.1, rmw_zenoh_cpp 0.2.13. lwrcl — Cyclo
 | パラメータファイル（YAML）、`--ros-args -p` | ✅ | ✅ |
 | Time / Duration / Clock / Rate | ✅ | ✅ |
 | シミュレーション時間（`use_sim_time`、`/clock`） | ✅ | ✅ |
-| ログ（`RCLCPP_DEBUG` 〜 `RCLCPP_ERROR`） | ✅ | ✅ |
+| パラメータのコールバックと記述子（読み取り専用、範囲） | ✅（Zenoh、Native） | ✅ |
+| コールバックグループ | ⚠️ 受け付けるが、1 つのノードのコールバックは 1 つずつ実行（Reentrant でも並列にならない） | ✅ |
+| グラフの問い合わせ（`count_publishers`、`get_topic_names_and_types` など） | ⚠️ Zenoh は全体。Native と DDS 系はこのプロセスの中だけ | ✅ |
+| ログ（`RCLCPP_*` のすべての派生形、レベル、`--log-level`） | ✅ | ✅ |
 | シリアライズ / デシリアライズ | ✅ | ✅ |
 | Loaned Message（ゼロコピー） | ⚠️ バックエンド・型・転送方式による | ✅ |
 | プロセス内通信 | ✅（Nativeでは参照共有） | ✅ |
@@ -889,6 +906,8 @@ Native — standalone CDR. Zenoh C 1.10.1, rmw_zenoh_cpp 0.2.13. lwrcl — Cyclo
 | Action | ❌ | ✅ |
 | Component | ❌ | ✅ |
 | Topic Statistics | ❌ | ✅ |
+
+rclcpp 適合試験（`test/src/test_rclcpp_conformance.cpp`）は、同じソースを rclcpp と LWRCL の両方でビルドします。詳しくは [docs/api_specification.md](docs/api_specification.md#8-rclcpp-conformance) を参照してください。
 
 ---
 

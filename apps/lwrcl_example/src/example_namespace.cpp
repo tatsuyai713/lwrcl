@@ -24,16 +24,16 @@ public:
     publisher_ = this->create_publisher<std_msgs::msg::String>("chatter", 10);
     timer_ = this->create_wall_timer(500ms, std::bind(&NamespacedPublisher::timer_callback, this));
 
-    RCLCPP_INFO(this->get_logger(), "Node name: %s", this->get_name().c_str());
-    RCLCPP_INFO(this->get_logger(), "Namespace: %s", this->get_namespace().c_str());
-    RCLCPP_INFO(this->get_logger(), "Fully qualified name: %s", this->get_fully_qualified_name().c_str());
+    RCLCPP_INFO(this->get_logger(), "Node name: %s", this->get_name());
+    RCLCPP_INFO(this->get_logger(), "Namespace: %s", this->get_namespace());
+    RCLCPP_INFO(this->get_logger(), "Fully qualified name: %s", this->get_fully_qualified_name());
   }
 
 private:
   void timer_callback()
   {
     auto message = std_msgs::msg::String();
-    message.data = "Hello from " + this->get_fully_qualified_name() + " #" + std::to_string(count_++);
+    message.data = std::string("Hello from ") + this->get_fully_qualified_name() + " #" + std::to_string(count_++);
     RCLCPP_INFO(this->get_logger(), "Publishing: '%s'", message.data.c_str());
     publisher_->publish(message);
   }
@@ -59,9 +59,9 @@ public:
       "chatter", 10,
       std::bind(&NamespacedSubscriber::relative_callback, this, std::placeholders::_1));
 
-    RCLCPP_INFO(this->get_logger(), "Subscriber node: %s", this->get_fully_qualified_name().c_str());
+    RCLCPP_INFO(this->get_logger(), "Subscriber node: %s", this->get_fully_qualified_name());
     RCLCPP_INFO(this->get_logger(), "  Absolute topic: /my_namespace/chatter");
-    RCLCPP_INFO(this->get_logger(), "  Relative topic: %s/chatter", this->get_namespace().c_str());
+    RCLCPP_INFO(this->get_logger(), "  Relative topic: %s/chatter", this->get_namespace());
   }
 
 private:

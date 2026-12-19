@@ -265,6 +265,8 @@ TEST(NativeIdl, GeneratedServiceAndRoutes)
   EXPECT_EQ(server.spin_some(), 1u);
   EXPECT_EQ(client.spin_some(), 1u);
   ASSERT_EQ(future.wait_for(std::chrono::seconds(0)), std::future_status::ready);
-  EXPECT_TRUE(future.get()->success);
-  EXPECT_EQ(future.get()->status_message, "done");
+  // As in rclcpp, the FutureAndRequestId wraps a std::future: get() may be called once.
+  const auto reply = future.get();
+  EXPECT_TRUE(reply->success);
+  EXPECT_EQ(reply->status_message, "done");
 }

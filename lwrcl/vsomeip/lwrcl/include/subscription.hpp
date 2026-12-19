@@ -270,6 +270,8 @@ namespace lwrcl
   class ISubscription
   {
   public:
+
+    using SharedPtr = std::shared_ptr<ISubscription>;
     virtual ~ISubscription() = default;
     virtual void stop() = 0;
     virtual void add_to_waitset(

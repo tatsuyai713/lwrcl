@@ -47,12 +47,13 @@ static std::string normalize(std::string ns) {
 
 Node::Node(std::string name, std::string ns)
     : id_(++pico::node_id), name_(std::move(name)), ns_(normalize(std::move(ns))),
+      fqn_(ns_ == "/" ? "/" + name_ : ns_ + "/" + name_),
       token_(ok() ? pico_declare(id_, name_.c_str(), ns_.c_str(), nullptr, nullptr, 0, 0, 0)
                   : nullptr) {}
 
 std::string Node::resolve_topic_name(const std::string &topic) const {
     if (!topic.empty() && topic.front() == '/') return topic;
-    if (topic.rfind("~/", 0) == 0) return get_fully_qualified_name() + topic.substr(1);
+    if (topic.rfind("~/", 0) == 0) return fqn_ + topic.substr(1);
     return ns_ == "/" ? "/" + topic : ns_ + "/" + topic;
 }
 
@@ -85,7 +86,7 @@ Clock::ClockType Clock::get_clock_type() const { return type_; }
 Time Clock::now() const {
     timespec ts{};
     clock_gettime(type_ == ClockType::STEADY_TIME ? CLOCK_MONOTONIC : CLOCK_REALTIME, &ts);
-    return Time(int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec);
+    return Time(int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec, type_);
 }
 void sleep_for(const Duration &duration) {
     auto ns = duration.nanoseconds();
@@ -111,16 +112,17 @@ static bool sleep_interruptible(int64_t ns) {
 }
 #include "rate.inc"
 
-Logger::Logger(const std::string &name) : node_name_(name) {}
-void Logger::log(LogLevel, const char *format, ...) const {
-    std::printf("[%s] ", node_name_.c_str());
+void Logger::log(LogLevel level, const char *format, ...) const {
+    if (!is_enabled_for(level)) return;
+    std::printf("[%s] ", get_name());
     va_list args;
     va_start(args, format);
     std::vprintf(format, args);
     va_end(args);
     std::puts("");
 }
-void log(LogLevel, const char *format, ...) {
+void log(LogLevel level, const char *format, ...) {
+    if (!Logger("").is_enabled_for(level)) return;
     va_list args;
     va_start(args, format);
     std::vprintf(format, args);

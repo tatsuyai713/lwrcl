@@ -7,6 +7,7 @@ namespace lwrcl
   class IPublisher
   {
   public:
+    using SharedPtr = std::shared_ptr<IPublisher>;
     virtual ~IPublisher() = default;
 
     IPublisher(const IPublisher &) = delete;

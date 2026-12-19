@@ -7,11 +7,41 @@
 #include <utility>
 
 #include "core/subscription_types.hpp"
+#include "serialized_message.hpp"
 
 namespace lwrcl
 {
+  template <typename T>
+  class Serialization;
+
   namespace detail
   {
+    // rclcpp subscriptions of a typed topic may take the sample as a SerializedMessage.
+    template <typename Callback>
+    inline constexpr bool serialized_callback_v =
+        std::is_invocable_v<Callback &, std::shared_ptr<const SerializedMessage>> ||
+        std::is_invocable_v<Callback &, std::shared_ptr<const SerializedMessage>, const MessageInfo &> ||
+        std::is_invocable_v<Callback &, const SerializedMessage &> ||
+        std::is_invocable_v<Callback &, const SerializedMessage &, const MessageInfo &>;
+
+    // Calls a SerializedMessage-taking callback with the CDR of msg (encapsulation header +
+    // payload). The transport delivers typed samples, so they are serialized here again.
+    template <typename T, typename Callback>
+    void call_serialized(Callback &cb, const T &msg, const MessageInfo &info)
+    {
+      auto serialized = std::make_shared<SerializedMessage>();
+      Serialization<T>::serialize_message(&msg, serialized.get());
+      if constexpr (std::is_invocable_v<Callback &, std::shared_ptr<SerializedMessage>, const MessageInfo &> ||
+                    std::is_invocable_v<Callback &, std::shared_ptr<const SerializedMessage>, const MessageInfo &>)
+        cb(std::move(serialized), info);
+      else if constexpr (std::is_invocable_v<Callback &, std::shared_ptr<const SerializedMessage>>)
+        cb(std::move(serialized));
+      else if constexpr (std::is_invocable_v<Callback &, const SerializedMessage &, const MessageInfo &>)
+        cb(*serialized, info);
+      else
+        cb(*serialized);
+    }
+
     // The MessageInfo of the sample whose callback is running on this thread.
     // Backends that know it (Zenoh: shared memory or network) set it around the
     // call; elsewhere callbacks taking a MessageInfo get a default one.
@@ -88,6 +118,18 @@ namespace lwrcl
       {
         return [cb = std::move(cb)](std::shared_ptr<T> msg) mutable {
           cb(*msg, message_info());
+        };
+      }
+      else if constexpr (std::is_invocable_v<Callback &, std::unique_ptr<T>, const MessageInfo &>)
+      {
+        return [cb = std::move(cb)](std::shared_ptr<T> msg) mutable {
+          cb(std::make_unique<T>(*msg), message_info());
+        };
+      }
+      else if constexpr (serialized_callback_v<Callback>)
+      {
+        return [cb = std::move(cb)](std::shared_ptr<T> msg) mutable {
+          call_serialized<T>(cb, *msg, message_info());
         };
       }
       else

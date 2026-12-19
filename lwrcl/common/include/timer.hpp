@@ -12,6 +12,9 @@
 #include <string>
 
 #include "clock_time_duration.hpp"
+#ifndef LWRCL_ZENOH_PICO
+#include "core/callback_group.hpp"
+#endif
 
 namespace lwrcl
 {
@@ -109,6 +112,21 @@ namespace lwrcl
         return false;
       }
 
+      std::unique_lock<TimerMutex> callback_lock;
+#ifndef LWRCL_ZENOH_PICO
+      if (group_ || detail::dispatch_filters().load(std::memory_order_relaxed) != 0)
+      {
+        // Callback groups: not this thread's group, or a busy MutuallyExclusive group on a
+        // MultiThreadedExecutor thread (taken before the period is claimed, so no tick is lost).
+        if (!detail::callback_may_run(group_.get())) return false;
+        if (detail::dispatch_context().try_lock &&
+            !detail::acquire_callback(group_.get(), node_mutex_, callback_lock))
+        {
+          return false;
+        }
+      }
+#endif
+
       const auto now = clock_.now();
       {
         std::lock_guard<TimerMutex> lock(next_execution_mutex_);
@@ -149,7 +167,7 @@ namespace lwrcl
         }
       }
 
-      return execute_callback();
+      return run_callback(callback_lock);
     }
 
     std::chrono::nanoseconds time_until_next_call() const override
@@ -158,6 +176,20 @@ namespace lwrcl
       {
         return std::chrono::nanoseconds::max();
       }
+#ifndef LWRCL_ZENOH_PICO
+      if (group_ || detail::dispatch_filters().load(std::memory_order_relaxed) != 0)
+      {
+        // A timer this thread does not run must not make its loop wake up for it.
+        if (!detail::callback_may_run(group_.get())) return std::chrono::nanoseconds::max();
+        // MultiThreadedExecutor: while the MutuallyExclusive group is busy, look again soon
+        // instead of spinning on a due timer.
+        if (detail::dispatch_context().try_lock && node_mutex_)
+        {
+          if (!node_mutex_->try_lock()) return std::chrono::milliseconds(1);
+          node_mutex_->unlock();
+        }
+      }
+#endif
       const auto now = clock_.now();
       std::lock_guard<TimerMutex> lock(next_execution_mutex_);
       if (now >= next_execution_time_)
@@ -189,16 +221,86 @@ namespace lwrcl
     // Reset the timer (restart from now + period)
     void reset()
     {
-      std::lock_guard<TimerMutex> lock(next_execution_mutex_);
-      is_canceled_.store(false, std::memory_order_release);
-      stop_flag_.store(false, std::memory_order_release);
-      next_execution_time_ = clock_.now() + period_;
+      {
+        std::lock_guard<TimerMutex> lock(next_execution_mutex_);
+        is_canceled_.store(false, std::memory_order_release);
+        stop_flag_.store(false, std::memory_order_release);
+        next_execution_time_ = clock_.now() + period_;
+      }
+      std::function<void(size_t)> on_reset;
+      {
+        std::lock_guard<TimerMutex> lock(reset_callback_mutex_);
+        on_reset = on_reset_callback_;
+      }
+      if (on_reset) on_reset(1);
     }
 
-    // Clock that drives this timer
-    Clock get_clock() const
+    // Clock that drives this timer (rclcpp returns a shared pointer).
+    Clock::SharedPtr get_clock() const
     {
-      return clock_;
+      return std::make_shared<Clock>(clock_);
+    }
+
+    // rclcpp::TimerBase::time_until_trigger(): time until the next call (max when canceled).
+    std::chrono::nanoseconds time_until_trigger() const
+    {
+      return time_until_next_call();
+    }
+
+    bool is_steady() const
+    {
+      return clock_.get_clock_type() == Clock::ClockType::STEADY_TIME;
+    }
+
+#ifndef LWRCL_ZENOH_PICO
+    // LWRCL: the callback group (nullptr: the node's default group). Set before the timer is
+    // registered with the node.
+    void lwrcl_set_callback_group(CallbackGroup::SharedPtr group) { group_ = std::move(group); }
+#else
+    template <typename G>
+    void lwrcl_set_callback_group(const G &) {}
+#endif
+
+    // rclcpp::TimerBase::call(): claims the current period (the next call is one period later)
+    // and returns a non-null token, or nullptr when the timer is canceled. execute_callback()
+    // then runs the callback, as an executor does.
+    std::shared_ptr<void> call()
+    {
+      if (is_canceled_.load(std::memory_order_acquire)) return nullptr;
+      {
+        std::lock_guard<TimerMutex> lock(next_execution_mutex_);
+        next_execution_time_ = clock_.now() + period_;
+      }
+      return std::make_shared<bool>(true);
+    }
+    void execute_callback(const std::shared_ptr<void> &data)
+    {
+      if (!data) return;
+      std::unique_lock<TimerMutex> callback_lock;
+      (void)run_callback(callback_lock);
+    }
+    void execute_callback()
+    {
+      std::unique_lock<TimerMutex> callback_lock;
+      (void)run_callback(callback_lock);
+    }
+    // rclcpp::TimerBase::exchange_in_use_by_wait_set_state(): LWRCL wait sets do not take timers
+    // exclusively; the flag is only stored.
+    bool exchange_in_use_by_wait_set_state(bool in_use_state)
+    {
+      return in_use_by_wait_set_.exchange(in_use_state);
+    }
+    // rclcpp::TimerBase::set_on_reset_callback(): called with the number of resets that happened
+    // before it was set (always 0 here), then on each reset().
+    void set_on_reset_callback(std::function<void(size_t)> callback)
+    {
+      std::lock_guard<TimerMutex> lock(reset_callback_mutex_);
+      on_reset_callback_ = std::move(callback);
+    }
+    void clear_on_reset_callback()
+    {
+      std::lock_guard<TimerMutex> lock(reset_callback_mutex_);
+      on_reset_callback_ = nullptr;
     }
 
     // Get the timer period
@@ -219,10 +321,9 @@ namespace lwrcl
     }
 
   private:
-    bool execute_callback()
+    bool run_callback(std::unique_lock<TimerMutex> &callback_lock)
     {
-      std::unique_lock<TimerMutex> callback_lock;
-      if (node_mutex_)
+      if (node_mutex_ && !callback_lock.owns_lock())
       {
         callback_lock = std::unique_lock<TimerMutex>(*node_mutex_);
       }
@@ -253,6 +354,9 @@ namespace lwrcl
       return true;
     }
 
+#ifndef LWRCL_ZENOH_PICO
+    CallbackGroup::SharedPtr group_;
+#endif
     Duration period_;
     std::function<void()> callback_function_;
     std::shared_ptr<TimerMutex> node_mutex_;
@@ -261,6 +365,9 @@ namespace lwrcl
     Time next_execution_time_;
     std::atomic<bool> stop_flag_;
     std::atomic<bool> is_canceled_;
+    std::atomic<bool> in_use_by_wait_set_{false};
+    TimerMutex reset_callback_mutex_;
+    std::function<void(size_t)> on_reset_callback_;
   };
 
   template <typename CallbackT = std::function<void()>>

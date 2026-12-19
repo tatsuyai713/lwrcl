@@ -1,5 +1,6 @@
 #include "core/executor.hpp"
 #include "lwrcl.hpp"
+#include "core/parameter_msg.hpp"
 #include "../../common/src/sim_time_support.hpp"
 
 #include <algorithm>
@@ -9,6 +10,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -27,16 +29,17 @@ namespace lwrcl
 
   namespace
   {
+    // Never destroyed: ~Node() of a node that outlives main() still unregisters here.
     std::mutex &active_nodes_mutex()
     {
-      static std::mutex mtx;
-      return mtx;
+      static std::mutex *const mtx = new std::mutex();
+      return *mtx;
     }
 
     std::unordered_set<Node *> &active_nodes()
     {
-      static std::unordered_set<Node *> nodes;
-      return nodes;
+      static std::unordered_set<Node *> *const nodes = new std::unordered_set<Node *>();
+      return *nodes;
     }
 
     void register_active_node(Node *node)
@@ -97,13 +100,15 @@ namespace lwrcl
       : domain_(domain_id < 0 ? default_domain() : domain_id),
         transport_(std::make_shared<native::Node>(context(domain_))),
         callback_mutex_(std::make_shared<std::mutex>()),
-        clock_(std::make_shared<Clock>(Clock::ClockType::ROS_TIME)),
-        name_(name.empty() ? "lwrcl_node" : name),
-        namespace_(ns.empty() ? "/" : (ns.front() == '/' ? ns : "/" + ns)),
+        clock_(std::make_shared<Clock>(options.clock_type())),
+        name_(core::node_identity(name, ns, options).first),
+        namespace_(core::node_identity(name, ns, options).second),
         node_options_(options)
   {
+    init_parameter_overrides();
     init_sim_time();
     register_active_node(this);
+    start_parameter_infrastructure();
   }
 
   Node::Node(const std::string &name)
@@ -120,6 +125,42 @@ namespace lwrcl
 
 
 #include "../../common/src/node_accessors.inc"
+
+  size_t Node::count_endpoints(core::EndpointKind kind, const std::string &topic) const
+  {
+    size_t count = 0;
+    std::vector<std::string> channels;
+    core::LocalGraph::instance().for_each_endpoint([&](const core::LocalGraph::Endpoint &e) {
+      if (e.topic != topic) return;
+      if (e.kind == kind) ++count;
+      if (!e.channel.empty() && std::find(channels.begin(), channels.end(), e.channel) == channels.end())
+        channels.push_back(e.channel);
+    });
+    // Other processes: their sockets in the IPC directory, for the types used here. The scan is
+    // cached per key until the directory changes, at most native::peer_count_ttl.
+    try
+    {
+      if (const auto *domain = context(domain_)->domain())
+      {
+        for (const auto &channel : channels)
+        {
+          const auto key = kind == core::EndpointKind::Publisher ? "writer:" + channel : channel;
+          native::PeerCountCache *cache = nullptr;
+          {
+            std::lock_guard<std::mutex> lock(peer_counts_mutex_);
+            auto &slot = peer_counts_[key];
+            if (!slot) slot = std::make_unique<native::PeerCountCache>();
+            cache = slot.get();
+          }
+          count += domain->live_peer_count(key, *cache);
+        }
+      }
+    }
+    catch (const std::exception &)
+    {
+    }
+    return count;
+  }
   void Node::apply_use_sim_time(bool enable)
   {
     std::shared_ptr<void> released;
@@ -151,6 +192,7 @@ namespace lwrcl
   void Node::shutdown()
   {
     if (closed_.exchange(true, std::memory_order_acq_rel)) return;
+    stop_parameter_infrastructure();
     clock_->set_ros_time_update_callback(nullptr);
     {
       std::shared_ptr<void> sim_time_source;
@@ -177,10 +219,27 @@ namespace lwrcl
   }
 
   void Node::spin_some() { try_spin_some(); }
+
+  void Node::wait_for_work(std::chrono::nanoseconds timeout)
+  {
+    if (closed_ || global_stop_flag.load(std::memory_order_acquire)) return;
+    std::vector<std::shared_ptr<ITimerBase>> timers;
+    {
+      std::lock_guard<std::mutex> lock(timer_list_mutex_);
+      timers.assign(timer_list_.begin(), timer_list_.end());
+    }
+    const auto wait_dur = std::min(timeout, timer_wait_timeout(timers));
+    if (wait_dur <= std::chrono::nanoseconds::zero()) return;
+    // The wait set is readable for queued in-process samples, IPC sockets and interrupt_wait().
+    wait_for_events(wait_dur);
+    // try_spin_some() collects from the sockets anyway.
+    wake_only_.store(false, std::memory_order_relaxed);
+  }
   void Node::spin()
   {
     stop_flag_ = false;
     run(closed_, stop_flag_, global_stop_flag, timer_list_mutex_, timer_list_, timer_wait_timeout);
   }
 #include "../../common/src/node_runtime.inc"
+#include "../../common/src/parameter_runtime.inc"
 } // namespace lwrcl

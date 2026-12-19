@@ -1,0 +1,21 @@
+// rclcpp_lifecycle/visibility_control.h: header-only here, so the export macros are empty.
+#ifndef RCLCPP_LIFECYCLE__VISIBILITY_CONTROL_H_
+#define RCLCPP_LIFECYCLE__VISIBILITY_CONTROL_H_
+
+#ifndef RCLCPP_LIFECYCLE_EXPORT
+#define RCLCPP_LIFECYCLE_EXPORT
+#endif
+#ifndef RCLCPP_LIFECYCLE_IMPORT
+#define RCLCPP_LIFECYCLE_IMPORT
+#endif
+#ifndef RCLCPP_LIFECYCLE_PUBLIC
+#define RCLCPP_LIFECYCLE_PUBLIC
+#endif
+#ifndef RCLCPP_LIFECYCLE_LOCAL
+#define RCLCPP_LIFECYCLE_LOCAL
+#endif
+#ifndef RCLCPP_LIFECYCLE_PUBLIC_TYPE
+#define RCLCPP_LIFECYCLE_PUBLIC_TYPE
+#endif
+
+#endif // RCLCPP_LIFECYCLE__VISIBILITY_CONTROL_H_

@@ -1,5 +1,6 @@
 #include "core/executor.hpp"
 #include "lwrcl.hpp"
+#include "core/parameter_msg.hpp"
 #include "../../../common/src/sim_time_support.hpp"
 
 #include <algorithm>
@@ -9,6 +10,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <set>
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/resource.h>
 #endif
@@ -30,16 +32,17 @@ namespace lwrcl
 
   namespace
   {
+    // Never destroyed: ~Node() of a node that outlives main() still unregisters here.
     std::mutex &active_nodes_mutex()
     {
-      static std::mutex mtx;
-      return mtx;
+      static std::mutex *const mtx = new std::mutex();
+      return *mtx;
     }
 
     std::unordered_set<Node *> &active_nodes()
     {
-      static std::unordered_set<Node *> nodes;
-      return nodes;
+      static std::unordered_set<Node *> *const nodes = new std::unordered_set<Node *>();
+      return *nodes;
     }
 
     void register_active_node(Node *node)
@@ -265,16 +268,18 @@ namespace lwrcl
         node_cv_(std::make_shared<std::condition_variable>()),
         node_cv_mutex_(std::make_shared<std::mutex>()),
         node_data_pending_(std::make_shared<std::atomic<bool>>(false)),
-        clock_(std::make_shared<Clock>(Clock::ClockType::ROS_TIME)),
-        name_(name.empty() ? "lwrcl_node" : name),
-        namespace_(ns.empty() ? "/" : (ns.front() == '/' ? ns : "/" + ns)),
+        clock_(std::make_shared<Clock>(options.clock_type())),
+        name_(core::node_identity(name, ns, options).first),
+        namespace_(core::node_identity(name, ns, options).second),
         node_options_(options),
         participant_owned_(true)
   {
     size_t dom = domain_id >= 0 ? static_cast<size_t>(domain_id) : zenoh_compat::get_domain_id();
     init_zenoh_session(dom);
     register_active_node(this);
+    init_parameter_overrides();
     init_sim_time();
+    start_parameter_infrastructure();
   }
 
   Node::Node(const std::string &name)
@@ -296,8 +301,8 @@ namespace lwrcl
         node_cv_mutex_(std::make_shared<std::mutex>()),
         node_data_pending_(std::make_shared<std::atomic<bool>>(false)),
         clock_(std::make_shared<Clock>(Clock::ClockType::ROS_TIME)),
-        name_(name.empty() ? "lwrcl_node" : name),
-        namespace_(ns.empty() ? "/" : (ns.front() == '/' ? ns : "/" + ns)),
+        name_(core::node_identity(name, ns, NodeOptions()).first),
+        namespace_(core::node_identity(name, ns, NodeOptions()).second),
         node_options_(NodeOptions()),
         participant_owned_(false)
   {
@@ -323,7 +328,9 @@ namespace lwrcl
     {
     }
     register_active_node(this);
+    init_parameter_overrides();
     init_sim_time();
+    start_parameter_infrastructure();
   }
 
   Node::~Node()
@@ -360,6 +367,7 @@ namespace lwrcl
     {
       {
         std::lock_guard<std::mutex> lock(*node_cv_mutex_);
+        ++wake_count_;
       }
       node_cv_->notify_all();
     }
@@ -371,6 +379,60 @@ namespace lwrcl
   }
 
 #include "../../../common/src/node_accessors.inc"
+
+  size_t Node::count_graph_entities(const char *kind, const std::string &name) const
+  {
+    auto participant = participant_;
+    if (!participant) return 0;
+    size_t count = 0;
+    for (const auto &e : participant->graph()->entities())
+    {
+      if (e.kind == kind && e.topic == name) ++count;
+    }
+    return count;
+  }
+
+  namespace
+  {
+    std::map<std::string, std::vector<std::string>> names_and_types(
+        const std::shared_ptr<ZenohParticipant> &participant, const char *kind_a, const char *kind_b)
+    {
+      std::map<std::string, std::set<std::string>> found;
+      if (participant)
+      {
+        for (const auto &e : participant->graph()->entities())
+        {
+          if ((e.kind == kind_a || e.kind == kind_b) && !e.topic.empty()) found[e.topic].insert(e.type);
+        }
+      }
+      std::map<std::string, std::vector<std::string>> result;
+      for (const auto &kv : found) result[kv.first].assign(kv.second.begin(), kv.second.end());
+      return result;
+    }
+  } // namespace
+
+  std::map<std::string, std::vector<std::string>> Node::get_topic_names_and_types() const
+  {
+    return names_and_types(participant_, "MP", "MS");
+  }
+
+  std::map<std::string, std::vector<std::string>> Node::get_service_names_and_types() const
+  {
+    return names_and_types(participant_, "SS", "SC");
+  }
+
+  std::vector<std::string> Node::get_node_names() const
+  {
+    std::set<std::string> names;
+    if (participant_)
+    {
+      for (const auto &e : participant_->graph()->entities())
+      {
+        if (e.kind == "NN") names.insert(e.node);
+      }
+    }
+    return std::vector<std::string>(names.begin(), names.end());
+  }
   void Node::apply_use_sim_time(bool enable)
   {
     std::shared_ptr<void> released;
@@ -435,6 +497,7 @@ namespace lwrcl
   void Node::shutdown()
   {
     if (closed_.exchange(true, std::memory_order_acq_rel)) return;
+    stop_parameter_infrastructure();
     clock_->set_ros_time_update_callback(nullptr);
     {
       std::shared_ptr<void> sim_time_source;
@@ -472,7 +535,7 @@ namespace lwrcl
       }
       timer_list_.clear();
     }
-    node_lv_token_.reset();
+    zenoh_compat::release(node_lv_token_);
     if (participant_owned_)
     {
       participant_.reset();
@@ -482,6 +545,8 @@ namespace lwrcl
   bool Node::try_spin_some()
   {
     if (closed_.load(std::memory_order_acquire)) return false;
+    // As in spin(): data arriving from here on sets the flag again, so wait_for_work() wakes.
+    if (node_data_pending_) node_data_pending_->store(false, std::memory_order_release);
     bool did_work = false;
     std::vector<std::shared_ptr<ISubscription>> subs;
     {
@@ -513,6 +578,29 @@ namespace lwrcl
   void Node::spin_some()
   {
     (void)try_spin_some();
+  }
+
+  void Node::wait_for_work(std::chrono::nanoseconds timeout)
+  {
+    if (closed_.load(std::memory_order_acquire) || global_stop_flag.load(std::memory_order_acquire)) return;
+    std::vector<std::shared_ptr<ITimerBase>> timers;
+    {
+      std::lock_guard<std::mutex> lock(timer_list_mutex_);
+      for (auto &t : timer_list_)
+      {
+        if (t) timers.push_back(t);
+      }
+    }
+    const auto wait_dur = std::min(timeout, timer_wait_timeout(timers));
+    if (wait_dur <= std::chrono::nanoseconds::zero() || !node_cv_ || !node_cv_mutex_) return;
+    std::unique_lock<std::mutex> lock(*node_cv_mutex_);
+    const uint64_t woken = wake_count_;
+    node_cv_->wait_for(lock, wait_dur, [this, woken]() {
+      return closed_.load(std::memory_order_acquire) ||
+             global_stop_flag.load(std::memory_order_acquire) ||
+             wake_count_ != woken ||
+             (node_data_pending_ && node_data_pending_->load(std::memory_order_acquire));
+    });
   }
 
   void Node::spin()
@@ -570,7 +658,10 @@ namespace lwrcl
         break;
       }
 
-      const auto wait_dur = timer_wait_timeout(timers);
+      auto wait_dur = timer_wait_timeout(timers);
+      // MultiThreadedExecutor: a callback skipped because its MutuallyExclusive group was busy
+      // is tried again soon (the group's release does not signal this condition variable).
+      if (detail::take_skipped_flag()) wait_dur = std::min<std::chrono::nanoseconds>(wait_dur, std::chrono::milliseconds(1));
       if (wait_dur > std::chrono::nanoseconds::zero() && node_cv_ && node_cv_mutex_)
       {
         std::unique_lock<std::mutex> lock(*node_cv_mutex_);
@@ -586,4 +677,5 @@ namespace lwrcl
   }
 
 #include "../../../common/src/node_runtime.inc"
+#include "../../../common/src/parameter_runtime.inc"
 } // namespace lwrcl

@@ -4,6 +4,7 @@
 #include "transport/routing.hpp"
 #include "transport/native_wait_set.hpp"
 #include <atomic>
+#include <chrono>
 #include <dirent.h>
 #include <mutex>
 #include <sys/inotify.h>
@@ -245,6 +246,19 @@ namespace lwrcl::native
     std::shared_ptr<const std::vector<std::string>> paths;
   };
 
+  // A live-peer count (graph queries such as count_subscribers()), rescanned when the directory
+  // changes or after peer_count_ttl, whichever is first. The age bound catches peers that died
+  // without removing their socket (no directory event; the probe then removes it).
+  struct PeerCountCache
+  {
+    std::mutex mutex;
+    bool valid = false;
+    uint64_t generation = 0;
+    std::chrono::steady_clock::time_point checked{};
+    size_t count = 0;
+  };
+  constexpr std::chrono::milliseconds peer_count_ttl{250};
+
   class Domain
   {
     std::string directory_;
@@ -358,6 +372,29 @@ namespace lwrcl::native
         cache.generation = generation_;
       }
       return cache.paths;
+    }
+
+    // peers(key, true).size(), cached in cache (see PeerCountCache). The directory is scanned
+    // without discovery_mutex_, so publishers are not held up by a scan.
+    size_t live_peer_count(const std::string &key, PeerCountCache &cache) const
+    {
+      uint64_t generation = 0;
+      bool watched = false;
+      {
+        std::lock_guard<std::mutex> guard(discovery_mutex_);
+        check_changes();
+        generation = generation_;
+        watched = watch_ != nullptr;
+      }
+      std::lock_guard<std::mutex> lock(cache.mutex);
+      const auto now = std::chrono::steady_clock::now();
+      if (watched && cache.valid && cache.generation == generation && now - cache.checked < peer_count_ttl)
+        return cache.count;
+      cache.count = peers(key, true).size();
+      cache.valid = true;
+      cache.generation = generation;
+      cache.checked = now;
+      return cache.count;
     }
 
     // Prepare once for fan-out. SCM_RIGHTS transfers a reference per recipient.

@@ -145,9 +145,10 @@ namespace lwrcl
 
     // Getters
     std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> get_participant() const;
-    const std::string &get_name() const;
-    const std::string &get_namespace() const;
-    std::string get_fully_qualified_name() const;
+    // As rclcpp: C strings that stay valid for the life of the node.
+    const char *get_name() const;
+    const char *get_namespace() const;
+    const char *get_fully_qualified_name() const;
     Logger get_logger() const;
     const NodeOptions &get_node_options() const;
 
@@ -383,6 +384,8 @@ namespace lwrcl
     Clock::SharedPtr clock_;
     std::string name_;
     std::string namespace_;
+    mutable std::once_flag fully_qualified_name_once_;
+    mutable std::string fully_qualified_name_;
     NodeOptions node_options_;
     std::atomic<bool> stop_flag_{false};
     std::mutex stop_guard_mutex_;
@@ -500,6 +503,8 @@ namespace lwrcl
   class IService
   {
   public:
+
+    using SharedPtr = std::shared_ptr<IService>;
     virtual ~IService() = default;
     virtual void stop() = 0;
 
@@ -650,6 +655,8 @@ namespace lwrcl
   class IClient
   {
   public:
+
+    using SharedPtr = std::shared_ptr<IClient>;
     virtual ~IClient() = default;
     virtual void stop() = 0;
 

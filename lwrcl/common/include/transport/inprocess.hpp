@@ -22,6 +22,7 @@ namespace lwrcl::inprocess
   class Pending
   {
   public:
+    using SharedPtr = std::shared_ptr<Pending>;
     virtual ~Pending() = default;
     virtual bool invoke_one() = 0;
     virtual bool invoke_queued() { return invoke_one(); }
@@ -37,6 +38,8 @@ namespace lwrcl::inprocess
     std::function<int32_t()> writer_count_;
     using Sample = std::shared_ptr<const T>;
     std::function<void(Sample, const MessageInfo &)> callback_;
+    std::shared_ptr<CallbackGroup> group_;
+    std::shared_ptr<std::mutex> group_mutex_;
     std::mutex mutex_;
     // Keep the common one-sample queue inline. Only a backlog needs a deque.
     using Item = std::pair<Sample, MessageInfo>;
@@ -123,6 +126,16 @@ namespace lwrcl::inprocess
 
       if constexpr (std::is_invocable_v<Callback &, Sample, const MessageInfo &>)
         callback_ = std::move(callback);
+      else if constexpr (std::is_invocable_v<Callback &, const T &, const MessageInfo &>)
+        callback_ = [cb = std::move(callback)](Sample msg, const MessageInfo &info) mutable { cb(*msg, info); };
+      else if constexpr (std::is_invocable_v<Callback &, std::shared_ptr<T>, const MessageInfo &>)
+        callback_ = [cb = std::move(callback)](Sample msg, const MessageInfo &info) mutable {
+          cb(std::make_shared<T>(*msg), info);
+        };
+      else if constexpr (std::is_invocable_v<Callback &, std::unique_ptr<T>, const MessageInfo &>)
+        callback_ = [cb = std::move(callback)](Sample msg, const MessageInfo &info) mutable {
+          cb(std::make_unique<T>(*msg), info);
+        };
       else if constexpr (std::is_invocable_v<Callback &, Sample>)
         callback_ = [cb = std::move(callback)](Sample msg, const auto &) mutable { cb(std::move(msg)); };
       else if constexpr (std::is_invocable_v<Callback &, const T &>)
@@ -170,6 +183,8 @@ namespace lwrcl::inprocess
 
     const std::string &get_topic_name() const { return topic_; }
     int32_t get_publisher_count() const { return writer_count_ ? writer_count_() : 0; }
+    // History depth (KEEP_LAST), or 0 for KEEP_ALL.
+    size_t history_limit() const { return limit_; }
 
     bool has_message()
     {
@@ -246,8 +261,19 @@ namespace lwrcl::inprocess
       return invoke_queued();
     }
 
+    // LWRCL: the callback group (nullptr: the node's default group) and the mutex that keeps
+    // the group's callbacks apart (locked only while a MultiThreadedExecutor or a manually added
+    // group makes several threads dispatch; a single dispatching thread needs no lock).
+    void lwrcl_set_callback_group(std::shared_ptr<CallbackGroup> group, std::shared_ptr<std::mutex> mutex)
+    {
+      group_ = std::move(group);
+      group_mutex_ = std::move(mutex);
+    }
+
     bool invoke_queued() override
     {
+      std::unique_lock<std::mutex> callback_lock;
+      if (!detail::acquire_callback(group_.get(), group_mutex_, callback_lock, false)) return false;
       std::unique_lock<std::mutex> lock(mutex_);
       if (!head_) return false;
       auto item = pop_locked();
@@ -317,13 +343,33 @@ namespace lwrcl::inprocess
       writers_.emplace(Key{topic, typeid(Subscription<T>)}, writer);
     }
 
+    // The live local publishers of the topic and type.
+    template <class T>
+    std::vector<std::shared_ptr<IPublisher>> writers(const std::string &topic)
+    {
+      std::vector<std::shared_ptr<IPublisher>> result;
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto [it, end] = writers_.equal_range({topic, typeid(Subscription<T>)});
+      for (; it != end; ++it)
+        if (auto writer = it->second.lock()) result.push_back(std::move(writer));
+      return result;
+    }
+
+#ifdef __linux__
+    template <class T>
+    int32_t publisher_count(const std::string &topic, native::PeerCountCache *cache = nullptr)
+#else
     template <class T>
     int32_t publisher_count(const std::string &topic)
+#endif
     {
       int32_t count = 0;
 #ifdef __linux__
       if (route(topic) != native::Route::Local)
-        count = domain_->peers("writer:" + native::channel<T>(topic), true).size();
+      {
+        const auto key = "writer:" + native::channel<T>(topic);
+        count = static_cast<int32_t>(cache ? domain_->live_peer_count(key, *cache) : domain_->peers(key, true).size());
+      }
 #endif
       std::lock_guard<std::mutex> lock(mutex_);
       auto [it, end] = writers_.equal_range({topic, typeid(Subscription<T>)});
@@ -394,10 +440,18 @@ namespace lwrcl::inprocess
     std::string topic_;
     mutable Context::ReaderCache<T> local_;
     mutable std::atomic<uint64_t> sequence_{0};
+    // transient_local: the last samples with their original MessageInfo, replayed to
+    // transient_local subscriptions created later in this process (not across processes).
+    // latch_mutex_ also covers local delivery of such a publisher, so a new subscription gets
+    // each sample once and in order: from the replay or live, never both (see replay()).
+    size_t latch_depth_ = 0;
+    mutable std::mutex latch_mutex_;
+    mutable std::deque<std::pair<std::shared_ptr<const T>, MessageInfo>> latched_;
 #ifdef __linux__
     native::Route route_;
     const std::string key_ = native::channel<T>(topic_);
     mutable native::PeerCache peers_;
+    mutable native::PeerCountCache subscriber_count_;
     std::unique_ptr<native::Receiver> announcement_;
     mutable std::atomic<size_t> dropped_{0};
 #endif
@@ -485,14 +539,45 @@ namespace lwrcl::inprocess
 #endif
       // Snapshot under the graph lock, then enqueue outside it. A single
       // local subscriber needs no heap allocation for the snapshot.
+      std::unique_lock<std::mutex> latch;
+      if (latch_depth_) latch = std::unique_lock<std::mutex>(latch_mutex_);
       std::shared_ptr<Subscription<T>> first;
       auto others = context_->readers<T>(topic_, &first, &local_);
       if (first) first->enqueue(msg, info);
       for (auto &reader : others) reader->enqueue(msg, info);
+      if (latch_depth_)
+      {
+        latched_.emplace_back(std::move(msg), info);
+        while (latched_.size() > latch_depth_) latched_.pop_front();
+      }
+    }
+
+  public:
+    // KEEP_ALL keeps this many samples for late joiners (DDS bounds it by resource limits).
+    static constexpr size_t keep_all_latch_depth = 100;
+    void set_transient_local(size_t depth) { latch_depth_ = depth; }
+    bool transient_local() const { return latch_depth_ != 0; }
+    std::mutex &latch_mutex() const { return latch_mutex_; }
+    // Enqueues the kept samples, oldest first, with their original MessageInfo (at most the
+    // reader's depth, as DDS delivers). The caller holds latch_mutex() from before the reader
+    // is attached until after this returns, so no live sample is delivered in between.
+    void replay_locked(Subscription<T> &reader) const
+    {
+      const size_t limit = reader.history_limit();
+      const size_t skip = limit && latched_.size() > limit ? latched_.size() - limit : 0;
+      for (size_t i = skip; i < latched_.size(); ++i) reader.enqueue(latched_[i].first, latched_[i].second);
     }
 
   public:
     void publish(const T &msg) const { publish(std::make_shared<const T>(msg)); }
+    // rclcpp: a CDR sample of T (encapsulation header + payload); delivered as the decoded T.
+    template <class U = T, std::enable_if_t<!std::is_same<U, SerializedMessage>::value, int> = 0>
+    void publish(const SerializedMessage &serialized) const
+    {
+      auto msg = std::make_shared<U>();
+      Serialization<U>::deserialize_message(&serialized, msg.get());
+      publish(std::shared_ptr<const T>(std::move(msg)));
+    }
     void publish(std::unique_ptr<T> msg) const
     {
       auto *owned = msg.get();
@@ -503,7 +588,7 @@ namespace lwrcl::inprocess
       size_t count = context_->readers<T>(topic_).size();
 #ifdef __linux__
       if (route_ != native::Route::Local)
-        count += context_->domain()->peers(key_, true).size();
+        count += context_->domain()->live_peer_count(key_, subscriber_count_);
 #endif
       return static_cast<int32_t>(count);
     }
@@ -530,9 +615,13 @@ namespace lwrcl::inprocess
     }
 
     template <class T>
-    auto make_transport_publisher(const std::string &topic, const QoS &)
+    auto make_transport_publisher(const std::string &topic, const QoS &qos)
     {
       auto pub = std::make_shared<Publisher<T>>(context_, topic);
+      if (qos.durability() == QoS::DurabilityPolicy::TRANSIENT_LOCAL)
+        pub->set_transient_local(qos.history() == QoS::HistoryPolicy::KEEP_ALL
+                                     ? Publisher<T>::keep_all_latch_depth
+                                     : std::max<size_t>(1, qos.depth()));
 #ifdef __linux__
       pub->announce();
 #endif
@@ -547,8 +636,30 @@ namespace lwrcl::inprocess
 #ifdef __linux__
       auto domain = context_->route(topic) == native::Route::Local ? nullptr : context_->domain();
       reader->connect(wait_, domain, topic);
-#endif
+      reader->set_discovery(topic, [graph = context_, topic, cache = std::make_shared<native::PeerCountCache>()] {
+        return graph->publisher_count<T>(topic, cache.get());
+      });
+#else
       reader->set_discovery(topic, [graph = context_, topic] { return graph->publisher_count<T>(topic); });
+#endif
+      if (qos.durability() != QoS::DurabilityPolicy::TRANSIENT_LOCAL)
+      {
+        context_->attach(topic, reader);
+        return reader;
+      }
+      // Hold every transient_local writer's latch (in address order) across replay and attach:
+      // a sample published before is replayed, one published after is delivered live.
+      std::vector<std::shared_ptr<Publisher<T>>> writers;
+      for (const auto &writer : context_->writers<T>(topic))
+      {
+        auto typed = std::static_pointer_cast<Publisher<T>>(writer);
+        if (typed->transient_local()) writers.push_back(std::move(typed));
+      }
+      std::sort(writers.begin(), writers.end());
+      std::vector<std::unique_lock<std::mutex>> latches;
+      latches.reserve(writers.size());
+      for (const auto &writer : writers) latches.emplace_back(writer->latch_mutex());
+      for (const auto &writer : writers) writer->replay_locked(*reader);
       context_->attach(topic, reader);
       return reader;
     }
@@ -562,9 +673,12 @@ namespace lwrcl::inprocess
     }
 
     template <class T, class Callback>
-    auto create_subscription(const std::string &topic, const QoS &qos, Callback &&callback)
+    auto create_subscription(const std::string &topic, const QoS &qos, Callback &&callback,
+                             const std::shared_ptr<CallbackGroup> &group = nullptr,
+                             const std::shared_ptr<std::mutex> &group_mutex = nullptr)
     {
-      auto reader = register_subscription<T>(topic, qos, std::forward<Callback>(callback));
+      auto reader = register_subscription<T>(topic, qos, std::forward<Callback>(callback), group, group_mutex,
+                                             group || group_mutex);
 #ifdef __linux__
       reader->rearm_after_registration();
 #endif
@@ -572,9 +686,11 @@ namespace lwrcl::inprocess
     }
 
     template <class T, class Callback>
-    auto create_subscription(const std::string &topic, uint16_t depth, Callback &&callback)
+    auto create_subscription(const std::string &topic, uint16_t depth, Callback &&callback,
+                             const std::shared_ptr<CallbackGroup> &group = nullptr,
+                             const std::shared_ptr<std::mutex> &group_mutex = nullptr)
     {
-      return create_subscription<T>(topic, QoS(depth), std::forward<Callback>(callback));
+      return create_subscription<T>(topic, QoS(depth), std::forward<Callback>(callback), group, group_mutex);
     }
 
 #ifdef __linux__

@@ -25,6 +25,8 @@ install(FILES
   include/lwrcl.hpp
   include/zenoh_header.hpp
   include/zenoh_type_hash.hpp
+  include/zenoh_generic.hpp
+  include/generic_endpoints.inc
   include/publisher.hpp
   include/subscription.hpp
   DESTINATION include)

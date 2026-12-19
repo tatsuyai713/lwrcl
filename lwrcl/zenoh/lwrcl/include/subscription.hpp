@@ -2,6 +2,7 @@
 #define LWRCL_SUBSCRIBER_HPP_
 
 #include "callback_helpers.hpp"
+#include "core/callback_group.hpp"
 #include "core/subscription_types.hpp"
 #include <algorithm>
 #include <atomic>
@@ -23,6 +24,7 @@
 #include "qos.hpp"
 #include "serialized_message.hpp"
 #include "zenoh_header.hpp"
+#include "zenoh_generic.hpp"
 
 #define MAX_POLLABLE_BUFFER_SIZE 100
 
@@ -162,6 +164,7 @@ namespace lwrcl
           {
             dispatch_queue_.pop_front();
           }
+          queued_.store(dispatch_queue_.size(), std::memory_order_release);
         }
         ext_cv = external_notify_cv_;
         ext_mtx = external_notify_mutex_;
@@ -191,28 +194,36 @@ namespace lwrcl
       queue_cv_.notify_one();
     }
 
-    // Runs the callbacks of all queued messages; returns whether any ran.
+    // LWRCL: the callback group (nullptr: the node's default group) and the mutex the callback
+    // locks (the group's; none for a Reentrant group). Set before the node dispatches it.
+    void set_callback_group(std::shared_ptr<CallbackGroup> group, std::shared_ptr<std::mutex> mutex)
+    {
+      group_ = std::move(group);
+      node_mutex_ = std::move(mutex);
+    }
+
+    // Runs the callbacks of all queued messages; returns whether any ran. The callback's mutex is
+    // taken before a message is taken from the queue, so callbacks of a MutuallyExclusive group
+    // run in arrival order also when several executor threads dispatch.
     bool invoke_pending()
     {
       bool did_work = false;
-      while (true)
+      while (queued_.load(std::memory_order_acquire) != 0)
       {
+        std::unique_lock<std::mutex> nlock;
+        if (!detail::acquire_callback(group_.get(), node_mutex_, nlock)) break;
         BufferedMessage next;
         {
           std::lock_guard<std::mutex> lock(queue_mutex_);
           if (dispatch_queue_.empty()) break;
           next = std::move(dispatch_queue_.front());
           dispatch_queue_.pop_front();
+          queued_.store(dispatch_queue_.size(), std::memory_order_release);
         }
         auto &msg = next.message;
         if (msg && callback_function_)
         {
           did_work = true;
-          std::unique_lock<std::mutex> nlock;
-          if (node_mutex_)
-          {
-            nlock = std::unique_lock<std::mutex>(*node_mutex_);
-          }
           try
           {
             detail::MessageInfoScope scope(next.info);
@@ -303,6 +314,7 @@ namespace lwrcl
           {
             next = std::move(dispatch_queue_.front());
             dispatch_queue_.pop_front();
+            queued_.store(dispatch_queue_.size(), std::memory_order_release);
           }
         }
         auto &msg = next.message;
@@ -339,6 +351,8 @@ namespace lwrcl
     std::condition_variable queue_cv_;
     std::deque<BufferedMessage> pollable_buffer_;
     std::deque<BufferedMessage> dispatch_queue_;
+    std::atomic<size_t> queued_{0};  // dispatch_queue_.size(), readable without queue_mutex_
+    std::shared_ptr<CallbackGroup> group_;
     size_t buffer_bound_;
     std::shared_ptr<std::condition_variable> external_notify_cv_;
     std::shared_ptr<std::mutex> external_notify_mutex_;
@@ -350,6 +364,8 @@ namespace lwrcl
   class ISubscription
   {
   public:
+
+    using SharedPtr = std::shared_ptr<ISubscription>;
     virtual ~ISubscription() = default;
     virtual void stop() = 0;
     virtual void attach_to_node(
@@ -375,7 +391,8 @@ namespace lwrcl
         std::shared_ptr<std::mutex> node_mutex,
         size_t node_id = 0,
         const std::string &node_namespace = "/",
-        const std::string &node_name = "lwrcl_node")
+        const std::string &node_name = "lwrcl_node",
+        const zenoh_compat::TopicType *type = nullptr)
         : ISubscription(),
           std::enable_shared_from_this<Subscription<T>>(),
           participant_(std::move(participant)),
@@ -390,8 +407,9 @@ namespace lwrcl
         throw std::invalid_argument("ZenohParticipant pointer must not be null");
       }
 
-      const std::string dds_type = zenoh_compat::get_dds_type_name<T>();
-      const std::string type_hash = zenoh_compat::get_type_hash<T>();
+      const zenoh_compat::TopicType topic_type = zenoh_compat::topic_type<T>(type);
+      const std::string &dds_type = topic_type.dds_name;
+      const std::string &type_hash = topic_type.hash;
       const size_t domain_id = participant_->domain_id();
 
       // Subscribe with a wildcard hash: peers whose hash differs (e.g. a type
@@ -440,6 +458,7 @@ namespace lwrcl
                   std::chrono::duration_cast<std::chrono::system_clock::duration>(
                       std::chrono::nanoseconds(att.source_timestamp())));
               info.sequence_number = static_cast<uint64_t>(att.sequence_number());
+              std::memcpy(info.publisher_gid, att.source_gid().data(), sizeof(info.publisher_gid));
             }
             catch (...)
             {
@@ -535,6 +554,12 @@ namespace lwrcl
       if (waitset_) waitset_->enable_poll_buffer();
     }
 
+    // LWRCL: see SubscriberWaitSet::set_callback_group (called by Node before registration).
+    void lwrcl_set_callback_group(std::shared_ptr<CallbackGroup> group, std::shared_ptr<std::mutex> mutex)
+    {
+      if (waitset_) waitset_->set_callback_group(std::move(group), std::move(mutex));
+    }
+
     bool invoke_pending() override
     {
       return waitset_ ? waitset_->invoke_pending() : false;
@@ -604,11 +629,11 @@ namespace lwrcl
     void cleanup()
     {
       if (!alive_->exchange(false, std::memory_order_acq_rel)) return;
-      pub_counter_.reset();
-      lv_token_.reset();
-      sub_.reset();
+      zenoh_compat::release(pub_counter_);
+      zenoh_compat::release(lv_token_);
+      zenoh_compat::release(sub_);
 #if defined(Z_FEATURE_UNSTABLE_API)
-      adv_sub_.reset();
+      zenoh_compat::release(adv_sub_);
 #endif
       if (waitset_) waitset_->stop();
     }

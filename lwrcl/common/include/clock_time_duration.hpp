@@ -10,20 +10,164 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
+#include <vector>
+#include <type_traits>
+#include <utility>
+
+// builtin_interfaces::msg::Duration has the same members as builtin_interfaces::msg::Time
+// (int32 sec, uint32 nanosec), so it can only be told apart by name. The generated class (Cyclone DDS
+// and Zenoh/Native idlcxx, fastddsgen, rtiddsgen) is declared as a class in this namespace.
+namespace builtin_interfaces
+{
+  namespace msg
+  {
+    class Duration;
+  } // namespace msg
+} // namespace builtin_interfaces
+
+// rmw_time_t (qos.hpp defines it; Duration::to_rmw_time() and from_rmw_time() are defined there).
+struct RMWDuration;
 
 namespace lwrcl
 {
 
   class Duration;
+  class Clock;
+
+  // The clock types of rcl_clock_type_t. Clock::ClockType names the same enum.
+  enum class ClockType
+  {
+    ROS_TIME,
+    SYSTEM_TIME,
+    STEADY_TIME
+  };
+
+  namespace detail
+  {
+    // builtin_interfaces::msg::Time of the message library in use (see Time below): a class whose
+    // sec is a signed 32-bit integer and whose nanosec is an unsigned 32-bit integer, either as
+    // public fields or as rtiddsgen/fastddsgen accessors (T &sec() and T sec() const), and which is
+    // not builtin_interfaces::msg::Duration.
+    template <class T>
+    struct is_int32 : std::integral_constant<bool, std::is_integral<T>::value && !std::is_same<T, bool>::value &&
+                                                       std::is_same<T, std::remove_cv_t<T>>::value &&
+                                                       std::is_signed<T>::value && sizeof(T) == 4>
+    {
+    };
+    template <class T>
+    struct is_uint32 : std::integral_constant<bool, std::is_integral<T>::value && !std::is_same<T, bool>::value &&
+                                                       std::is_same<T, std::remove_cv_t<T>>::value &&
+                                                        std::is_unsigned<T>::value && sizeof(T) == 4>
+    {
+    };
+    template <class M, class = void>
+    struct has_time_fields : std::false_type
+    {
+    };
+    template <class M>
+    struct has_time_fields<M, std::void_t<decltype(std::declval<M &>().sec), decltype(std::declval<M &>().nanosec)>>
+        : std::integral_constant<bool, is_int32<decltype(std::declval<M &>().sec)>::value &&
+                                           is_uint32<decltype(std::declval<M &>().nanosec)>::value>
+    {
+    };
+    template <class M, class = void>
+    struct has_time_accessors : std::false_type
+    {
+    };
+    template <class M>
+    struct has_time_accessors<M, std::void_t<decltype(std::declval<M &>().sec()), decltype(std::declval<M &>().nanosec()),
+                                             decltype(std::declval<const M &>().sec()),
+                                             decltype(std::declval<const M &>().nanosec())>>
+        : std::integral_constant<
+              bool, std::is_lvalue_reference<decltype(std::declval<M &>().sec())>::value &&
+                        std::is_lvalue_reference<decltype(std::declval<M &>().nanosec())>::value &&
+                        is_int32<std::remove_reference_t<decltype(std::declval<M &>().sec())>>::value &&
+                        is_uint32<std::remove_reference_t<decltype(std::declval<M &>().nanosec())>>::value &&
+                        is_int32<std::decay_t<decltype(std::declval<const M &>().sec())>>::value &&
+                        is_uint32<std::decay_t<decltype(std::declval<const M &>().nanosec())>>::value>
+    {
+    };
+    template <class M>
+    struct is_time_message
+        : std::integral_constant<bool, std::is_class<M>::value && !std::is_const<M>::value &&
+                                           !std::is_same<M, ::builtin_interfaces::msg::Duration>::value &&
+                                           (has_time_fields<M>::value || has_time_accessors<M>::value)>
+    {
+    };
+    template <class M>
+    struct is_duration_message
+        : std::integral_constant<bool, std::is_class<M>::value && !std::is_const<M>::value &&
+                                           std::is_same<M, ::builtin_interfaces::msg::Duration>::value &&
+                                           (has_time_fields<M>::value || has_time_accessors<M>::value)>
+    {
+    };
+    inline void split_nanoseconds(int64_t total, int32_t &sec_out, uint32_t &nanosec_out)
+    {
+      int64_t sec = total / 1000000000;
+      int64_t nanosec = total % 1000000000;
+      if (nanosec < 0)
+      {
+        --sec;
+        nanosec += 1000000000;
+      }
+      if (sec > std::numeric_limits<int32_t>::max())
+      {
+        sec = std::numeric_limits<int32_t>::max();
+        nanosec = 999999999;
+      }
+      else if (sec < std::numeric_limits<int32_t>::min())
+      {
+        sec = std::numeric_limits<int32_t>::min();
+        nanosec = 0;
+      }
+      sec_out = static_cast<int32_t>(sec);
+      nanosec_out = static_cast<uint32_t>(nanosec);
+    }
+    template <class M>
+    int64_t time_message_sec(const M &m)
+    {
+      if constexpr (has_time_fields<M>::value)
+        return m.sec;
+      else
+        return m.sec();
+    }
+    template <class M>
+    int64_t time_message_nanosec(const M &m)
+    {
+      if constexpr (has_time_fields<M>::value)
+        return m.nanosec;
+      else
+        return m.nanosec();
+    }
+    template <class M>
+    void set_time_message(M &m, int32_t sec, uint32_t nanosec)
+    {
+      if constexpr (has_time_fields<M>::value)
+      {
+        m.sec = sec;
+        m.nanosec = nanosec;
+      }
+      else
+      {
+        m.sec() = sec;
+        m.nanosec() = nanosec;
+      }
+    }
+  } // namespace detail
 
   class Time
   {
   public:
     using SharedPtr = std::shared_ptr<Time>;
 
+    // As rclcpp::Time: a time point of a clock type (RCL_SYSTEM_TIME unless given). Comparing or
+    // subtracting times of different clock types throws std::runtime_error, an int64 overflow in
+    // arithmetic throws std::overflow_error, and a negative seconds value throws std::runtime_error,
+    // as rclcpp. Unlike rclcpp, Time(int64_t) is implicit.
     Time();
-    Time(int64_t nanoseconds);
-    Time(int32_t seconds, uint32_t nanoseconds);
+    Time(int64_t nanoseconds, ClockType clock_type = ClockType::SYSTEM_TIME);
+    Time(int32_t seconds, uint32_t nanoseconds, ClockType clock_type = ClockType::SYSTEM_TIME);
 
     Time(const Time &) = default;
     Time &operator=(const Time &) = default;
@@ -32,10 +176,39 @@ namespace lwrcl
 
     ~Time() = default;
 
-    static Time max()
+    // As rclcpp: {INT32_MAX s, 999999999 ns}.
+    static Time max(ClockType clock_type = ClockType::SYSTEM_TIME)
     {
-      return Time(std::numeric_limits<int64_t>::max());
+      return Time(std::numeric_limits<int32_t>::max(), 999999999, clock_type);
     }
+
+    // As rclcpp::Time: built from, and converted to, builtin_interfaces::msg::Time, so that
+    // "msg.header.stamp = node->now();", "rclcpp::Time t = msg.header.stamp;",
+    // "rclcpp::Time(msg.header.stamp)" and "rclcpp::Time(msg.header.stamp, RCL_ROS_TIME)" compile
+    // unchanged (a time from a message is RCL_ROS_TIME unless given). Only
+    // builtin_interfaces::msg::Time matches (see detail::is_time_message), which keeps this header
+    // free of the generated types. builtin_interfaces::msg::Duration does not convert.
+    // As rclcpp, a stamp with negative seconds throws std::runtime_error. Converting a time outside
+    // the int32 sec range to a stamp saturates to the first or last representable stamp.
+    template <class Message, std::enable_if_t<detail::is_time_message<Message>::value, int> = 0>
+    Time(const Message &stamp, ClockType clock_type = ClockType::ROS_TIME)
+        : Time(checked_stamp_nanoseconds(detail::time_message_sec(stamp), detail::time_message_nanosec(stamp)),
+               clock_type)
+    {
+    }
+
+    template <class Message, std::enable_if_t<detail::is_time_message<Message>::value, int> = 0>
+    operator Message() const
+    {
+      int32_t sec = 0;
+      uint32_t nanosec = 0;
+      detail::split_nanoseconds(nanoseconds(), sec, nanosec);
+      Message stamp{};
+      detail::set_time_message(stamp, sec, nanosec);
+      return stamp;
+    }
+
+    ClockType get_clock_type() const { return clock_type_; }
 
     int64_t nanoseconds() const;
     double seconds() const;
@@ -43,6 +216,8 @@ namespace lwrcl
     Time operator+(const Duration &rhs) const;
     Time operator-(const Duration &rhs) const;
     Duration operator-(const Time &rhs) const;
+    Time &operator+=(const Duration &rhs);
+    Time &operator-=(const Duration &rhs);
 
     bool operator==(const Time &rhs) const;
     bool operator!=(const Time &rhs) const;
@@ -52,7 +227,14 @@ namespace lwrcl
     bool operator>=(const Time &rhs) const;
 
   private:
+    static int64_t checked_stamp_nanoseconds(int64_t sec, int64_t nanosec)
+    {
+      if (sec < 0) throw std::runtime_error("cannot store a negative time point in rclcpp::Time");
+      return sec * 1000000000 + nanosec;
+    }
+
     int64_t nanoseconds_;
+    ClockType clock_type_;
   };
 
   class Duration
@@ -74,15 +256,39 @@ namespace lwrcl
       return Duration(nanoseconds);
     }
 
+    // As rclcpp: {INT32_MAX s, 999999999 ns}.
     static Duration max()
     {
-      return Duration(std::numeric_limits<int64_t>::max());
+      return Duration(std::numeric_limits<int32_t>::max(), 999999999);
     }
+
+    // rmw_time_t conversions (defined in qos.hpp). to_rmw_time() throws std::runtime_error for a
+    // negative duration, as rclcpp.
+    static Duration from_rmw_time(const ::RMWDuration &duration);
+    ::RMWDuration to_rmw_time() const;
 
     template <typename Rep, typename Period>
     Duration(const std::chrono::duration<Rep, Period> &duration)
         : nanoseconds_(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count())
     {
+    }
+
+    // As rclcpp::Duration: built from, and converted to, builtin_interfaces::msg::Duration.
+    template <class Message, std::enable_if_t<detail::is_duration_message<Message>::value, int> = 0>
+    Duration(const Message &duration)
+        : nanoseconds_(detail::time_message_sec(duration) * 1000000000 + detail::time_message_nanosec(duration))
+    {
+    }
+
+    template <class Message, std::enable_if_t<detail::is_duration_message<Message>::value, int> = 0>
+    operator Message() const
+    {
+      int32_t sec = 0;
+      uint32_t nanosec = 0;
+      detail::split_nanoseconds(nanoseconds_, sec, nanosec);
+      Message duration{};
+      detail::set_time_message(duration, sec, nanosec);
+      return duration;
     }
 
     Duration(const Duration &) = default;
@@ -107,18 +313,30 @@ namespace lwrcl
     {
       return Duration(-nanoseconds_);
     }
+    // As rclcpp: a non-finite scale throws std::runtime_error, an overflow std::overflow_error.
     Duration operator*(double scale) const
     {
-      return Duration(static_cast<int64_t>(std::llround(static_cast<double>(nanoseconds_) * scale)));
+      if (!std::isfinite(scale)) throw std::runtime_error("abnormal scale in rclcpp::Duration");
+      const long double product = static_cast<long double>(nanoseconds_) * static_cast<long double>(scale);
+      if (product > static_cast<long double>(std::numeric_limits<int64_t>::max()))
+        throw std::overflow_error("duration scaling leads to int64_t overflow");
+      if (product < static_cast<long double>(std::numeric_limits<int64_t>::min()))
+        throw std::overflow_error("duration scaling leads to int64_t underflow");
+      return Duration(static_cast<int64_t>(std::llround(static_cast<double>(product))));
+    }
+    Duration &operator*=(double scale)
+    {
+      *this = *this * scale;
+      return *this;
     }
     Duration &operator+=(const Duration &rhs)
     {
-      nanoseconds_ += rhs.nanoseconds_;
+      *this = *this + rhs;
       return *this;
     }
     Duration &operator-=(const Duration &rhs)
     {
-      nanoseconds_ -= rhs.nanoseconds_;
+      *this = *this - rhs;
       return *this;
     }
 
@@ -131,6 +349,46 @@ namespace lwrcl
 
   private:
     int64_t nanoseconds_;
+  };
+
+  // rcl's time jump types (rcl/time.h) for Clock::create_jump_callback().
+  struct rcl_duration_t
+  {
+    int64_t nanoseconds = 0;
+  };
+  enum rcl_clock_change_t
+  {
+    RCL_ROS_TIME_NO_CHANGE = 1,
+    RCL_ROS_TIME_ACTIVATED = 2,
+    RCL_ROS_TIME_DEACTIVATED = 3,
+    RCL_SYSTEM_TIME_NO_CHANGE = 4
+  };
+  struct rcl_time_jump_t
+  {
+    rcl_clock_change_t clock_change = RCL_ROS_TIME_NO_CHANGE;
+    rcl_duration_t delta;
+  };
+  struct rcl_jump_threshold_t
+  {
+    bool on_clock_change = false;
+    rcl_duration_t min_forward;
+    rcl_duration_t min_backward;
+  };
+
+  // rclcpp::JumpHandler: kept by the caller of create_jump_callback(); the clock holds it weakly.
+  class JumpHandler
+  {
+  public:
+    using SharedPtr = std::shared_ptr<JumpHandler>;
+    using pre_callback_t = std::function<void()>;
+    using post_callback_t = std::function<void(const rcl_time_jump_t &)>;
+    JumpHandler(pre_callback_t pre, post_callback_t post, const rcl_jump_threshold_t &threshold)
+        : pre_callback(std::move(pre)), post_callback(std::move(post)), notice_threshold(threshold)
+    {
+    }
+    pre_callback_t pre_callback;
+    post_callback_t post_callback;
+    rcl_jump_threshold_t notice_threshold;
   };
 
   namespace detail
@@ -150,7 +408,33 @@ namespace lwrcl
       // Called after every override update, e.g. to wake the owning node's spin
       // loop so ROS-time timers are re-evaluated. Guarded by mutex.
       std::function<void()> on_update;
+      // Clock::create_jump_callback() handlers. Guarded by mutex.
+      std::vector<std::weak_ptr<JumpHandler>> jump_handlers;
     };
+
+    // The handlers whose threshold a jump crosses (rcl's rules), called without the state lock.
+    inline std::vector<std::shared_ptr<JumpHandler>> jump_handlers_for(RosTimeState &state, const rcl_time_jump_t &jump)
+    {
+      std::vector<std::shared_ptr<JumpHandler>> out;
+      std::lock_guard<std::mutex> lock(state.mutex);
+      for (auto it = state.jump_handlers.begin(); it != state.jump_handlers.end();)
+      {
+        auto handler = it->lock();
+        if (!handler)
+        {
+          it = state.jump_handlers.erase(it);
+          continue;
+        }
+        ++it;
+        const auto &t = handler->notice_threshold;
+        const bool change = jump.clock_change == RCL_ROS_TIME_ACTIVATED || jump.clock_change == RCL_ROS_TIME_DEACTIVATED;
+        if ((change && t.on_clock_change) ||
+            (!change && t.min_forward.nanoseconds > 0 && jump.delta.nanoseconds >= t.min_forward.nanoseconds) ||
+            (!change && t.min_backward.nanoseconds < 0 && jump.delta.nanoseconds <= t.min_backward.nanoseconds))
+          out.push_back(std::move(handler));
+      }
+      return out;
+    }
 #endif
   } // namespace detail
 
@@ -159,12 +443,8 @@ namespace lwrcl
   public:
     using SharedPtr = std::shared_ptr<Clock>;
 
-    enum class ClockType
-    {
-      ROS_TIME,
-      SYSTEM_TIME,
-      STEADY_TIME
-    };
+    using ConstSharedPtr = std::shared_ptr<const Clock>;
+    using ClockType = ::lwrcl::ClockType;
 
     Clock(ClockType type = ClockType::SYSTEM_TIME);
 
@@ -192,6 +472,18 @@ namespace lwrcl
     bool sleep_until(const Time &until);
     bool sleep_for(const Duration &rel);
 
+    // rclcpp::Clock::wait_until_started(): blocks until started() (a ROS clock under use_sim_time
+    // waits for the first /clock message); false on shutdown or when the timeout passes.
+    bool wait_until_started();
+    bool wait_until_started(const Duration &timeout, const Duration &wait_tick_ns = Duration(0, 10000000));
+
+    // rclcpp::Clock::create_jump_callback(): pre_callback before and post_callback after a ROS time
+    // jump that crosses the threshold, or a switch of use_sim_time when on_clock_change is set.
+    // Only a ROS_TIME clock jumps; on other clocks the handlers are never called (as rcl).
+    JumpHandler::SharedPtr create_jump_callback(JumpHandler::pre_callback_t pre_callback,
+                                                JumpHandler::post_callback_t post_callback,
+                                                const rcl_jump_threshold_t &threshold);
+
     // ROS time override control (used by the node's time source).
     void enable_ros_time_override();
     void disable_ros_time_override();
@@ -203,7 +495,22 @@ namespace lwrcl
     std::shared_ptr<detail::RosTimeState> ros_state_;
   };
 
+  inline Time operator+(const Duration &lhs, const Time &rhs) { return rhs + lhs; }
+
+  // As rclcpp: builtin_interfaces::msg::Time + / - Duration.
+  template <class Message, std::enable_if_t<detail::is_time_message<Message>::value, int> = 0>
+  Message operator+(const Message &lhs, const Duration &rhs)
+  {
+    return Time(lhs) + rhs;
+  }
+  template <class Message, std::enable_if_t<detail::is_time_message<Message>::value, int> = 0>
+  Message operator-(const Message &lhs, const Duration &rhs)
+  {
+    return Time(lhs) - rhs;
+  }
+
   // Standard ROS 2 rcl_clock_type_t-compatible constants
+  using rcl_clock_type_t = ClockType;
   inline constexpr Clock::ClockType RCL_ROS_TIME = Clock::ClockType::ROS_TIME;
   inline constexpr Clock::ClockType RCL_SYSTEM_TIME = Clock::ClockType::SYSTEM_TIME;
   inline constexpr Clock::ClockType RCL_STEADY_TIME = Clock::ClockType::STEADY_TIME;
@@ -211,8 +518,17 @@ namespace lwrcl
 } // namespace lwrcl
 
 // Global ROS 2 clock type constants for drop-in rclcpp compatibility
+using lwrcl::rcl_clock_type_t;
 using lwrcl::RCL_ROS_TIME;
 using lwrcl::RCL_STEADY_TIME;
 using lwrcl::RCL_SYSTEM_TIME;
+using lwrcl::rcl_clock_change_t;
+using lwrcl::rcl_duration_t;
+using lwrcl::rcl_jump_threshold_t;
+using lwrcl::rcl_time_jump_t;
+using lwrcl::RCL_ROS_TIME_ACTIVATED;
+using lwrcl::RCL_ROS_TIME_DEACTIVATED;
+using lwrcl::RCL_ROS_TIME_NO_CHANGE;
+using lwrcl::RCL_SYSTEM_TIME_NO_CHANGE;
 
 #endif // LWRCL_CLOCK_TIME_DURATION_HPP_

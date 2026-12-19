@@ -636,6 +636,9 @@ namespace lwrcl
             (void)r.u16(); // member_flags
             TypeIdentifier type = read_type_identifier(r);
             std::string name = r.str();
+            // ROS field names never end with '_'; IDL generated with a keyword field renamed
+            // `sequence_` (instead of the IDL escape `_sequence`) still describes ROS's `sequence`.
+            if (name.size() > 1 && name.back() == '_') name.pop_back();
             ct.members.emplace_back(std::move(name), std::move(type));
             r.seek(member_end);
           }

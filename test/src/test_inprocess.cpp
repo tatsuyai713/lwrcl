@@ -147,3 +147,60 @@ TEST(InProcess, CachedReaderTracksFanoutAndReconnection)
   EXPECT_EQ(replacement.spin_some(), 1u);
   EXPECT_EQ(seen, (std::vector<int>{1, 3, 4, 3, 4, 6}));
 }
+
+// transient_local: a late subscription gets the kept samples once, oldest first, with their
+// original sequence numbers (at most its own depth); the replay does not advance the publisher's
+// sequence.
+TEST(InProcess, TransientLocalReplayKeepsOrderAndSequence)
+{
+  auto context = std::make_shared<Context>();
+  Node node(context);
+  auto pub = node.create_publisher<int>("latched", lwrcl::QoS(3).transient_local());
+  for (int i = 1; i <= 5; ++i) pub->publish(i);
+  std::vector<std::pair<int, uint64_t>> got;
+  node.create_subscription<int>("latched", lwrcl::QoS(10).transient_local(),
+      [&](const int &n, const lwrcl::MessageInfo &info) { got.emplace_back(n, info.sequence_number); });
+  while (node.spin_some()) {}
+  EXPECT_EQ(got, (std::vector<std::pair<int, uint64_t>>{{3, 3}, {4, 4}, {5, 5}}));
+  pub->publish(6);
+  while (node.spin_some()) {}
+  ASSERT_EQ(got.size(), 4u);
+  EXPECT_EQ(got.back(), (std::pair<int, uint64_t>{6, 6}));
+
+  std::vector<int> last;
+  node.create_subscription<int>("latched", lwrcl::QoS(1).transient_local(),
+      [&](const int &n) { last.push_back(n); });
+  while (node.spin_some()) {}
+  EXPECT_EQ(last, std::vector<int>{6});
+}
+
+// A transient_local subscription created while the publisher is publishing sees every sample
+// once and in order: from the replay or live, never both.
+TEST(InProcess, TransientLocalLateJoinerWhilePublishing)
+{
+  auto context = std::make_shared<Context>();
+  Node writer_node(context), reader_node(context);
+  auto pub = writer_node.create_publisher<int>("stream", lwrcl::QoS(1000).transient_local());
+  std::atomic<bool> stop{false};
+  std::thread writer([&] {
+    for (int i = 1; !stop.load(); ++i) pub->publish(i);
+  });
+  std::vector<std::vector<int>> received(20);
+  for (auto &values : received)
+  {
+    reader_node.create_subscription<int>("stream", lwrcl::QoS().keep_all().transient_local(),
+        [&values](const int &n) { values.push_back(n); });
+    std::this_thread::sleep_for(std::chrono::microseconds(200));
+  }
+  stop = true;
+  writer.join();
+  while (reader_node.spin_some()) {}
+  for (const auto &values : received)
+  {
+    ASSERT_FALSE(values.empty());
+    for (size_t i = 1; i < values.size(); ++i)
+    {
+      ASSERT_EQ(values[i], values[i - 1] + 1) << "duplicate, gap or reordering at " << i;
+    }
+  }
+}

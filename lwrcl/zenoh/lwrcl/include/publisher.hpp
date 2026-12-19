@@ -19,6 +19,7 @@
 #include "qos.hpp"
 #include "serialized_message.hpp"
 #include "zenoh_header.hpp"
+#include "zenoh_generic.hpp"
 
 namespace lwrcl
 {
@@ -98,7 +99,8 @@ namespace lwrcl
         const QoS &qos,
         size_t node_id = 0,
         const std::string &node_namespace = "/",
-        const std::string &node_name = "lwrcl_node")
+        const std::string &node_name = "lwrcl_node",
+        const zenoh_compat::TopicType *type = nullptr)
         : IPublisher(),
           std::enable_shared_from_this<Publisher<T>>(),
           participant_(std::move(participant)),
@@ -111,8 +113,9 @@ namespace lwrcl
         throw std::invalid_argument("ZenohParticipant pointer must not be null");
       }
 
-      const std::string dds_type = zenoh_compat::get_dds_type_name<T>();
-      const std::string type_hash = zenoh_compat::get_type_hash<T>();
+      const zenoh_compat::TopicType topic_type = zenoh_compat::topic_type<T>(type);
+      const std::string &dds_type = topic_type.dds_name;
+      const std::string &type_hash = topic_type.hash;
       const size_t domain_id = participant_->domain_id();
       gid_ = zenoh_compat::make_entity_gid(participant_->zid(), entity_id_);
 
@@ -144,6 +147,14 @@ namespace lwrcl
             zenoh_compat::mangle_name(zenoh_compat::normalize_fq_name(topic_name_)) + "/**";
         sub_counter_ = std::make_unique<zenoh_compat::LivelinessCounter>(
             participant_->session(), sub_pattern);
+
+        if constexpr (std::is_same<T, SerializedMessage>::value)
+        {
+          if (type_hash == zenoh_compat::unknown_type_hash())
+          {
+            watch_for_type_hash(dds_type, qos, node_id, node_namespace, node_name);
+          }
+        }
       }
       catch (const std::exception &e)
       {
@@ -187,6 +198,16 @@ namespace lwrcl
     }
 
     void publish(LoanedMessage<T> &&loaned_message);
+
+    // rclcpp: publishes CDR bytes (4-byte encapsulation header + payload) as a sample of T.
+    template <typename U = T, std::enable_if_t<!std::is_same<U, SerializedMessage>::value, int> = 0>
+    void publish(const SerializedMessage &serialized) const
+    {
+      if (!alive_->load(std::memory_order_acquire) || !has_publisher()) return;
+      const auto &raw = serialized.get_rcl_serialized_message();
+      if (!raw.buffer || raw.length < 4) throw std::invalid_argument("SerializedMessage holds no CDR sample");
+      put(zenoh::Bytes(std::vector<uint8_t>(raw.buffer, raw.buffer + raw.length)));
+    }
 
     int32_t get_subscriber_count() const override
     {
@@ -296,6 +317,89 @@ namespace lwrcl
 
     void put(zenoh::Bytes &&payload) const
     {
+      if constexpr (std::is_same<T, SerializedMessage>::value)
+      {
+        // Generic publisher still keyed with the all-zero hash: switch to the hash a peer
+        // announced. Only such publishers take this lock, and only until they switched.
+        if (late_hash_ && !late_hash_->done.load(std::memory_order_acquire))
+        {
+          std::lock_guard<std::mutex> lock(late_hash_->publish_mutex);
+          const_cast<Publisher *>(this)->adopt_type_hash();
+          put_now(std::move(payload));
+          return;
+        }
+      }
+      put_now(std::move(payload));
+    }
+
+    // Generic publishers whose type hash was unknown at creation (see zenoh_generic.hpp).
+    struct LateHash
+    {
+      std::mutex publish_mutex;
+      std::atomic<bool> done{false};
+      std::mutex hash_mutex;
+      std::string hash;  // guarded by hash_mutex
+      std::string dds_type;
+      QoS qos;
+      size_t node_id = 0;
+      std::string node_namespace;
+      std::string node_name;
+      std::optional<zenoh::Subscriber<void>> watch;
+    };
+
+    void watch_for_type_hash(const std::string &dds_type, const QoS &qos, size_t node_id,
+                             const std::string &node_namespace, const std::string &node_name)
+    {
+      auto late = std::make_shared<LateHash>();
+      late->dds_type = dds_type;
+      late->qos = qos;
+      late->node_id = node_id;
+      late->node_namespace = node_namespace;
+      late->node_name = node_name;
+      std::weak_ptr<LateHash> weak = late;
+      zenoh::Session::LivelinessSubscriberOptions options;
+      options.history = true;
+      late->watch.emplace(participant_->session().liveliness_declare_subscriber(
+          zenoh::KeyExpr(zenoh_compat::topic_type_liveliness_pattern(participant_->domain_id(), topic_name_, dds_type)),
+          [weak](const zenoh::Sample &sample) {
+            if (sample.get_kind() != Z_SAMPLE_KIND_PUT) return;
+            auto late = weak.lock();
+            if (!late) return;
+            std::string hash = zenoh_compat::hash_of_liveliness_key(std::string(sample.get_keyexpr().as_string_view()));
+            if (hash.empty()) return;
+            std::lock_guard<std::mutex> lock(late->hash_mutex);
+            if (late->hash.empty()) late->hash = std::move(hash);
+          },
+          zenoh::closures::none, std::move(options)));
+      late_hash_ = std::move(late);
+    }
+
+    // Called with late_hash_->publish_mutex held.
+    void adopt_type_hash()
+    {
+      std::string hash;
+      {
+        std::lock_guard<std::mutex> lock(late_hash_->hash_mutex);
+        hash = late_hash_->hash;
+      }
+      if (hash.empty()) return;
+      const auto &late = *late_hash_;
+      const size_t domain_id = participant_->domain_id();
+      zenoh_compat::release(lv_token_);
+      zenoh_compat::release(pub_);
+#if defined(Z_FEATURE_UNSTABLE_API)
+      zenoh_compat::release(adv_pub_);
+#endif
+      declare_publisher(zenoh_compat::make_topic_keyexpr(domain_id, topic_name_, late.dds_type, hash), late.qos);
+      lv_token_.emplace(participant_->session().liveliness_declare_token(zenoh::KeyExpr(
+          zenoh_compat::make_liveliness_keyexpr(domain_id, participant_->zid_str(), late.node_id, entity_id_, "MP",
+                                                late.node_namespace, late.node_name, topic_name_, late.dds_type, hash,
+                                                zenoh_compat::qos_to_keyexpr(late.qos)))));
+      late_hash_->done.store(true, std::memory_order_release);
+    }
+
+    void put_now(zenoh::Bytes &&payload) const
+    {
       const int64_t seq = seq_.fetch_add(1, std::memory_order_relaxed);
       zenoh_compat::AttachmentData att(seq, zenoh_compat::now_ns(), gid_);
 
@@ -327,11 +431,12 @@ namespace lwrcl
       {
         return;
       }
-      sub_counter_.reset();
-      lv_token_.reset();
-      pub_.reset();
+      if (late_hash_) zenoh_compat::release(late_hash_->watch);
+      zenoh_compat::release(sub_counter_);
+      zenoh_compat::release(lv_token_);
+      zenoh_compat::release(pub_);
 #if defined(Z_FEATURE_UNSTABLE_API)
-      adv_pub_.reset();
+      zenoh_compat::release(adv_pub_);
 #endif
     }
 
@@ -348,6 +453,7 @@ namespace lwrcl
 #endif
     std::optional<zenoh::LivelinessToken> lv_token_;
     std::unique_ptr<zenoh_compat::LivelinessCounter> sub_counter_;
+    std::shared_ptr<LateHash> late_hash_;
   };
 
   template <typename T>

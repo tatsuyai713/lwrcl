@@ -26,16 +26,17 @@ namespace lwrcl
 
   namespace
   {
+    // Never destroyed: ~Node() of a node that outlives main() still unregisters here.
     std::mutex &active_nodes_mutex()
     {
-      static std::mutex mtx;
-      return mtx;
+      static std::mutex *const mtx = new std::mutex();
+      return *mtx;
     }
 
     std::unordered_set<Node *> &active_nodes()
     {
-      static std::unordered_set<Node *> nodes;
-      return nodes;
+      static std::unordered_set<Node *> *const nodes = new std::unordered_set<Node *>();
+      return *nodes;
     }
 
     void register_active_node(Node *node)
@@ -147,8 +148,7 @@ namespace lwrcl
   {
     if (signal == SIGINT || signal == SIGTERM)
     {
-      static const char message[] = "SIGINT/SIGTERM received, shutting down...\n";
-      (void)::write(STDERR_FILENO, message, sizeof(message) - 1);
+      // Quiet like rclcpp: no console line on SIGINT/SIGTERM.
       global_stop_flag.store(true, std::memory_order_release);
       s_signal_status = signal;
     }
@@ -537,10 +537,10 @@ namespace lwrcl
   {
     return participant_;
   }
-  const std::string &Node::get_name() const { return name_; }
-  const std::string &Node::get_namespace() const { return namespace_; }
+  const char *Node::get_name() const { return name_.c_str(); }
+  const char *Node::get_namespace() const { return namespace_.c_str(); }
 
-  std::string Node::get_fully_qualified_name() const
+  static std::string compute_fully_qualified_name(const std::string &namespace_, const std::string &name_)
   {
     if (namespace_.empty() || namespace_ == "/")
     {
@@ -552,8 +552,15 @@ namespace lwrcl
     return ns + "/" + name_;
   }
 
+  const char *Node::get_fully_qualified_name() const
+  {
+    std::call_once(fully_qualified_name_once_,
+                   [this] { fully_qualified_name_ = compute_fully_qualified_name(namespace_, name_); });
+    return fully_qualified_name_.c_str();
+  }
+
   const Node::NodeOptions &Node::get_node_options() const { return node_options_; }
-  Logger Node::get_logger() const { return Logger(name_); }
+  Logger Node::get_logger() const { return Logger(detail::node_logger_name(namespace_, name_)); }
   Clock::SharedPtr Node::get_clock() const { return clock_; }
 
   void Node::notify_spin_wakeup()
@@ -960,7 +967,7 @@ namespace lwrcl
 
   std::vector<int> Node::declare_parameter(const std::string &name, const std::vector<int> &default_value)
   {
-    return declare_parameter_impl(name, Parameter(name, default_value)).as_integer_array();
+    return declare_parameter_impl(name, Parameter(name, default_value)).as_int32_array();
   }
 
   std::vector<int64_t> Node::declare_parameter(const std::string &name, const std::vector<int64_t> &default_value)
@@ -1050,7 +1057,7 @@ namespace lwrcl
     std::lock_guard<std::mutex> lock(parameters_mutex_);
     auto it = parameters_.find(name);
     if (it == parameters_.end()) return false;
-    out = it->second.as_integer_array();
+    out = it->second.as_int32_array();
     return true;
   }
 
@@ -1113,6 +1120,7 @@ namespace lwrcl
       load_parameters(params_file_path);
     }
     load_parameter_arguments(argc, argv);
+    load_log_level_arguments(argc, argv);
   }
 
   bool ok() { return !global_stop_flag.load(std::memory_order_acquire); }

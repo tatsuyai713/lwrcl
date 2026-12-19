@@ -1,5 +1,6 @@
     struct NodeOptions
     {
+#include "core/node_options_ext.inc"
       bool use_intra_process_comms_ = false;
       bool start_parameter_services_ = true;
       bool start_parameter_event_publisher_ = true;
@@ -32,6 +33,39 @@
       }
       const std::vector<Parameter> &parameter_overrides() const { return parameter_overrides_; }
 
+      // ROS arguments of this node, as rclcpp: {"--ros-args", "-p", "name:=value", "--params-file",
+      // "file.yaml", "-r", "from:=to"}. Parameter and remapping arguments are used (see
+      // core/node_options_ext.inc); an unknown ROS argument makes the node constructor throw.
+      NodeOptions &arguments(const std::vector<std::string> &value)
+      {
+        arguments_ = value;
+        return *this;
+      }
+      const std::vector<std::string> &arguments() const { return arguments_; }
+
+      // false: the parameter file and "-p" arguments given to rclcpp::init() do not apply to this node.
+      NodeOptions &use_global_arguments(bool value) { use_global_arguments_ = value; return *this; }
+      bool use_global_arguments() const { return use_global_arguments_; }
+
+      NodeOptions &parameter_event_qos(const QoS &value)
+      {
+        parameter_event_qos_ = value;
+        return *this;
+      }
+      const QoS &parameter_event_qos() const { return parameter_event_qos_; }
+
+      // Kept for rclcpp compatibility; the /parameter_events publisher uses parameter_event_qos() only.
+      NodeOptions &parameter_event_publisher_options(const PublisherOptions &value)
+      {
+        parameter_event_publisher_options_ = value;
+        return *this;
+      }
+      const PublisherOptions &parameter_event_publisher_options() const { return parameter_event_publisher_options_; }
+
     private:
       std::vector<Parameter> parameter_overrides_;
+      std::vector<std::string> arguments_;
+      bool use_global_arguments_ = true;
+      QoS parameter_event_qos_ = ParameterEventsQoS();
+      PublisherOptions parameter_event_publisher_options_;
     };

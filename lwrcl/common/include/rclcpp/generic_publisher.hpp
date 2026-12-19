@@ -1,0 +1,6 @@
+#ifndef RCLCPP_GENERIC_PUBLISHER_HPP_
+#define RCLCPP_GENERIC_PUBLISHER_HPP_
+
+#include "rclcpp/rclcpp.hpp"
+
+#endif // RCLCPP_GENERIC_PUBLISHER_HPP_

@@ -85,10 +85,11 @@ public:
     template<class... Args> static SharedPtr make_shared(Args&&... args) {
         return std::make_shared<Node>(std::forward<Args>(args)...);
     }
-    const std::string &get_name() const { return name_; }
-    const std::string &get_namespace() const { return ns_; }
-    std::string get_fully_qualified_name() const { return resolve_topic_name(name_); }
-    Logger get_logger() const { return Logger(name_); }
+    // As rclcpp: C strings that stay valid for the life of the node.
+    const char *get_name() const { return name_.c_str(); }
+    const char *get_namespace() const { return ns_.c_str(); }
+    const char *get_fully_qualified_name() const { return fqn_.c_str(); }
+    Logger get_logger() const { return Logger(detail::node_logger_name(ns_, name_)); }
     Clock::SharedPtr get_clock() const { return clock_; }
     Time now() const { return clock_->now(); }
     template<class Rep, class Period, class Callback>
@@ -102,7 +103,7 @@ private:
     friend class core::NodeTopics<Node, Publisher, Subscription>;
     friend void spin_some(std::shared_ptr<Node>);
     unsigned id_;
-    std::string name_, ns_;
+    std::string name_, ns_, fqn_;
     pico::Endpoint token_;
     Clock::SharedPtr clock_ = std::make_shared<Clock>();
     TimerMutex entity_list_mutex_;

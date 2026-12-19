@@ -57,7 +57,7 @@ The DDS and Zenoh backends talk to ROS 2 nodes directly.
 
 ## Features
 
-- **rclcpp-compatible API**: the `rclcpp` namespace works as-is, so existing ROS 2 code ports with few changes. Logging macros such as `RCLCPP_INFO` work too.
+- **rclcpp-compatible API**: the `rclcpp` namespace works as-is, so existing ROS 2 code ports with few changes. Logging macros such as `RCLCPP_INFO` work too. Lifecycle nodes (`rclcpp_lifecycle`), actions (`rclcpp_action`), components, parameter services and clients, node interfaces, generic topics, WaitSet and callback-group executors are included; include only `rclcpp/rclcpp.hpp` (plus `rclcpp_lifecycle/...`, `rclcpp_action/...`) and the message headers. Coverage: [API specification §8](docs/api_specification.md).
 - **Interoperates with ROS 2**: the DDS and Zenoh backends communicate directly with ROS 2 nodes on the same domain.
 - **Native IPC on Linux (experimental)** can be enabled with `./build_all.sh native install`. It never falls back to DDS. Existing `rclcpp` code automatically uses shared references in one context, Unix sockets or shared memory. Native topics are host-local and cannot communicate directly with ROS 2 nodes. See the [configuration guide in Japanese](docs/common_core_ja.md).
 - [Performance](#performance) compares latency, delivery counts, CPU, memory, dependencies and file sizes.
@@ -386,6 +386,8 @@ Parameters can be given from outside in these ways, highest priority first:
 2. `--ros-args -p name:=value` on the command line
 3. `--params-file <file.yaml>` (same format as ROS 2; `/**` sets a value for every node)
 
+With the Zenoh and Native backends, the typed API (`declare_parameter<T>`, `declare_parameters`), `ParameterDescriptor` checks (read-only, ranges) and the set-parameter callbacks follow rclcpp. The other backends keep a smaller parameter API. See [docs/api_specification.md](docs/api_specification.md#41-node).
+
 ### Simulation Time (use_sim_time)
 
 A node whose `use_sim_time` parameter is `true` runs on the time published on `/clock` (`rosgraph_msgs/msg/Clock`). Use it with Gazebo or `ros2 bag play --clock`. All backends support it.
@@ -413,6 +415,16 @@ RCLCPP_WARN(node->get_logger(), "Warning");
 RCLCPP_ERROR(node->get_logger(), "Error: %d", code);
 ```
 
+All rclcpp variants (`_ONCE`, `_EXPRESSION`, `_FUNCTION`, `_SKIPFIRST`, `_THROTTLE`, `_STREAM`, …) are available. The default level is INFO, so `RCLCPP_DEBUG` prints nothing until the level is lowered:
+
+```bash
+./my_node --ros-args --log-level debug          # every logger
+./my_node --ros-args --log-level my_node:=debug # one logger
+LWRCL_LOG_LEVEL=debug ./my_node                 # default level from the environment
+```
+
+`Logger::set_level()` changes it in code. printf-style arguments must be trivially copyable: pass `std::string` as `.c_str()`.
+
 ### Executors
 
 ```cpp
@@ -422,6 +434,8 @@ executor.spin();
 ```
 
 `SingleThreadedExecutor`, `spin_some()` and `WaitSet` are also available.
+
+Callback groups (`create_callback_group`, `MutuallyExclusive` / `Reentrant`) are accepted by every factory, but each node's callbacks run one at a time, so a Reentrant group is not parallel. Executors take nodes, not groups. Graph queries (`count_publishers`, `count_subscribers`, `get_topic_names_and_types`, `get_node_names`) see the whole ROS 2 graph with Zenoh; Native and the DDS backends answer from this process. See [docs/api_specification.md](docs/api_specification.md#49-executors).
 
 ---
 
@@ -857,7 +871,7 @@ Three clean Release builds of the wrapper target with two jobs. Configuration, I
 | lwrcl Zenoh | 3.71 | 3.70–3.75 |
 | Adaptive AUTOSAR (iceoryx) | 3.88 | 3.86–3.88 |
 
-The common directory contains 6,692 lines. Counts include C/C++ sources, headers and include fragments, with comments and blank lines.
+The common directory contains 6,692 lines. Counts include C/C++ sources, headers and include fragments, with comments and blank lines. These line counts were taken at commit 2433980; later changes (the rclcpp compatibility work) are not included.
 
 | Backend | Backend-specific lines | Including shared code |
 |---|---:|---:|
@@ -889,7 +903,10 @@ The common directory contains 6,692 lines. Counts include C/C++ sources, headers
 | Parameter files (YAML), `--ros-args -p` | ✅ | ✅ |
 | Time / Duration / Clock / Rate | ✅ | ✅ |
 | Simulation time (`use_sim_time`, `/clock`) | ✅ | ✅ |
-| Logging (`RCLCPP_DEBUG` to `RCLCPP_ERROR`) | ✅ | ✅ |
+| Parameter callbacks and descriptors (read-only, ranges) | ✅ (Zenoh, Native) | ✅ |
+| Callback groups | ⚠️ accepted; callbacks of a node run one at a time (Reentrant is not parallel) | ✅ |
+| Graph queries (`count_publishers`, `get_topic_names_and_types`, …) | ⚠️ Zenoh full; Native and DDS from this process | ✅ |
+| Logging (all `RCLCPP_*` variants, levels, `--log-level`) | ✅ | ✅ |
 | Serialization / deserialization | ✅ | ✅ |
 | Loaned messages (zero copy) | ⚠️ depends on the backend, type and transport | ✅ |
 | Intra-process communication | ✅ (shared references with Native) | ✅ |
@@ -898,6 +915,9 @@ The common directory contains 6,692 lines. Counts include C/C++ sources, headers
 | Actions | ❌ | ✅ |
 | Components | ❌ | ✅ |
 | Topic statistics | ❌ | ✅ |
+
+The rclcpp conformance test (`test/src/test_rclcpp_conformance.cpp`) builds the same source against
+rclcpp and LWRCL; see [docs/api_specification.md](docs/api_specification.md#8-rclcpp-conformance).
 
 ---
 

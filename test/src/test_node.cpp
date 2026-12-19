@@ -18,7 +18,7 @@ protected:
 TEST_F(NodeTest, MakeSharedWithName) {
   auto node = rclcpp::Node::make_shared("my_node");
   ASSERT_TRUE(node != nullptr);
-  EXPECT_EQ(node->get_name(), "my_node");
+  EXPECT_STREQ(node->get_name(), "my_node");
 }
 
 TEST_F(NodeTest, GetClock) {
@@ -36,7 +36,7 @@ TEST_F(NodeTest, GetLogger) {
   // Should not throw
   auto logger = node->get_logger();
   // Test log call - just make sure it doesn't crash
-  RCLCPP_INFO(logger, "gtest info log from node '%s'", node->get_name().c_str());
+  RCLCPP_INFO(logger, "gtest info log from node '%s'", node->get_name());
 }
 
 TEST_F(NodeTest, NodeShutdown) {

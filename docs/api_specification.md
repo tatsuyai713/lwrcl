@@ -24,7 +24,8 @@ outside the Zephyr API subset.
 ### 3.1 Lifecycle
 
 - `void init(int argc, char *argv[])`
-  - Initializes runtime and optional parameter-file loading.
+  - Initializes runtime and optional parameter-file loading, and applies
+    `--ros-args --log-level [name:=]level`.
 - `bool ok()`
   - Returns `true` while global runtime is active.
 - `void shutdown()`
@@ -62,28 +63,55 @@ Construction:
 Getters:
 
 - `get_participant()`
-- `get_name()`
-- `get_namespace()`
-- `get_fully_qualified_name()`
+- `get_name()`, `get_namespace()`, `get_fully_qualified_name()`: `const char *`, as in rclcpp,
+  valid for the life of the node (`std::string(node->get_name())` works with old and new LWRCL)
 - `get_node_options()`
-- `get_logger()`
-- `get_clock()`
+- `get_logger()`: named as rcl names node loggers (`/ns/node` gives `ns.node`)
+- `get_clock()`, `now()`
 
 Communication factories:
 
-- `create_publisher<T>(topic, depth|QoS)`
-- `create_subscription<T>(topic, depth|QoS, callback)`
-- `create_service<T>(service_name, callback)`
-- `create_client<T>(service_name)`
-- `create_timer(period, callback)`
-- `create_wall_timer(period, callback)`
+- `create_publisher<T>(topic, depth|QoS[, PublisherOptions])`
+- `create_subscription<T>(topic, depth|QoS, callback[, SubscriptionOptions])`; callbacks take
+  `SharedPtr`, `ConstSharedPtr`, `const T &` or `UniquePtr`, each optionally followed by
+  `const MessageInfo &`
+- `create_service<T>(service_name, callback[, qos, group])`; callbacks take `(request, response)`
+  or `(shared_ptr<rmw_request_id_t>, request, response)`
+- `create_client<T>(service_name[, qos, group])`
+- `create_timer(period, callback[, group])`, `create_wall_timer(period, callback[, group, autostart])`;
+  callbacks take `()` or `(TimerBase &)`
+- `create_callback_group(CallbackGroupType)` (see 4.9)
+
+Graph queries (Zenoh, Native and the DDS fallback):
+
+- `count_publishers(topic)`, `count_subscribers(topic)`; Zenoh also `count_services(name)` and
+  `count_clients(name)`
+- `get_topic_names_and_types()`, `get_node_names()`
+- Zenoh reads the ROS 2 liveliness graph (interoperates with `rmw_zenoh_cpp`). Native IPC has no
+  graph: counts include other processes only for topic/type pairs this process also uses, and the
+  name lists cover this process. The DDS backends answer from this process's entities, with the
+  matched counts of local publishers for `count_subscribers`.
 
 Parameter operations:
 
-- `declare_parameter(name, default_value)` for bool/int/double/string/arrays
-- `get_parameter(name)` and typed `get_parameter(name, out)`
-- `set_parameters(vector<Parameter>)`
-- `set_parameters(vector<shared_ptr<ParameterBase>>)`
+Zenoh and Native follow rclcpp (the other backends keep the earlier, smaller API):
+
+- `declare_parameters<T>(namespace, {name: default, ...})` (declares `namespace.name`, as rclcpp)
+- `declare_parameter(name, default[, descriptor, ignore_override])` and the typed
+  `declare_parameter<T>(name, default)` / `declare_parameter<T>(name)` (the latter throws
+  `UninitializedStaticallyTypedParameterException` without an override); declaring twice throws
+  `ParameterAlreadyDeclaredException`
+- `get_parameter(name)` (throws `ParameterNotDeclaredException`), `get_parameter(name, T &)`,
+  `get_parameter(name, Parameter &)`, `get_parameter_or(name, T &, default)`,
+  `get_parameter_or(name, default)`, `get_parameters(...)`, `has_parameter`, `list_parameters`,
+  `undeclare_parameter` (dynamically typed parameters only)
+- `set_parameter`, `set_parameters`, `set_parameters_atomically` return
+  `rcl_interfaces::msg::SetParametersResult`; statically typed parameters keep their type, and
+  `ParameterDescriptor` `read_only`, `dynamic_typing` and the first integer/floating point range
+  (without step) are enforced
+- `add_on_set_parameters_callback`, `add_pre_set_parameters_callback`,
+  `add_post_set_parameters_callback` return handles (`node_interfaces::...CallbackHandle::SharedPtr`);
+  `remove_*` with the handle
 
 Node runtime:
 
@@ -179,8 +207,11 @@ Type: `template <typename T> class Client`
 
 Key methods:
 
-- `SharedFuture async_send_request(SharedRequest request)`
-- `wait_for_service(timeout)`
+- `SharedFuture async_send_request(SharedRequest request)` (a `std::shared_future`, so `get()` may
+  be called repeatedly; rclcpp's `FutureAndRequestId` allows one `get()`)
+- `async_send_request(request, callback)`; the callback gets the ready future. Native runs it on the
+  node's spin thread; Zenoh runs it on the reply thread.
+- `wait_for_service(timeout)`, `service_is_ready()`
 - `stop()`
 
 ## 4.9 Executors
@@ -188,22 +219,36 @@ Key methods:
 `lwrcl::executors::SingleThreadedExecutor`:
 
 - `add_node`, `remove_node`, `spin`, `spin_some`, `cancel`, `clear`
+- Zenoh/Native also: constructor with `ExecutorOptions`, `spin_once`, `spin_all`,
+  `spin_until_future_complete(future, timeout)`; `spin_once(timeout)` and `spin_all(max_duration)`
+  ignore their argument and run one `spin_some()` (rclcpp waits up to the timeout)
 
 `lwrcl::executors::MultiThreadedExecutor`:
 
 - `add_node`, `remove_node`, `spin`, `spin_some`, `cancel`, `clear`
 - `get_number_of_threads()`
+- Zenoh/Native also: `MultiThreadedExecutor(ExecutorOptions, threads)` and the members above
+
+Callback groups (`CallbackGroupType::MutuallyExclusive` / `Reentrant`) are accepted by every
+factory and by `SubscriptionOptions::callback_group`. Each node's callbacks run one at a time, so a
+MutuallyExclusive group never runs two callbacks at once; a Reentrant group is also serialized
+(rclcpp may run it in parallel). Executors take nodes, not groups (`add_callback_group` is absent).
 
 ## 4.10 Timer and Time API
 
 `TimerBase`:
 
 - `start()`, `stop()`, `cancel()`, `reset()`
-- `is_canceled()`, `is_ready()`, `get_period()`
+- `is_canceled()`, `is_ready()`, `get_period()`, `time_until_trigger()`, `is_steady()`
+- `get_clock()` returns `Clock::SharedPtr`
 
 Time primitives:
 
-- `Time`, `Duration`, `Clock`
+- `Time(int32_t sec, uint32_t nsec, rcl_clock_type_t = RCL_SYSTEM_TIME)`,
+  `Time(int64_t ns, rcl_clock_type_t = RCL_SYSTEM_TIME)`, `Time(builtin_interfaces::msg::Time,
+  clock = RCL_ROS_TIME)`, `get_clock_type()`; `RCL_ROS_TIME`, `RCL_SYSTEM_TIME`, `RCL_STEADY_TIME`
+- `Duration` (`from_seconds`, `from_nanoseconds`, `to_chrono`, arithmetic, conversion to and from
+  `builtin_interfaces::msg::Duration`), `Clock(rcl_clock_type_t)`
 - `Rate`, `WallRate`
 
 ## 4.11 Parameter Types
@@ -215,14 +260,15 @@ Time primitives:
 
 `Parameter` constructors support:
 
-- bool, int, double, string, char*
-- bool/int/double/string arrays
-- byte array
+- bool, any integer or floating point type, string, char*
+- vectors of those, byte array
 
-Typed conversion API:
+Typed conversion API (as rclcpp, a wrong type throws `ParameterTypeException`):
 
 - `as_bool()`, `as_int()`, `as_double()`, `as_string()`
-- `as_bool_array()`, `as_integer_array()`, `as_double_array()`, `as_string_array()`, `as_byte_array()`
+- `as_bool_array()`, `as_integer_array()` (`std::vector<int64_t>`), `as_double_array()`,
+  `as_string_array()`, `as_byte_array()`; LWRCL also has `as_int32_array()`
+- `get_type()` (`ParameterType`), `get_type_name()`, `get_value<T>()`, `value_to_string()`
 
 ## 4.12 QoS API
 
@@ -236,6 +282,7 @@ Core classes and types:
 Preset QoS classes:
 
 - `SensorDataQoS`
+- `ClockQoS` (keep last 1, best effort; used for `/clock`)
 - `SystemDefaultsQoS`
 - `ServicesQoS`
 - `ParametersQoS`
@@ -253,20 +300,30 @@ Preset QoS classes:
 
 ## 4.13 Logging
 
-- `Logger` class with `log(level, format, ...)`
+- `Logger` class with `log(level, format, ...)`, `get_name()`, `get_child(suffix)`,
+  `set_level(Logger::Level)`, `get_effective_level()`
 - `log(level, format, ...)` global helper
+- Levels: default INFO (DEBUG hidden), changed with `LWRCL_LOG_LEVEL=debug|info|warn|error|fatal`,
+  `--ros-args --log-level [name:=]level` or `Logger::set_level`; child loggers (`a.b`) inherit
 - Macros:
-  - `LWRCL_DEBUG/INFO/WARN/ERROR`
-  - `RCLCPP_DEBUG/INFO/WARN/ERROR`
-  - simplified `_THROTTLE` and `_ONCE` macro variants in compatibility headers
+  - `LWRCL_DEBUG/INFO/WARN/ERROR` (DDS, Zenoh, vsomeip and Adaptive AUTOSAR headers; absent with
+    Native, which has only the `RCLCPP_*` macros)
+  - `RCLCPP_{DEBUG,INFO,WARN,ERROR,FATAL}` with every rclcpp variant: `_ONCE`, `_EXPRESSION`,
+    `_FUNCTION`, `_SKIPFIRST`, `_THROTTLE`, `_SKIPFIRST_THROTTLE` and the `_STREAM` forms
+  - Arguments are not evaluated below the level. printf arguments must be trivially copyable
+    (scalars, pointers and similar): a `std::string` passed to `%s` is a compile error (pass `.c_str()`)
 
 ## 5. Compatibility Layer (`rclcpp`)
 
 `rclcpp/rclcpp.hpp` provides:
 
-- Type aliases to `lwrcl` classes (Node, QoS, Publisher, Subscription, Client, Service, Executor, etc.)
+- Type aliases to `lwrcl` classes (Node, QoS, Publisher, Subscription, Client, Service, Executor,
+  CallbackGroup, PublisherOptions, SubscriptionOptions, ExecutorOptions, SubscriptionBase,
+  PublisherBase, ServiceBase, ClientBase, ParameterType, `exceptions`, `node_interfaces`, etc.)
 - Wrapper functions:
-  - `rclcpp::init`, `ok`, `spin`, `spin_some`, `shutdown`, `sleep_for`, `spin_until_future_complete`
+  - `rclcpp::init`, `ok`, `spin`, `spin_some`, `shutdown`, `sleep_for`, `spin_until_future_complete`,
+    `remove_ros_arguments`
+- `RCLCPP_SMART_PTR_DEFINITIONS` and related macros
 
 ## 6. Error and Exception Behavior
 
@@ -287,3 +344,46 @@ Errors are primarily reported via `std::runtime_error`.
   - QoS enforcement capabilities
   - transport-level discovery and subscription counting behavior
 
+## 8. rclcpp Conformance
+
+`test/src/test_rclcpp_conformance.cpp` is one source that builds against real rclcpp (ROS 2
+Jazzy) and against LWRCL. It runs in the Zenoh gtest build (`test_rclcpp_conformance`) and, for
+Zenoh and Native, from the robot SDK (`sdk/tests/rclcpp_conformance/run.sh`). It covers init/ok/
+shutdown, node names and logger names, a derived node with `std::bind` callbacks, every logging
+macro variant and logger levels, parameters (typed declare, get/set forms, descriptors, callbacks,
+exceptions), QoS (KeepLast/KeepAll, reliable/best effort, transient local, SensorDataQoS),
+publishing (`const T &`, `unique_ptr`, loaned), all subscription callback forms with and without
+`MessageInfo`, graph queries, timers, services and clients, Time/Duration/Clock/Rate,
+Serialization, single- and multi-threaded executors and callback groups.
+
+The per-area programs in `test/src/rclcpp_conformance/*.cpp` extend this; each one also passes
+against real rclcpp Jazzy. `run.sh` additionally runs `interop_*.sh` against real ROS 2 nodes
+(rmw_zenoh_cpp) on a private router.
+
+### Coverage (Zenoh and Native; other backends unchanged unless noted)
+
+| Area (header) | Zenoh | Native | Interop with ROS 2 (Zenoh) | Notes |
+|---|---|---|---|---|
+| Context, InitOptions, contexts, `ok(ctx)`, `shutdown(ctx, reason)`, `on_shutdown`, signal handler API (`rclcpp/context.hpp`) | yes | yes | n/a | one graph per process: `NodeOptions::context()` is not provided |
+| `rmw_get_implementation_identifier()` (`rmw/rmw.h`) | `rmw_zenoh_cpp` | `rmw_lwrcl_native` | n/a | other backends `rmw_lwrcl_<backend>` |
+| Lifecycle (`rclcpp_lifecycle/*`) | yes | yes | `ros2 lifecycle` | LifecyclePublisher does not convert to `rclcpp::Publisher` |
+| Actions (`rclcpp_action/*`) | yes | yes | `ros2 action`, rclpy client/server | needs generated action umbrella types (data_types generator); client callbacks run on the reply thread |
+| Parameter services, `/parameter_events`, Async/SyncParametersClient, ParameterEventHandler, ParameterValue, overrides, `allow_undeclared_parameters` | yes | yes (one internal multiplexed service; not ROS 2 visible) | `ros2 param` | a double parameter still accepts an integer value |
+| Node interfaces, `NodeInterfaces`, free `create_*` functions | yes | yes | n/a | time_source/waitables/type_descriptions interfaces are empty |
+| Components (`rclcpp_components/*`) | static + dlopen | static + dlopen | no | ComponentManager services need composition_interfaces (not in the message set) |
+| Sub-nodes, `~/` names, remapping (`-r`, `__ns`, `__node`) | yes | yes | n/a | a sub-node is listed as a separate node |
+| Graph API (`get_*_names_and_types*`, `get_*_info_by_topic`, `count_*`, `wait_for_graph_change`) | yes | process-local | `ros2 node/topic/service` | |
+| Clock jump callbacks, TimeSource, Time/Duration exceptions | yes | yes | n/a | |
+| QoS builder set, profiles, `rmw_qos_profile_*`, `qos_check_compatible` | yes | yes | yes | |
+| `rclcpp::exceptions::*` | yes | yes | n/a | |
+| Executors: callback groups on executors, parallel Reentrant groups, real `spin_once/spin_some/spin_all` timeouts, Static/Events executor names | yes | yes | n/a | Static and Events executors are aliases of SingleThreadedExecutor |
+| `rclcpp::WaitSet` family, GuardCondition | yes | yes | n/a | subscriptions polled every 1 ms; clients/services never ready |
+| Client `FutureAndRequestId` and variants, `remove_pending_request`, `prune_*`, deferred service responses | yes | yes | yes | services ignore callback groups |
+| Generic publishers/subscriptions, SerializedMessage callbacks, `publish(SerializedMessage)` | yes | typed SerializedMessage only; generic throws | `ros2 topic echo/pub` | |
+| `wait_for_message` | yes | yes | n/a | polls `take()` every 1 ms |
+| QoS event callbacks, topic statistics, qos overriding options | accepted, never fire | same | n/a | |
+| Not provided | | | | `create_generic_client`, `TypeAdapter`, content filters, logger/type-description services, `sleep_for(duration, context)`, `spin_*` with a base interface + future |
+
+Other differences: Native `transient_local` replays only within the process; the DDS, vsomeip
+and Adaptive AUTOSAR backends keep their simpler parameter implementations and do not have the
+areas above unless noted.

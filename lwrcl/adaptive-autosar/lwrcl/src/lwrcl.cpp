@@ -25,8 +25,9 @@ namespace lwrcl
 
   namespace
   {
-    std::mutex g_active_nodes_mutex;
-    std::vector<Node *> g_active_nodes;
+    // Never destroyed: ~Node() of a node that outlives main() still unregisters here.
+    std::mutex &g_active_nodes_mutex = *new std::mutex();
+    std::vector<Node *> &g_active_nodes = *new std::vector<Node *>();
 
     void register_active_node(Node *node)
     {
@@ -144,7 +145,7 @@ namespace lwrcl
             else if constexpr (std::is_same_v<T, double>) return param_it->second.as_double();
             else if constexpr (std::is_same_v<T, std::string>) return param_it->second.as_string();
             else if constexpr (std::is_same_v<T, std::vector<bool>>) return param_it->second.as_bool_array();
-            else if constexpr (std::is_same_v<T, std::vector<int>>) return param_it->second.as_integer_array();
+            else if constexpr (std::is_same_v<T, std::vector<int>>) return param_it->second.as_int32_array();
             else if constexpr (std::is_same_v<T, std::vector<double>>) return param_it->second.as_double_array();
             else if constexpr (std::is_same_v<T, std::vector<std::string>>) return param_it->second.as_string_array();
             else if constexpr (std::is_same_v<T, std::vector<uint8_t>>) return param_it->second.as_byte_array();
@@ -166,8 +167,7 @@ namespace lwrcl
   {
     if (signal == SIGINT || signal == SIGTERM)
     {
-      static const char message[] = "SIGINT/SIGTERM received, shutting down...\n";
-      (void)::write(STDERR_FILENO, message, sizeof(message) - 1);
+      // Quiet like rclcpp: no console line on SIGINT/SIGTERM.
       global_stop_flag.store(true);
       s_signal_status = signal;
     }
@@ -524,10 +524,10 @@ namespace lwrcl
   }
 
   std::shared_ptr<AutosarDomainParticipant> Node::get_participant() const { return participant_; }
-  const std::string &Node::get_name() const { return name_; }
-  const std::string &Node::get_namespace() const { return namespace_; }
+  const char *Node::get_name() const { return name_.c_str(); }
+  const char *Node::get_namespace() const { return namespace_.c_str(); }
 
-  std::string Node::get_fully_qualified_name() const
+  static std::string compute_fully_qualified_name(const std::string &namespace_, const std::string &name_)
   {
     if (namespace_.empty() || namespace_ == "/")
     {
@@ -545,8 +545,15 @@ namespace lwrcl
     return ns + "/" + name_;
   }
 
+  const char *Node::get_fully_qualified_name() const
+  {
+    std::call_once(fully_qualified_name_once_,
+                   [this] { fully_qualified_name_ = compute_fully_qualified_name(namespace_, name_); });
+    return fully_qualified_name_.c_str();
+  }
+
   const Node::NodeOptions &Node::get_node_options() const { return node_options_; }
-  Logger Node::get_logger() const { return Logger(name_); }
+  Logger Node::get_logger() const { return Logger(detail::node_logger_name(namespace_, name_)); }
 
   void Node::spin()
   {
@@ -1070,6 +1077,7 @@ namespace lwrcl
       load_parameters(params_file_path);
     }
     load_parameter_arguments(argc, argv);
+    load_log_level_arguments(argc, argv);
   }
 
   bool ok() { return !global_stop_flag.load(); }

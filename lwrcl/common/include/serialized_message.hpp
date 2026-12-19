@@ -7,11 +7,21 @@
 
 namespace lwrcl
 {
+  // rcl_serialized_message_t (rcutils_uint8_array_t): buffer_length / buffer_capacity are rcl's names
+  // of length / capacity (the same storage).
   struct lwrcl_serialized_message_t
   {
     char *buffer;
-    size_t length;   // actual data size
-    size_t capacity; // allocated buffer size
+    union
+    {
+      size_t length; // actual data size
+      size_t buffer_length;
+    };
+    union
+    {
+      size_t capacity; // allocated buffer size
+      size_t buffer_capacity;
+    };
   };
 
   class SerializedMessage
@@ -235,10 +245,15 @@ namespace lwrcl
       return out;
     }
 
+    // rclcpp's name of release_lwrcl_serialized_message(): the caller owns the returned buffer.
+    lwrcl_serialized_message_t release_rcl_serialized_message() { return release_lwrcl_serialized_message(); }
+
   private:
     lwrcl_serialized_message_t data_;
     std::unique_ptr<char[]> owned_buffer_;
   };
 } // namespace lwrcl
+
+using rcl_serialized_message_t = lwrcl::lwrcl_serialized_message_t;
 
 #endif // LWRCL_SERIALIZED_MESSAGE_HPP_

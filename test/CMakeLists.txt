@@ -382,6 +382,31 @@ add_lwrcl_test(test_qos_presets           src/test_qos_presets.cpp)
 # Simulation time: use_sim_time + /clock
 add_lwrcl_test(test_sim_time              src/test_sim_time.cpp)
 
+# rclcpp API conformance (the same source also builds against real rclcpp)
+if(DDS_BACKEND STREQUAL "zenoh")
+    add_lwrcl_test(test_rclcpp_conformance src/test_rclcpp_conformance.cpp)
+    target_link_libraries(test_rclcpp_conformance PRIVATE std_srvs rcl_interfaces)
+    # rclcpp parameter services, /parameter_events, parameter clients and event handler
+    add_lwrcl_test(test_parameter_services src/test_parameter_services.cpp)
+    target_link_libraries(test_parameter_services PRIVATE rcl_interfaces)
+    # rclcpp_lifecycle (header-only LifecycleNode; lifecycle_msgs types)
+    add_lwrcl_test(test_lifecycle src/test_lifecycle.cpp)
+    target_link_libraries(test_lifecycle PRIVATE lifecycle_msgs)
+    # rclcpp_action (header-only; action_msgs/example_interfaces types) and deferred service responses
+    add_lwrcl_test(test_action src/test_action.cpp)
+    target_link_libraries(test_action PRIVATE std_srvs action_msgs example_interfaces unique_identifier_msgs)
+    # Node interfaces, sub-nodes, rclcpp_components (a component library loaded with dlopen)
+    add_library(test_component_lib MODULE src/test_component_lib.cpp)
+    target_link_libraries(test_component_lib PRIVATE ${DDS_LIBRARIES} ${COMMON_MESSAGE_LIBS} lwrcl)
+    add_lwrcl_test(test_node_interfaces src/test_node_interfaces.cpp)
+    target_link_libraries(test_node_interfaces PRIVATE lifecycle_msgs ${CMAKE_DL_LIBS})
+    target_compile_definitions(test_node_interfaces PRIVATE LWRCL_TEST_COMPONENT_LIB="$<TARGET_FILE:test_component_lib>")
+    add_dependencies(test_node_interfaces test_component_lib)
+    # Executors, callback groups, WaitSet, client futures and generic topics
+    add_lwrcl_test(test_rclcpp_executor_features src/test_rclcpp_executor_features.cpp)
+    target_link_libraries(test_rclcpp_executor_features PRIVATE std_srvs)
+endif()
+
 # ============================================================================
 # Backend transport fast-path tests
 # ============================================================================

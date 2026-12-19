@@ -1,10 +1,12 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <iterator>
 #include <mutex>
 #include <vector>
+#include "core/callback_group.hpp"
 
 namespace lwrcl::core
 {
@@ -30,7 +32,10 @@ namespace lwrcl::core
           std::lock_guard<std::mutex> lock(mutex);
           timers.assign(list.begin(), list.end());
         }
-        wait_for_events(timeout(timers));
+        auto wait = timeout(timers);
+        // MultiThreadedExecutor: retry soon after a callback was skipped for a busy group.
+        if (::lwrcl::detail::take_skipped_flag()) wait = std::min<decltype(wait)>(wait, std::chrono::milliseconds(1));
+        wait_for_events(wait);
         if (!running()) break;
         dispatch_pending();
         for (const auto &timer : timers) timer->execute_if_ready();
