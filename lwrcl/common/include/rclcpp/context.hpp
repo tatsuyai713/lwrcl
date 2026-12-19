@@ -12,9 +12,15 @@
 //   signal handler only stops spinning (rclcpp::ok() becomes false at once), the callbacks then run
 //   in the next rclcpp::shutdown() call, not on a signal thread.
 // - Other contexts (std::make_shared<rclcpp::Context>()) have their own init/shutdown state, init
-//   options and callbacks. LWRCL has one communication graph per process: nodes do not take a
-//   context (NodeOptions::context() is not provided, so passing one is a compile error rather than a
-//   silently ignored setting), and get_domain_id() reports the domain id the options name.
+//   options and callbacks. A node given one (NodeOptions().context(context)) joins the domain its
+//   init options name (InitOptions::set_domain_id, else ROS_DOMAIN_ID), as one context per domain in
+//   rclcpp (domain_bridge). An enclave in the context's init() arguments
+//   ("--ros-args --enclave <name>") names a Native IPC graph: in a Zenoh program such nodes use
+//   Native IPC instead of Zenoh (one process on both graphs, e.g. a bridge); in a Native program the
+//   enclave chooses the graph. "/" is the graph the middleware configuration names (LWRCL_NATIVE_CONFIG,
+//   LWRCL_IPC_DIR, as for a Native program); another name is the base path of the graph's
+//   directory. Either way the directory ends in "-<domain id>". Shutting such a context down does
+//   not stop its nodes' executors (rclcpp::shutdown() and Executor::cancel() do).
 // - shutdown() returns false if the context was already shut down by a shutdown() call.
 #ifndef RCLCPP_HPP_
 #include "rclcpp/rclcpp.hpp"  // includes this header after the LWRCL runtime it needs
@@ -120,6 +126,15 @@ namespace rclcpp
       std::lock_guard<std::mutex> lock(mutex_);
       if (valid_) throw ContextAlreadyInitialized();
       init_options_ = init_options;
+      // rcl's "--ros-args --enclave <name>" / "-e <name>": kept for the nodes of this context.
+      enclave_.clear();
+      if (argc > 0 && argv)
+      {
+        std::vector<std::string> args;
+        for (int i = 0; i < argc; ++i)
+          if (argv[i]) args.emplace_back(argv[i]);
+        enclave_ = ::lwrcl::core::parse_ros_arguments(args, true).enclave;
+      }
       valid_ = true;
       shutdown_called_ = false;
       shutdown_reason_.clear();
@@ -215,6 +230,10 @@ namespace rclcpp
       sleep_cv_.notify_all();
     }
 
+    // LWRCL: what NodeOptions::context() hands to the node (see lwrcl::detail::ContextGraph).
+    ::lwrcl::detail::ContextGraph lwrcl_context_graph() const;
+    static std::shared_ptr<Context> lwrcl_global_default_context();
+
   protected:
     // The default context also stops the LWRCL runtime.
     virtual void shutdown_transport() {}
@@ -252,6 +271,7 @@ namespace rclcpp
     }
 
     InitOptions init_options_;
+    std::string enclave_;
     std::string shutdown_reason_;
     Callbacks on_shutdown_callbacks_;
     Callbacks pre_shutdown_callbacks_;
@@ -293,6 +313,22 @@ namespace rclcpp
       return context;
     }
   } // namespace contexts
+
+  inline std::shared_ptr<Context> Context::lwrcl_global_default_context()
+  {
+    return contexts::get_global_default_context();
+  }
+
+  inline ::lwrcl::detail::ContextGraph Context::lwrcl_context_graph() const
+  {
+    ::lwrcl::detail::ContextGraph graph;
+    graph.own = this != contexts::get_global_default_context().get();
+    std::lock_guard<std::mutex> lock(mutex_);
+    graph.valid = valid_;
+    graph.domain_id = init_options_.get_domain_id();
+    graph.enclave = enclave_;
+    return graph;
+  }
 
   enum class SignalHandlerOptions
   {

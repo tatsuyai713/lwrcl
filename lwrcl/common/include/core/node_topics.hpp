@@ -27,6 +27,17 @@ namespace lwrcl::core
     {
     };
 
+    // Nodes that may be on a Native IPC graph (the Zenoh Node, see core/native_graph.hpp).
+    template <class Node, class = void>
+    struct has_native_graph : std::false_type
+    {
+    };
+    template <class Node>
+    struct has_native_graph<Node, std::void_t<decltype(std::declval<const Node &>().lwrcl_native_graph())>>
+        : std::true_type
+    {
+    };
+
     template <class Node, class = void>
     struct has_fully_qualified_name : std::false_type
     {
@@ -156,6 +167,16 @@ namespace lwrcl::core
     std::shared_ptr<Subscription<T>> create_subscription(
         const std::string &topic, const QoS &qos, CallbackT &&callback_function, Args &&...args)
     {
+      if constexpr (detail::has_native_graph<Node>::value &&
+                    !::lwrcl::detail::serialized_callback_v<std::decay_t<CallbackT>>)
+      {
+        // A node on a Native IPC graph: the Native subscription takes the callback as it is.
+        auto &self = static_cast<Node &>(*this);
+        auto &node = ::lwrcl::detail::entity_owner(self);
+        if (node.lwrcl_native_graph())
+          return self.template lwrcl_native_subscription<T>(topic, qos, std::forward<CallbackT>(callback_function),
+                                                            ::lwrcl::detail::group_of(args...));
+      }
       auto callback = ::lwrcl::detail::make_subscription_callback<T>(std::forward<CallbackT>(callback_function));
       auto group = ::lwrcl::detail::group_of(args...);
       if (!group) return create_subscription<T>(topic, qos, std::move(callback));

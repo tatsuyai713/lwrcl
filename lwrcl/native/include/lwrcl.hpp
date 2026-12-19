@@ -98,15 +98,23 @@ namespace lwrcl
     friend class core::NodeEntities<Node, Service, Client>;
     using Graph = lwrcl::native::Context;
 
-    static std::shared_ptr<Graph> context(int domain)
+    // enclave: "/" the graph of the middleware configuration, else the base path of the graph's
+    // directory (NodeOptions::context() with "--ros-args --enclave <name>", see rclcpp/context.hpp).
+    static std::shared_ptr<Graph> context(int domain, const std::string &enclave = "/")
     {
       static std::mutex mutex;
-      static std::map<int, std::weak_ptr<Graph>> graphs;
+      static std::map<std::pair<int, std::string>, std::weak_ptr<Graph>> graphs;
       std::lock_guard<std::mutex> lock(mutex);
-      if (auto graph = graphs[domain].lock()) return graph;
+      if (auto graph = graphs[{domain, enclave}].lock()) return graph;
       std::shared_ptr<Graph> graph;
       const auto suffix = "-" + std::to_string(domain);
-      if (auto file = std::getenv("LWRCL_NATIVE_CONFIG"))
+      if (enclave != "/")
+      {
+        if (enclave.empty() || enclave.front() != '/')
+          throw std::invalid_argument("Native IPC enclave must be absolute: " + enclave);
+        graph = std::make_shared<Graph>(enclave + suffix);
+      }
+      else if (auto file = std::getenv("LWRCL_NATIVE_CONFIG"))
       {
         auto config = YAML::LoadFile(file);
         auto dir = config["lwrcl"]["ipc_directory"];
@@ -119,12 +127,13 @@ namespace lwrcl
         std::string path = dir ? dir : "/tmp/lwrcl-" + std::to_string(geteuid());
         graph = std::make_shared<Graph>(path + suffix);
       }
-      graphs[domain] = graph;
+      graphs[{domain, enclave}] = graph;
       return graph;
     }
 
 
     int domain_;
+    std::string enclave_;
     std::shared_ptr<native::Node> transport_;
     // As rclcpp: validated, expanded ("~/x", "{node}", relative names, sub-namespace) and remapped.
     std::string resolve(const std::string &name, bool is_service = false) const

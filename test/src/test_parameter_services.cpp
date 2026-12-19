@@ -1,5 +1,5 @@
-// rclcpp parameter infrastructure on LWRCL (Zenoh): the wire types serialize as the generated
-// rcl_interfaces classes, the parameter services answer Sync/AsyncParametersClient, changes reach
+// rclcpp parameter infrastructure on LWRCL (Zenoh): the generated rcl_interfaces classes carry
+// Jazzy's type hashes, the parameter services answer Sync/AsyncParametersClient, changes reach
 // ParameterEventHandler, and undeclared parameters follow rclcpp (allow_undeclared_parameters).
 #include <gtest/gtest.h>
 
@@ -9,7 +9,12 @@
 
 #include "rclcpp/rclcpp.hpp"
 #include "rcl_interfaces/msg/parameter_event.hpp"
+#include "rcl_interfaces/srv/describe_parameters.hpp"
+#include "rcl_interfaces/srv/get_parameter_types.hpp"
 #include "rcl_interfaces/srv/get_parameters.hpp"
+#include "rcl_interfaces/srv/list_parameters.hpp"
+#include "rcl_interfaces/srv/set_parameters.hpp"
+#include "rcl_interfaces/srv/set_parameters_atomically.hpp"
 #include "core/parameter_msg.hpp"
 
 using namespace std::chrono_literals;
@@ -21,27 +26,26 @@ protected:
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 };
 
-TEST_F(ParameterServicesTest, WireTypesMatchGeneratedTypes)
+TEST_F(ParameterServicesTest, GeneratedTypesHaveJazzyTypeHashes)
 {
-  lwrcl::parameter_wire::ParameterEvent wire;
-  wire.node = "/n";
-  wire.stamp.sec = 3;
-  wire.changed_parameters.push_back(lwrcl::parameter_msg::parameter_to_msg<lwrcl::parameter_wire::Parameter>(
-      rclcpp::Parameter("v", std::vector<std::string>{"a", "b"})));
-  auto bytes = lwrcl::Serialization<lwrcl::parameter_wire::ParameterEvent>::serialize_to_vector(wire);
-  rcl_interfaces::msg::ParameterEvent generated;
-  lwrcl::Serialization<rcl_interfaces::msg::ParameterEvent>::deserialize_from_buffer(bytes.data(), bytes.size(), &generated);
-  ASSERT_EQ(generated.changed_parameters.size(), 1u);
-  EXPECT_EQ(generated.changed_parameters[0].value.string_array_value[1], "b");
-  EXPECT_EQ(lwrcl::Serialization<rcl_interfaces::msg::ParameterEvent>::serialize_to_vector(generated), bytes);
-  lwrcl::parameter_wire::register_type_hashes();
-  // The hash LWRCL registers for the wire type is the one computed from the generated type.
-  EXPECT_EQ(lwrcl::zenoh_compat::get_type_hash<lwrcl::parameter_wire::ParameterEvent>(),
-            lwrcl::zenoh_compat::get_type_hash<rcl_interfaces::msg::ParameterEvent>());
-  EXPECT_EQ((lwrcl::zenoh_compat::get_service_type_hash<lwrcl::parameter_wire::GetParameters_Request,
-                                                        lwrcl::parameter_wire::GetParameters_Response>()),
-            (lwrcl::zenoh_compat::get_service_type_hash<rcl_interfaces::srv::GetParameters_Request,
-                                                        rcl_interfaces::srv::GetParameters_Response>()));
+  // The parameter services and /parameter_events use the generated rcl_interfaces classes; the hashes
+  // computed from them must be ROS 2 Jazzy's (rcl_interfaces/**/*.json) for rmw_zenoh_cpp peers to match.
+  using namespace rcl_interfaces::srv;
+  using lwrcl::zenoh_compat::get_service_type_hash;
+  EXPECT_EQ(lwrcl::zenoh_compat::get_type_hash<rcl_interfaces::msg::ParameterEvent>(),
+            "RIHS01_043e627780fcad87a22d225bc2a037361dba713fca6a6b9f4b869a5aa0393204");
+  EXPECT_EQ((get_service_type_hash<ListParameters_Request, ListParameters_Response>()),
+            "RIHS01_3e6062bfbb27bfb8730d4cef2558221f51a11646d78e7bb30a1e83afac3aad9d");
+  EXPECT_EQ((get_service_type_hash<DescribeParameters_Request, DescribeParameters_Response>()),
+            "RIHS01_845b484d71eb0673dae682f2e3ba3c4851a65a3dcfb97bddd82c5b57e91e4cff");
+  EXPECT_EQ((get_service_type_hash<GetParameters_Request, GetParameters_Response>()),
+            "RIHS01_bf9803d5c74cf989a5de3e0c2e99444599a627c7ff75f97b8c05b01003675cbc");
+  EXPECT_EQ((get_service_type_hash<GetParameterTypes_Request, GetParameterTypes_Response>()),
+            "RIHS01_da199c878688b3e530bdfe3ca8f74cb9fa0c303101e980a9e8f260e25e1c80ca");
+  EXPECT_EQ((get_service_type_hash<SetParameters_Request, SetParameters_Response>()),
+            "RIHS01_56eed9a67e169f9cb6c1f987bc88f868c14a8fc9f743a263bc734c154015d7e0");
+  EXPECT_EQ((get_service_type_hash<SetParametersAtomically_Request, SetParametersAtomically_Response>()),
+            "RIHS01_0e192ef259c07fc3c07a13191d27002222e65e00ccec653ca05e856f79285fcd");
 }
 
 TEST_F(ParameterServicesTest, UndeclaredParametersFollowRclcpp)

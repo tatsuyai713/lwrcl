@@ -109,6 +109,14 @@ Zenoh and Native follow rclcpp (the other backends keep the earlier, smaller API
   `rcl_interfaces::msg::SetParametersResult`; statically typed parameters keep their type, and
   `ParameterDescriptor` `read_only`, `dynamic_typing` and the first integer/floating point range
   (without step) are enforced
+- the parameter messages and services (`SetParametersResult`, `ParameterDescriptor`,
+  `ParameterType`, `IntegerRange`, `FloatingPointRange`, `ListParametersResult`, `Parameter`,
+  `ParameterValue`, `ParameterEvent`, `srv/ListParameters`, `DescribeParameters`, `GetParameters`,
+  `GetParameterTypes`, `SetParameters`, `SetParametersAtomically`) are the generated `rcl_interfaces`
+  classes of the data types package (Jazzy IDL), as in rclcpp: `rclcpp.hpp` includes them and programs
+  link `rcl_interfaces` (the Zenoh and Native `lwrcl` CMake targets do so publicly). LWRCL defines no
+  message type of its own; the only LWRCL-specific struct is Native's internal multiplexed parameter
+  call (`core/parameter_wire.hpp`), which carries the CDR of those generated requests and responses
 - `add_on_set_parameters_callback`, `add_pre_set_parameters_callback`,
   `add_post_set_parameters_callback` return handles (`node_interfaces::...CallbackHandle::SharedPtr`);
   `remove_*` with the handle
@@ -364,11 +372,14 @@ against real rclcpp Jazzy. `run.sh` additionally runs `interop_*.sh` against rea
 
 | Area (header) | Zenoh | Native | Interop with ROS 2 (Zenoh) | Notes |
 |---|---|---|---|---|
-| Context, InitOptions, contexts, `ok(ctx)`, `shutdown(ctx, reason)`, `on_shutdown`, signal handler API (`rclcpp/context.hpp`) | yes | yes | n/a | one graph per process: `NodeOptions::context()` is not provided |
+| Context, InitOptions, contexts, `ok(ctx)`, `shutdown(ctx, reason)`, `on_shutdown`, signal handler API (`rclcpp/context.hpp`) | yes | yes | n/a | |
+| `NodeOptions::context()`: a node of another context (its domain id; `--ros-args --enclave <name>` names a Native IPC graph) | yes, also on Native IPC (see below) | yes (the enclave chooses the IPC directory) | domain only | shutting such a context down does not stop its executors; a node on a Native IPC graph of a Zenoh program has publishers and subscriptions only (no services, clients, generic endpoints, parameter services or `/clock`) |
+| History depth as any integer (`create_publisher<T>(topic, 10)`, `create_subscription<T>(topic, depth, cb)` with `int`, `size_t`, `long`) with every callback form | yes | yes | n/a | |
+| `msg.header.stamp = node->now()` (`rclcpp::Time` to `builtin_interfaces::msg::Time`) | yes | yes | n/a | prebuilt images before `aab7ab8` lack it |
 | `rmw_get_implementation_identifier()` (`rmw/rmw.h`) | `rmw_zenoh_cpp` | `rmw_lwrcl_native` | n/a | other backends `rmw_lwrcl_<backend>` |
 | Lifecycle (`rclcpp_lifecycle/*`) | yes | yes | `ros2 lifecycle` | LifecyclePublisher does not convert to `rclcpp::Publisher` |
 | Actions (`rclcpp_action/*`) | yes | yes | `ros2 action`, rclpy client/server | needs generated action umbrella types (data_types generator); client callbacks run on the reply thread |
-| Parameter services, `/parameter_events`, Async/SyncParametersClient, ParameterEventHandler, ParameterValue, overrides, `allow_undeclared_parameters` | yes | yes (one internal multiplexed service; not ROS 2 visible) | `ros2 param` | a double parameter still accepts an integer value |
+| Parameter services, `/parameter_events`, Async/SyncParametersClient, ParameterEventHandler, ParameterValue, overrides, `allow_undeclared_parameters` | yes | yes (one internal multiplexed service; not ROS 2 visible) | `ros2 param` | a double parameter still accepts an integer value; the messages are the generated `rcl_interfaces` types, so the data types must include `ParameterDescriptor`, `ListParameters` and `DescribeParameters` (images built before this change lack them) |
 | Node interfaces, `NodeInterfaces`, free `create_*` functions | yes | yes | n/a | time_source/waitables/type_descriptions interfaces are empty |
 | Components (`rclcpp_components/*`) | static + dlopen | static + dlopen | no | ComponentManager services need composition_interfaces (not in the message set) |
 | Sub-nodes, `~/` names, remapping (`-r`, `__ns`, `__node`) | yes | yes | n/a | a sub-node is listed as a separate node |
@@ -383,6 +394,27 @@ against real rclcpp Jazzy. `run.sh` additionally runs `interop_*.sh` against rea
 | `wait_for_message` | yes | yes | n/a | polls `take()` every 1 ms |
 | QoS event callbacks, topic statistics, qos overriding options | accepted, never fire | same | n/a | |
 | Not provided | | | | `create_generic_client`, `TypeAdapter`, content filters, logger/type-description services, `sleep_for(duration, context)`, `spin_*` with a base interface + future |
+
+**One process on Zenoh and Native IPC.** A Zenoh program built with the Native transport (Linux,
+CycloneDDS-generated message types: `LWRCL_HAS_NATIVE_GRAPHS`) can also join Native IPC graphs with
+the rclcpp API only, the way `domain_bridge` joins two domains: a node of a context of its own whose
+`init()` arguments name an enclave uses Native IPC instead of Zenoh.
+
+```cpp
+auto ipc = std::make_shared<rclcpp::Context>();
+const char *args[] = {"bridge", "--ros-args", "--enclave", "/"};
+ipc->init(4, args);  // InitOptions::set_domain_id(n) for another domain
+auto local = std::make_shared<rclcpp::Node>("bridge_ipc", rclcpp::NodeOptions().context(ipc));
+rclcpp::executors::SingleThreadedExecutor executor;  // spin it on a thread of its own
+executor.add_node(local);
+```
+
+The enclave `/` is the graph the middleware configuration names (`LWRCL_NATIVE_CONFIG`, else
+`LWRCL_IPC_DIR`, else `/tmp/lwrcl-<uid>`); another enclave is the base path of the graph's
+directory. The directory ends in `-<domain id>`, as for a Native program. Nodes of one graph share
+it. Loans (`borrow_loaned_message`) use Native shared memory. In a callback that takes the sample as
+`ConstSharedPtr` or `const T &`, `publish(*msg)` on a Native publisher shares that sample instead of
+copying it (a bridge forwards without an allocation).
 
 Other differences: Native `transient_local` replays only within the process; the DDS, vsomeip
 and Adaptive AUTOSAR backends keep their simpler parameter implementations and do not have the

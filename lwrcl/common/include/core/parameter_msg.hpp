@@ -1,14 +1,13 @@
 #pragma once
 
-// Conversions between lwrcl::Parameter and the rcl_interfaces Parameter / ParameterValue /
-// ParameterEvent layouts (LWRCL's wire types and the generated message classes alike: both have
-// the rcl_interfaces fields as public members).
+// Conversions between lwrcl::Parameter (rclcpp::Parameter) and the generated rcl_interfaces
+// Parameter / ParameterValue messages.
 
 #include <string>
 #include <utility>
 
 #include "parameter.hpp"
-#include "core/parameter_wire.hpp"
+#include "core/parameter_wire.hpp"  // the generated rcl_interfaces services, NativeParameterCall
 
 namespace lwrcl
 {
@@ -73,23 +72,5 @@ namespace lwrcl
       return parameter_from_value(m.name, m.value);
     }
 
-    // A ParameterEvent in another layout (e.g. the wire type -> the generated message class).
-    template <class To, class From>
-    To convert_event(const From &from)
-    {
-      To to;
-      to.stamp.sec = from.stamp.sec;
-      to.stamp.nanosec = from.stamp.nanosec;
-      to.node = from.node;
-      auto copy = [](auto &out, const auto &in) {
-        using P = typename std::decay_t<decltype(out)>::value_type;
-        out.clear();
-        for (const auto &p : in) out.push_back(parameter_to_msg<P>(parameter_from_msg(p)));
-      };
-      copy(to.new_parameters, from.new_parameters);
-      copy(to.changed_parameters, from.changed_parameters);
-      copy(to.deleted_parameters, from.deleted_parameters);
-      return to;
-    }
   } // namespace parameter_msg
 } // namespace lwrcl

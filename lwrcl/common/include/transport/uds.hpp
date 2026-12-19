@@ -126,7 +126,7 @@ namespace lwrcl::native
     std::string path_;
     Fd socket_{datagram()};
     // Allocated only for readers. The subscription serializes receive calls.
-    std::shared_ptr<uint8_t[]> scratch_;
+    std::shared_ptr<uint8_t> scratch_;  // an array (the NDK r23c libc++ for KitKat lacks shared_ptr<T[]>)
 
   public:
     Receiver(std::string path, WaitSet *wait) : path_(std::move(path))
@@ -147,7 +147,7 @@ namespace lwrcl::native
 
     bool receive(Packet &packet, bool share_inline = false)
     {
-      if (scratch_.use_count() != 1) scratch_.reset(new uint8_t[packet_limit]);
+      if (scratch_.use_count() != 1) scratch_.reset(new uint8_t[packet_limit], std::default_delete<uint8_t[]>());
       iovec data{scratch_.get(), packet_limit};
 #ifdef __ANDROID__
       alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int)) + CMSG_SPACE(sizeof(struct ucred))]{};
@@ -194,7 +194,7 @@ namespace lwrcl::native
 #endif
       if (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) throw std::invalid_argument("Truncated datagram");
       if (count < static_cast<ssize_t>(header_size)) throw std::invalid_argument("Short packet");
-      const auto mode = scratch_[0];
+      const auto mode = scratch_.get()[0];
       uint32_t size;
       std::memcpy(&size, scratch_.get() + 1, sizeof(size));
       size_t end = static_cast<size_t>(count);
@@ -303,7 +303,17 @@ namespace lwrcl::native
       checked(lstat(directory_.c_str(), &st), "lstat");
       if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077))
         throw std::invalid_argument("IPC directory must be private to this user");
+#if defined(__ANDROID__) && __ANDROID_API__ < 21
+      // KitKat's bionic has no inotify_init1.
+      Fd fd(::inotify_init());
+      if (fd.get() >= 0)
+      {
+        checked(fcntl(fd.get(), F_SETFL, O_NONBLOCK), "nonblock");
+        checked(fcntl(fd.get(), F_SETFD, FD_CLOEXEC), "cloexec");
+      }
+#else
       Fd fd(inotify_init1(IN_NONBLOCK | IN_CLOEXEC));
+#endif
       if (fd.get() >= 0 && inotify_add_watch(fd.get(), directory_.c_str(),
           IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF |
           IN_MOVE_SELF | IN_ONLYDIR | IN_DONT_FOLLOW) >= 0)

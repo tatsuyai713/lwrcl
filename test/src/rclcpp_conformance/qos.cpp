@@ -7,6 +7,7 @@
 
 #include "rclcpp/serialization.hpp"
 #include "rclcpp/serialized_message.hpp"
+#include "std_msgs/msg/color_rgba.hpp"
 #include "std_msgs/msg/string.hpp"
 
 using namespace std::chrono_literals;
@@ -151,9 +152,35 @@ int main(int argc, char **argv)
   CHECK(info.source_timestamp > 0);
   CHECK(info.received_timestamp > 0);
   CHECK(info.received_timestamp >= info.source_timestamp - 1000000000LL);
-  rclcpp::MessageInfo default_info;
-  const rmw_message_info_t &ref = default_info.get_rmw_message_info();
-  CHECK(ref.from_intra_process == false);
+  // (A default-constructed rclcpp::MessageInfo leaves its rmw_message_info_t uninitialized in rclcpp,
+  // so its fields are not checked.)
+
+  conformance::section("history depth as an integer");
+  {
+    // create_publisher / create_subscription take the depth as any integer (rclcpp: QoS(size_t) is
+    // implicit), with every callback form.
+    using Color = std_msgs::msg::ColorRGBA;
+    const std::string topic = "qos_depth_" + suffix;
+    const int depth = 10;
+    const size_t unsigned_depth = 5;
+    const long long_depth = 3;
+    std::atomic<int> shared{0}, const_shared{0}, reference{0}, unique{0}, with_info{0};
+    auto p1 = node->create_publisher<Color>(topic, 10);
+    auto p2 = node->create_publisher<Color>(topic, depth);
+    auto s1 = node->create_subscription<Color>(topic, 10, [&](Color::SharedPtr) { ++shared; });
+    auto s2 = node->create_subscription<Color>(topic, depth, [&](Color::ConstSharedPtr) { ++const_shared; });
+    auto s3 = node->create_subscription<Color>(topic, unsigned_depth, [&](const Color &) { ++reference; });
+    auto s4 = node->create_subscription<Color>(topic, long_depth, [&](Color::UniquePtr) { ++unique; });
+    auto s5 = node->create_subscription<Color>(topic, 1, [&](const Color &, const rclcpp::MessageInfo &) { ++with_info; });
+    CHECK(s1->get_topic_name() == std::string("/") + topic);
+    Color color;
+    color.r = 1.f;
+    CHECK(conformance::spin_until(node, [&] {
+      p1->publish(color);
+      p2->publish(color);
+      return shared > 0 && const_shared > 0 && reference > 0 && unique > 0 && with_info > 0;
+    }));
+  }
 
   rclcpp::shutdown();
   return conformance::finish();

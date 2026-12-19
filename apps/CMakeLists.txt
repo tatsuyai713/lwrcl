@@ -24,7 +24,7 @@ if(DDS_BACKEND STREQUAL "native")
     link_directories("${LWRCL_INSTALL_PREFIX}/lib")
     add_library(lwrcl INTERFACE)
     target_link_libraries(lwrcl INTERFACE "${LWRCL_INSTALL_PREFIX}/lib/liblwrcl_native.so"
-        "${LWRCL_INSTALL_PREFIX}/lib/liblwrcl_cdr.a" Threads::Threads)
+        rcl_interfaces "${LWRCL_INSTALL_PREFIX}/lib/liblwrcl_cdr.a" Threads::Threads)
     set(DDS_LIBRARIES "")
     add_subdirectory(lwrcl_example)
     return()
@@ -311,7 +311,8 @@ elseif(DDS_BACKEND STREQUAL "zenoh")
     link_directories(${LWRCL_INSTALL_PREFIX}/lib)
     link_directories(${ZENOH_PREFIX}/lib)
 
-    set(DDS_LIBRARIES zenohcxx::zenohc lwrcl_cdr CACHE INTERNAL "Transport + CDR link libraries")
+    # rclcpp.hpp includes the generated rcl_interfaces messages (parameter API).
+    set(DDS_LIBRARIES zenohcxx::zenohc lwrcl_cdr rcl_interfaces CACHE INTERNAL "Transport + CDR link libraries")
 
     add_subdirectory(lwrcl_example)
 

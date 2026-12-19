@@ -4,6 +4,7 @@
 #include "callback_helpers.hpp"
 #include "core/callback_group.hpp"
 #include "core/subscription_types.hpp"
+#include "core/native_graph.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -524,6 +525,19 @@ namespace lwrcl
       }
     }
 
+    // A subscription of a node on a Native IPC graph (see core/native_graph.hpp): the node's Native
+    // dispatch runs its callback, so this object only answers queries.
+    Subscription(std::shared_ptr<detail::NativeSubscription<T>> native, const std::string &topic_name)
+        : ISubscription(),
+          std::enable_shared_from_this<Subscription<T>>(),
+          topic_name_(topic_name),
+          entity_id_(0),
+          alive_(std::make_shared<std::atomic<bool>>(true)),
+          native_(std::move(native))
+    {
+      if (!native_) throw std::invalid_argument("Missing Native subscription");
+    }
+
     ~Subscription() override { cleanup(); }
 
     Subscription(const Subscription &) = delete;
@@ -567,6 +581,7 @@ namespace lwrcl
 
     int32_t get_publisher_count() const
     {
+      if (native_) return native_->publisher_count();
       return pub_counter_ ? pub_counter_->count() : 0;
     }
 
@@ -574,11 +589,19 @@ namespace lwrcl
 
     bool take(std::shared_ptr<T> &out_msg, MessageInfo &info)
     {
+      if (native_)
+      {
+        auto msg = std::make_shared<T>();
+        if (!native_->take(*msg, info)) return false;
+        out_msg = std::move(msg);
+        return true;
+      }
       return waitset_ ? waitset_->take(out_msg, info) : false;
     }
 
     bool take(T &out_msg, MessageInfo &info)
     {
+      if (native_) return native_->take(out_msg, info);
       return waitset_ ? waitset_->take(out_msg, info) : false;
     }
 
@@ -594,7 +617,11 @@ namespace lwrcl
       return take(out_msg, info);
     }
 
-    bool has_message() const { return waitset_ ? waitset_->has_message() : false; }
+    bool has_message() const
+    {
+      if (native_) return native_->has_message();
+      return waitset_ ? waitset_->has_message() : false;
+    }
     bool has_data() const { return has_message(); }
 
     bool take_loaned_message(LoanedSubscriptionMessage<T> &out_loaned)
@@ -604,6 +631,11 @@ namespace lwrcl
 
     SubscriptionHolder make_waitset_holder()
     {
+      if (auto native = native_)
+        return SubscriptionHolder{
+            this,
+            [native]() -> bool { return native->has_message(); },
+            [native](void *out, MessageInfo &info) -> bool { return native->take(*static_cast<T *>(out), info); }};
       auto ws = waitset_;
       return SubscriptionHolder{
           this,
@@ -649,6 +681,7 @@ namespace lwrcl
 #endif
     std::optional<zenoh::LivelinessToken> lv_token_;
     std::unique_ptr<zenoh_compat::LivelinessCounter> pub_counter_;
+    std::shared_ptr<detail::NativeSubscription<T>> native_;
   };
 
   class WaitSet

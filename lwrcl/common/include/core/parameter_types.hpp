@@ -1,9 +1,8 @@
 #pragma once
 #define LWRCL_CORE_PARAMETER_TYPES_HPP_ 1
 
-// rcl_interfaces messages used by the parameter API, and the callback handles of
-// rclcpp::node_interfaces. The generated message classes are used when the message library in use
-// provides them; otherwise minimal classes with the same names and members are defined here.
+// rcl_interfaces messages used by the parameter API (the generated classes of the data types
+// package, as rclcpp uses them), and the callback handles of rclcpp::node_interfaces.
 
 #include <cstdint>
 #include <functional>
@@ -13,83 +12,15 @@
 #include <vector>
 
 #include "parameter.hpp"
-
-// SetParametersResult. LWRCL's parameter API uses its own class, lwrcl::SetParametersResult, which is
-// also found as rcl_interfaces::msg::SetParametersResult (through a using-directive) as long as no
-// generated rcl_interfaces header declares that name. Including the generated header from here would
-// make every program link the rcl_interfaces message library: its type support is referenced by a
-// static initializer in every translation unit that includes it. So:
-//  - rclcpp.hpp and the generated rcl_interfaces headers compile in either order, and nothing here
-//    defines a generated header's include guard;
-//  - after a generated header, rcl_interfaces::msg::SetParametersResult names the generated class
-//    (a distinct type, so no ODR conflict); it converts to and from LWRCL's class implicitly, so
-//    an on-set callback may return either and a result may be assigned to either.
-namespace rcl_interfaces
-{
-  namespace msg
-  {
-    namespace lwrcl_parameter_types
-    {
-      template <class M, class = void>
-      struct is_set_parameters_result_like : std::false_type
-      {
-      };
-      template <class M>
-      struct is_set_parameters_result_like<
-          M, std::void_t<decltype(std::declval<M &>().successful = true),
-                         decltype(std::declval<M &>().reason = std::string())>> : std::true_type
-      {
-      };
-
-      class SetParametersResult
-      {
-        template <class M>
-        using other_result_t = std::enable_if_t<!std::is_same<std::decay_t<M>, SetParametersResult>::value &&
-                                                    is_set_parameters_result_like<std::decay_t<M>>::value,
-                                                int>;
-
-      public:
-        using SharedPtr = std::shared_ptr<SetParametersResult>;
-        using ConstSharedPtr = std::shared_ptr<const SetParametersResult>;
-        using UniquePtr = std::unique_ptr<SetParametersResult>;
-        bool successful = false;
-        std::string reason;
-
-        SetParametersResult() = default;
-        // From and to the generated rcl_interfaces::msg::SetParametersResult.
-        template <class M, other_result_t<M> = 0>
-        SetParametersResult(const M &other) : successful(other.successful), reason(other.reason)
-        {
-        }
-        template <class M, other_result_t<M> = 0>
-        operator M() const
-        {
-          M other;
-          other.successful = successful;
-          other.reason = reason;
-          return other;
-        }
-        bool operator==(const SetParametersResult &other) const
-        {
-          return successful == other.successful && reason == other.reason;
-        }
-        bool operator!=(const SetParametersResult &other) const { return !(*this == other); }
-      };
-    } // namespace lwrcl_parameter_types
-    using namespace lwrcl_parameter_types;
-  } // namespace msg
-} // namespace rcl_interfaces
+#include "rcl_interfaces/msg/list_parameters_result.hpp"
+#include "rcl_interfaces/msg/parameter_descriptor.hpp"
+#include "rcl_interfaces/msg/parameter_type.hpp"
+#include "rcl_interfaces/msg/set_parameters_result.hpp"
 
 namespace lwrcl
 {
-  using SetParametersResult = ::rcl_interfaces::msg::lwrcl_parameter_types::SetParametersResult;
+  using SetParametersResult = ::rcl_interfaces::msg::SetParametersResult;
 } // namespace lwrcl
-
-// ParameterDescriptor and its ranges (no generated message in the LWRCL message libraries).
-#include "rcl_interfaces/msg/parameter_descriptor.hpp"
-// ListParametersResult (Node::list_parameters()) and the ParameterType constants, likewise.
-#include "rcl_interfaces/msg/list_parameters_result.hpp"
-#include "rcl_interfaces/msg/parameter_type.hpp"
 
 namespace lwrcl
 {

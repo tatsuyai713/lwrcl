@@ -8,8 +8,8 @@
 // client after its timeout. With Native the six services travel on one LWRCL service per node
 // (<node>/_lwrcl_parameters), so LWRCL clients and nodes interoperate there; Native has no rmw peers. Responses arrive on Zenoh's thread (no spinning needed); with Native
 // they arrive when the client's node spins (SyncParametersClient spins it while waiting, as rclcpp).
-// on_parameter_event() takes the rcl_interfaces::msg::ParameterEvent type from the callback's
-// parameter, so this header does not pull in the rcl_interfaces message library.
+// The requests, responses and events are the generated rcl_interfaces classes (link rcl_interfaces,
+// as with rclcpp).
 
 #include <chrono>
 #include <functional>
@@ -27,14 +27,6 @@
 
 #if defined(LWRCL_CORE_PARAMETER_TYPES_HPP_) && (defined(LWRCL_NATIVE_IPC) || defined(LWRCL_ZENOH_TYPE_HASH_HPP_))
 #include "core/parameter_msg.hpp"
-
-namespace rcl_interfaces
-{
-  namespace msg
-  {
-    class ParameterEvent;
-  } // namespace msg
-} // namespace rcl_interfaces
 
 namespace lwrcl
 {
@@ -104,20 +96,7 @@ namespace lwrcl
     template <class EventT, class CallbackT, class... Options>
     auto subscribe_events(Node &node, CallbackT &&callback, const QoS &qos)
     {
-#ifdef LWRCL_NATIVE_IPC
-      using Callback = std::decay_t<CallbackT>;
-      // Native channels are per C++ type: listen on the wire type the nodes publish.
-      return node.create_subscription<parameter_wire::ParameterEvent>(
-          "/parameter_events", qos,
-          [cb = Callback(std::forward<CallbackT>(callback))](std::shared_ptr<const parameter_wire::ParameterEvent> wire) mutable {
-            auto event = std::make_shared<EventT>(parameter_msg::convert_event<EventT>(*wire));
-            if constexpr (std::is_invocable_v<Callback &, std::shared_ptr<EventT>>) cb(event);
-            else cb(*event);
-          });
-#else
-      parameter_wire::register_type_hashes();
       return node.create_subscription<EventT>("/parameter_events", qos, std::forward<CallbackT>(callback));
-#endif
     }
   } // namespace parameter_client_detail
 
@@ -139,18 +118,17 @@ namespace lwrcl
       (void)group;
       if (!node_) throw std::invalid_argument("AsyncParametersClient needs a node");
       remote_node_name_ = parameter_client_detail::remote_name(*node_, remote_node_name);
-      parameter_wire::register_type_hashes();
       const std::string base = remote_node_name_ == "/" ? std::string() : remote_node_name_;
 #ifdef LWRCL_NATIVE_IPC
       native_client_ = node_->template create_client<parameter_wire::NativeParameterCall>(
           base + parameter_wire::native_parameter_service_suffix());
 #else
-      create<parameter_wire::GetParameters>(base);
-      create<parameter_wire::GetParameterTypes>(base);
-      create<parameter_wire::SetParameters>(base);
-      create<parameter_wire::SetParametersAtomically>(base);
-      create<parameter_wire::ListParameters>(base);
-      create<parameter_wire::DescribeParameters>(base);
+      create<rcl_interfaces::srv::GetParameters>(base);
+      create<rcl_interfaces::srv::GetParameterTypes>(base);
+      create<rcl_interfaces::srv::SetParameters>(base);
+      create<rcl_interfaces::srv::SetParametersAtomically>(base);
+      create<rcl_interfaces::srv::ListParameters>(base);
+      create<rcl_interfaces::srv::DescribeParameters>(base);
 #endif
     }
 
@@ -158,10 +136,10 @@ namespace lwrcl
         const std::vector<std::string> &names,
         std::function<void(std::shared_future<std::vector<Parameter>>)> callback = nullptr)
     {
-      auto request = std::make_shared<parameter_wire::GetParameters_Request>();
+      auto request = std::make_shared<rcl_interfaces::srv::GetParameters_Request>();
       request->names = names;
-      return call<parameter_wire::GetParameters, std::vector<Parameter>>(request, std::move(callback),
-          [names](const parameter_wire::GetParameters_Response &response) {
+      return call<rcl_interfaces::srv::GetParameters, std::vector<Parameter>>(request, std::move(callback),
+          [names](const rcl_interfaces::srv::GetParameters_Response &response) {
             std::vector<Parameter> parameters;
             for (size_t i = 0; i < response.values.size() && i < names.size(); ++i)
               parameters.push_back(parameter_msg::parameter_from_value(names[i], response.values[i]));
@@ -173,50 +151,21 @@ namespace lwrcl
         const std::vector<std::string> &names,
         std::function<void(std::shared_future<std::vector<rcl_interfaces::msg::ParameterDescriptor>>)> callback = nullptr)
     {
-      auto request = std::make_shared<parameter_wire::DescribeParameters_Request>();
+      auto request = std::make_shared<rcl_interfaces::srv::DescribeParameters_Request>();
       request->names = names;
-      return call<parameter_wire::DescribeParameters, std::vector<rcl_interfaces::msg::ParameterDescriptor>>(request,
-          std::move(callback), [](const parameter_wire::DescribeParameters_Response &response) {
-            std::vector<rcl_interfaces::msg::ParameterDescriptor> out;
-            for (const auto &w : response.descriptors)
-            {
-              rcl_interfaces::msg::ParameterDescriptor d;
-              d.name = w.name;
-              d.type = w.type;
-              d.description = w.description;
-              d.additional_constraints = w.additional_constraints;
-              d.read_only = w.read_only;
-              d.dynamic_typing = w.dynamic_typing;
-              for (const auto &r : w.floating_point_range)
-              {
-                rcl_interfaces::msg::FloatingPointRange range;
-                range.from_value = r.from_value;
-                range.to_value = r.to_value;
-                range.step = r.step;
-                d.floating_point_range.push_back(range);
-              }
-              for (const auto &r : w.integer_range)
-              {
-                rcl_interfaces::msg::IntegerRange range;
-                range.from_value = r.from_value;
-                range.to_value = r.to_value;
-                range.step = r.step;
-                d.integer_range.push_back(range);
-              }
-              out.push_back(std::move(d));
-            }
-            return out;
-          });
+      return call<rcl_interfaces::srv::DescribeParameters, std::vector<rcl_interfaces::msg::ParameterDescriptor>>(request,
+          std::move(callback),
+          [](const rcl_interfaces::srv::DescribeParameters_Response &response) { return response.descriptors; });
     }
 
     std::shared_future<std::vector<ParameterType>> get_parameter_types(
         const std::vector<std::string> &names,
         std::function<void(std::shared_future<std::vector<ParameterType>>)> callback = nullptr)
     {
-      auto request = std::make_shared<parameter_wire::GetParameterTypes_Request>();
+      auto request = std::make_shared<rcl_interfaces::srv::GetParameterTypes_Request>();
       request->names = names;
-      return call<parameter_wire::GetParameterTypes, std::vector<ParameterType>>(request, std::move(callback),
-          [](const parameter_wire::GetParameterTypes_Response &response) {
+      return call<rcl_interfaces::srv::GetParameterTypes, std::vector<ParameterType>>(request, std::move(callback),
+          [](const rcl_interfaces::srv::GetParameterTypes_Response &response) {
             std::vector<ParameterType> types;
             for (auto t : response.types) types.push_back(static_cast<ParameterType>(t));
             return types;
@@ -227,24 +176,20 @@ namespace lwrcl
         const std::vector<Parameter> &parameters,
         std::function<void(std::shared_future<std::vector<SetParametersResult>>)> callback = nullptr)
     {
-      auto request = std::make_shared<parameter_wire::SetParameters_Request>();
-      for (const auto &p : parameters) request->parameters.push_back(parameter_msg::parameter_to_msg<parameter_wire::Parameter>(p));
-      return call<parameter_wire::SetParameters, std::vector<SetParametersResult>>(request, std::move(callback),
-          [](const parameter_wire::SetParameters_Response &response) {
-            std::vector<SetParametersResult> results;
-            for (const auto &r : response.results) results.push_back(result_of(r));
-            return results;
-          });
+      auto request = std::make_shared<rcl_interfaces::srv::SetParameters_Request>();
+      for (const auto &p : parameters) request->parameters.push_back(parameter_msg::parameter_to_msg<rcl_interfaces::msg::Parameter>(p));
+      return call<rcl_interfaces::srv::SetParameters, std::vector<SetParametersResult>>(request, std::move(callback),
+          [](const rcl_interfaces::srv::SetParameters_Response &response) { return response.results; });
     }
 
     std::shared_future<SetParametersResult> set_parameters_atomically(
         const std::vector<Parameter> &parameters,
         std::function<void(std::shared_future<SetParametersResult>)> callback = nullptr)
     {
-      auto request = std::make_shared<parameter_wire::SetParametersAtomically_Request>();
-      for (const auto &p : parameters) request->parameters.push_back(parameter_msg::parameter_to_msg<parameter_wire::Parameter>(p));
-      return call<parameter_wire::SetParametersAtomically, SetParametersResult>(request, std::move(callback),
-          [](const parameter_wire::SetParametersAtomically_Response &response) { return result_of(response.result); });
+      auto request = std::make_shared<rcl_interfaces::srv::SetParametersAtomically_Request>();
+      for (const auto &p : parameters) request->parameters.push_back(parameter_msg::parameter_to_msg<rcl_interfaces::msg::Parameter>(p));
+      return call<rcl_interfaces::srv::SetParametersAtomically, SetParametersResult>(request, std::move(callback),
+          [](const rcl_interfaces::srv::SetParametersAtomically_Response &response) { return response.result; });
     }
 
     // As rclcpp: sets each name to "not set" (only dynamically typed parameters can be deleted).
@@ -277,16 +222,11 @@ namespace lwrcl
         const std::vector<std::string> &prefixes, uint64_t depth,
         std::function<void(std::shared_future<rcl_interfaces::msg::ListParametersResult>)> callback = nullptr)
     {
-      auto request = std::make_shared<parameter_wire::ListParameters_Request>();
+      auto request = std::make_shared<rcl_interfaces::srv::ListParameters_Request>();
       request->prefixes = prefixes;
       request->depth = depth;
-      return call<parameter_wire::ListParameters, rcl_interfaces::msg::ListParametersResult>(request, std::move(callback),
-          [](const parameter_wire::ListParameters_Response &response) {
-            rcl_interfaces::msg::ListParametersResult result;
-            result.names = response.result.names;
-            result.prefixes = response.result.prefixes;
-            return result;
-          });
+      return call<rcl_interfaces::srv::ListParameters, rcl_interfaces::msg::ListParametersResult>(request, std::move(callback),
+          [](const rcl_interfaces::srv::ListParameters_Response &response) { return response.result; });
     }
 
     // Subscribes /parameter_events; the callback takes std::shared_ptr<rcl_interfaces::msg::ParameterEvent>
@@ -334,14 +274,6 @@ namespace lwrcl
     const std::string &get_remote_node_name() const { return remote_node_name_; }
 
   private:
-    static SetParametersResult result_of(const parameter_wire::SetParametersResult &w)
-    {
-      SetParametersResult r;
-      r.successful = w.successful;
-      r.reason = w.reason;
-      return r;
-    }
-
     template <class Service, class Out, class Convert>
     std::shared_future<Out> call(std::shared_ptr<typename Service::Request> request,
                                  std::function<void(std::shared_future<Out>)> callback, Convert convert)
@@ -421,9 +353,9 @@ namespace lwrcl
 #ifdef LWRCL_NATIVE_IPC
     std::shared_ptr<Client<parameter_wire::NativeParameterCall>> native_client_;
 #else
-    std::tuple<std::shared_ptr<Client<parameter_wire::GetParameters>>, std::shared_ptr<Client<parameter_wire::GetParameterTypes>>,
-               std::shared_ptr<Client<parameter_wire::SetParameters>>, std::shared_ptr<Client<parameter_wire::SetParametersAtomically>>,
-               std::shared_ptr<Client<parameter_wire::ListParameters>>, std::shared_ptr<Client<parameter_wire::DescribeParameters>>>
+    std::tuple<std::shared_ptr<Client<rcl_interfaces::srv::GetParameters>>, std::shared_ptr<Client<rcl_interfaces::srv::GetParameterTypes>>,
+               std::shared_ptr<Client<rcl_interfaces::srv::SetParameters>>, std::shared_ptr<Client<rcl_interfaces::srv::SetParametersAtomically>>,
+               std::shared_ptr<Client<rcl_interfaces::srv::ListParameters>>, std::shared_ptr<Client<rcl_interfaces::srv::DescribeParameters>>>
         clients_;
 #endif
   };

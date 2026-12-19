@@ -24,6 +24,9 @@
 #include <vector>
 
 #include <unistd.h>
+#ifdef LWRCL_HAS_NATIVE_GRAPHS
+#include "transport/route_config.hpp"
+#endif
 
 namespace lwrcl
 {
@@ -217,6 +220,65 @@ namespace lwrcl
 
 #include "../../../common/src/executors.inc"
 
+  namespace detail
+  {
+    // The Native graph of a context's enclave (see rclcpp/context.hpp). Nodes of the same graph
+    // share one Native context, so their samples are delivered within the process directly.
+    std::shared_ptr<NativeGraph> make_native_graph(const std::string &enclave, size_t domain_id)
+    {
+#ifdef LWRCL_HAS_NATIVE_GRAPHS
+      const auto suffix = "-" + std::to_string(domain_id);
+      static std::mutex mutex;
+      static std::map<std::string, std::weak_ptr<native::Context>> graphs;
+      std::string directory;
+      const char *file = nullptr;
+      if (enclave == "/")
+      {
+        // As a Native program: the configuration file, else LWRCL_IPC_DIR, else /tmp/lwrcl-<uid>.
+        file = std::getenv("LWRCL_NATIVE_CONFIG");
+        if (!file)
+        {
+          const char *dir = std::getenv("LWRCL_IPC_DIR");
+          directory = (dir ? std::string(dir) : "/tmp/lwrcl-" + std::to_string(geteuid())) + suffix;
+        }
+      }
+      else
+      {
+        if (enclave.front() != '/') throw std::invalid_argument("Native IPC enclave must be absolute: " + enclave);
+        directory = enclave + suffix;
+      }
+      std::lock_guard<std::mutex> lock(mutex);
+      YAML::Node config;
+      if (file)
+      {
+        config = YAML::LoadFile(file);
+        directory = config["lwrcl"]["ipc_directory"].as<std::string>() + suffix;
+      }
+      auto context = graphs[directory].lock();
+      if (!context)
+      {
+        if (file)
+        {
+          config["lwrcl"]["ipc_directory"] = directory;
+          context = native::context_from_yaml(config);
+        }
+        else context = std::make_shared<native::Context>(directory);
+        graphs[directory] = context;
+      }
+      return std::make_shared<NativeGraphNode>(std::move(context));
+#else
+      (void)domain_id;
+      throw std::runtime_error("Native IPC (context enclave '" + enclave + "') is not available in this LWRCL build");
+#endif
+    }
+  } // namespace detail
+
+  void Node::throw_native_unsupported(const std::string &name) const
+  {
+    throw std::runtime_error("'" + name + "' is not available on a Native IPC graph of a Zenoh program "
+                             "(publishers and subscriptions of generated message types are)");
+  }
+
   Node::SharedPtr Node::make_shared(int domain_id)
   {
     return std::make_shared<Node>(domain_id);
@@ -275,7 +337,15 @@ namespace lwrcl
         participant_owned_(true)
   {
     size_t dom = domain_id >= 0 ? static_cast<size_t>(domain_id) : zenoh_compat::get_domain_id();
-    init_zenoh_session(dom);
+    // NodeOptions::context(): the context's domain, and its enclave's Native IPC graph.
+    const auto &context = options.lwrcl_context_graph();
+    if (context.own)
+    {
+      if (!context.valid) throw std::runtime_error("The context of node '" + name + "' is not initialized");
+      dom = context.domain_id;
+    }
+    if (context.own && !context.enclave.empty()) native_graph_ = detail::make_native_graph(context.enclave, dom);
+    else init_zenoh_session(dom);
     register_active_node(this);
     init_parameter_overrides();
     init_sim_time();
@@ -363,6 +433,7 @@ namespace lwrcl
 
   void Node::notify_spin_wakeup()
   {
+    if (native_graph_) native_graph_->notify();
     if (node_cv_ && node_cv_mutex_)
     {
       {
@@ -448,6 +519,11 @@ namespace lwrcl
         {
           return;
         }
+        if (!participant_)
+        {
+          get_logger().log(WARN, "use_sim_time: /clock is not received on a Native IPC graph; using system time");
+          return;
+        }
         try
         {
           sim_time_source_ = std::make_shared<detail::SimTimeSource<Node>>(
@@ -483,6 +559,7 @@ namespace lwrcl
 
   void Node::wake_for_clock_update()
   {
+    if (native_graph_) native_graph_->notify();
     // The spin wait only returns on pending data, so flag it.
     if (node_cv_ && node_cv_mutex_ && node_data_pending_)
     {
@@ -547,7 +624,7 @@ namespace lwrcl
     if (closed_.load(std::memory_order_acquire)) return false;
     // As in spin(): data arriving from here on sets the flag again, so wait_for_work() wakes.
     if (node_data_pending_) node_data_pending_->store(false, std::memory_order_release);
-    bool did_work = false;
+    bool did_work = native_graph_ && native_graph_->dispatch();
     std::vector<std::shared_ptr<ISubscription>> subs;
     {
       std::lock_guard<std::mutex> lock(entity_list_mutex_);
@@ -592,6 +669,7 @@ namespace lwrcl
       }
     }
     const auto wait_dur = std::min(timeout, timer_wait_timeout(timers));
+    if (native_graph_) return native_graph_->wait(wait_dur);  // returns on a sample or a wakeup
     if (wait_dur <= std::chrono::nanoseconds::zero() || !node_cv_ || !node_cv_mutex_) return;
     std::unique_lock<std::mutex> lock(*node_cv_mutex_);
     const uint64_t woken = wake_count_;
@@ -643,6 +721,7 @@ namespace lwrcl
       {
         s->invoke_pending();
       }
+      if (native_graph_) native_graph_->dispatch();
 
       for (auto &t : timers)
       {
@@ -662,7 +741,12 @@ namespace lwrcl
       // MultiThreadedExecutor: a callback skipped because its MutuallyExclusive group was busy
       // is tried again soon (the group's release does not signal this condition variable).
       if (detail::take_skipped_flag()) wait_dur = std::min<std::chrono::nanoseconds>(wait_dur, std::chrono::milliseconds(1));
-      if (wait_dur > std::chrono::nanoseconds::zero() && node_cv_ && node_cv_mutex_)
+      if (native_graph_)
+      {
+        // Samples, wakeups (stop_spin(), new entities, shutdown) and the next timer.
+        if (entity_generation_.load(std::memory_order_acquire) == synced_gen) native_graph_->wait(wait_dur);
+      }
+      else if (wait_dur > std::chrono::nanoseconds::zero() && node_cv_ && node_cv_mutex_)
       {
         std::unique_lock<std::mutex> lock(*node_cv_mutex_);
         node_cv_->wait_for(lock, wait_dur, [this, synced_gen]() {

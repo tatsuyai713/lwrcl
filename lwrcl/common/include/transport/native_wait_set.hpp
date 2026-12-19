@@ -9,11 +9,22 @@ namespace lwrcl::native
 {
   class WaitSet
   {
+#if defined(__ANDROID__) && __ANDROID_API__ < 21
+    // KitKat's bionic has no epoll_create1.
+    Fd poll_{checked(::epoll_create(1), "epoll_create")};
+#else
     Fd poll_{checked(epoll_create1(EPOLL_CLOEXEC), "epoll_create1")};
+#endif
     Fd wake_{checked(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC), "eventfd")};
 
   public:
-    WaitSet() { add(wake_.get()); }
+    WaitSet()
+    {
+#if defined(__ANDROID__) && __ANDROID_API__ < 21
+      checked(fcntl(poll_.get(), F_SETFD, FD_CLOEXEC), "cloexec");
+#endif
+      add(wake_.get());
+    }
     int descriptor() const { return poll_.get(); }
     void add(int fd)
     {

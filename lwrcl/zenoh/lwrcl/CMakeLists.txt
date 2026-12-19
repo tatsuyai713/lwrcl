@@ -14,6 +14,8 @@ target_include_directories(${PROJECT_NAME} BEFORE PUBLIC
 )
 
 target_link_libraries(${PROJECT_NAME} PUBLIC ${DDS_LIBRARIES} yaml-cpp)
+# The parameter API uses the generated rcl_interfaces messages (rclcpp.hpp includes them).
+target_link_libraries(${PROJECT_NAME} PUBLIC rcl_interfaces)
 # rosgraph_msgs/Clock for simulation time (use_sim_time).
 target_link_libraries(${PROJECT_NAME} PRIVATE rosgraph_msgs builtin_interfaces)
 

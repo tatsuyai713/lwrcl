@@ -22,64 +22,42 @@
         using type = T;
       };
 
-      inline parameter_wire::ParameterValue to_wire_value(const Parameter &p)
+      inline rcl_interfaces::msg::ParameterValue to_msg_value(const Parameter &p)
       {
-        return parameter_msg::value_from_parameter<parameter_wire::ParameterValue>(p);
+        return parameter_msg::value_from_parameter<rcl_interfaces::msg::ParameterValue>(p);
       }
-      inline parameter_wire::Parameter to_wire(const Parameter &p)
+      inline rcl_interfaces::msg::Parameter to_msg(const Parameter &p)
       {
-        return parameter_msg::parameter_to_msg<parameter_wire::Parameter>(p);
+        return parameter_msg::parameter_to_msg<rcl_interfaces::msg::Parameter>(p);
       }
-      inline Parameter from_wire(const std::string &name, const parameter_wire::ParameterValue &v)
+      inline Parameter from_msg(const std::string &name, const rcl_interfaces::msg::ParameterValue &v)
       {
         return parameter_msg::parameter_from_value(name, v);
       }
 
-      inline parameter_wire::ParameterDescriptor to_wire(const rcl_interfaces::msg::ParameterDescriptor &d)
-      {
-        parameter_wire::ParameterDescriptor w;
-        w.name = d.name;
-        w.type = d.type;
-        w.description = d.description;
-        w.additional_constraints = d.additional_constraints;
-        w.read_only = d.read_only;
-        w.dynamic_typing = d.dynamic_typing;
-        for (const auto &r : d.floating_point_range) w.floating_point_range.push_back({r.from_value, r.to_value, r.step});
-        for (const auto &r : d.integer_range) w.integer_range.push_back({r.from_value, r.to_value, r.step});
-        return w;
-      }
-
-      inline parameter_wire::SetParametersResult to_wire(const ::lwrcl::SetParametersResult &r)
-      {
-        parameter_wire::SetParametersResult w;
-        w.successful = r.successful;
-        w.reason = r.reason;
-        return w;
-      }
-
       // The six services, as rclcpp's ParameterService (Jazzy): undeclared names give an empty
       // response (get/get_types/describe) or an unsuccessful result whose reason is the exception text.
-      inline void handle(Node &node, const parameter_wire::ListParameters_Request &req,
-                         parameter_wire::ListParameters_Response &resp)
+      inline void handle(Node &node, const rcl_interfaces::srv::ListParameters_Request &req,
+                         rcl_interfaces::srv::ListParameters_Response &resp)
       {
         auto r = node.list_parameters(req.prefixes, req.depth);
         resp.result.names = std::move(r.names);
         resp.result.prefixes = std::move(r.prefixes);
       }
-      inline void handle(Node &node, const parameter_wire::GetParameters_Request &req,
-                         parameter_wire::GetParameters_Response &resp)
+      inline void handle(Node &node, const rcl_interfaces::srv::GetParameters_Request &req,
+                         rcl_interfaces::srv::GetParameters_Response &resp)
       {
         try
         {
-          for (const auto &p : node.get_parameters(req.names)) resp.values.push_back(to_wire_value(p));
+          for (const auto &p : node.get_parameters(req.names)) resp.values.push_back(to_msg_value(p));
         }
         catch (const exceptions::ParameterNotDeclaredException &)
         {
           resp.values.clear();
         }
       }
-      inline void handle(Node &node, const parameter_wire::GetParameterTypes_Request &req,
-                         parameter_wire::GetParameterTypes_Response &resp)
+      inline void handle(Node &node, const rcl_interfaces::srv::GetParameterTypes_Request &req,
+                         rcl_interfaces::srv::GetParameterTypes_Response &resp)
       {
         try
         {
@@ -90,38 +68,38 @@
           resp.types.clear();
         }
       }
-      inline parameter_wire::SetParametersResult set_one(Node &node, const std::vector<Parameter> &parameters)
+      inline rcl_interfaces::msg::SetParametersResult set_one(Node &node, const std::vector<Parameter> &parameters)
       {
         try
         {
-          return to_wire(node.set_parameters_atomically(parameters));
+          return node.set_parameters_atomically(parameters);
         }
         catch (const std::exception &e)
         {
-          parameter_wire::SetParametersResult r;
+          rcl_interfaces::msg::SetParametersResult r;
           r.successful = false;
           r.reason = e.what();
           return r;
         }
       }
-      inline void handle(Node &node, const parameter_wire::SetParameters_Request &req,
-                         parameter_wire::SetParameters_Response &resp)
+      inline void handle(Node &node, const rcl_interfaces::srv::SetParameters_Request &req,
+                         rcl_interfaces::srv::SetParameters_Response &resp)
       {
-        for (const auto &p : req.parameters) resp.results.push_back(set_one(node, {from_wire(p.name, p.value)}));
+        for (const auto &p : req.parameters) resp.results.push_back(set_one(node, {from_msg(p.name, p.value)}));
       }
-      inline void handle(Node &node, const parameter_wire::SetParametersAtomically_Request &req,
-                         parameter_wire::SetParametersAtomically_Response &resp)
+      inline void handle(Node &node, const rcl_interfaces::srv::SetParametersAtomically_Request &req,
+                         rcl_interfaces::srv::SetParametersAtomically_Response &resp)
       {
         std::vector<Parameter> parameters;
-        for (const auto &p : req.parameters) parameters.push_back(from_wire(p.name, p.value));
+        for (const auto &p : req.parameters) parameters.push_back(from_msg(p.name, p.value));
         resp.result = set_one(node, parameters);
       }
-      inline void handle(Node &node, const parameter_wire::DescribeParameters_Request &req,
-                         parameter_wire::DescribeParameters_Response &resp)
+      inline void handle(Node &node, const rcl_interfaces::srv::DescribeParameters_Request &req,
+                         rcl_interfaces::srv::DescribeParameters_Response &resp)
       {
         try
         {
-          for (const auto &d : node.describe_parameters(req.names)) resp.descriptors.push_back(to_wire(d));
+          for (const auto &d : node.describe_parameters(req.names)) resp.descriptors.push_back(d);
         }
         catch (const exceptions::ParameterNotDeclaredException &)
         {
@@ -159,12 +137,12 @@
         {
           switch (call.kind)
           {
-          case parameter_wire::kDescribeParameters: serve_encoded<parameter_wire::DescribeParameters>(node, call.payload, reply.payload); break;
-          case parameter_wire::kGetParameterTypes: serve_encoded<parameter_wire::GetParameterTypes>(node, call.payload, reply.payload); break;
-          case parameter_wire::kGetParameters: serve_encoded<parameter_wire::GetParameters>(node, call.payload, reply.payload); break;
-          case parameter_wire::kListParameters: serve_encoded<parameter_wire::ListParameters>(node, call.payload, reply.payload); break;
-          case parameter_wire::kSetParameters: serve_encoded<parameter_wire::SetParameters>(node, call.payload, reply.payload); break;
-          case parameter_wire::kSetParametersAtomically: serve_encoded<parameter_wire::SetParametersAtomically>(node, call.payload, reply.payload); break;
+          case parameter_wire::kDescribeParameters: serve_encoded<rcl_interfaces::srv::DescribeParameters>(node, call.payload, reply.payload); break;
+          case parameter_wire::kGetParameterTypes: serve_encoded<rcl_interfaces::srv::GetParameterTypes>(node, call.payload, reply.payload); break;
+          case parameter_wire::kGetParameters: serve_encoded<rcl_interfaces::srv::GetParameters>(node, call.payload, reply.payload); break;
+          case parameter_wire::kListParameters: serve_encoded<rcl_interfaces::srv::ListParameters>(node, call.payload, reply.payload); break;
+          case parameter_wire::kSetParameters: serve_encoded<rcl_interfaces::srv::SetParameters>(node, call.payload, reply.payload); break;
+          case parameter_wire::kSetParametersAtomically: serve_encoded<rcl_interfaces::srv::SetParametersAtomically>(node, call.payload, reply.payload); break;
           default: break;
           }
         }
@@ -302,7 +280,7 @@
     NodeParameters argument_overrides; // from NodeOptions::arguments(), keyed like node_parameters
     bool events = false;               // start_parameter_event_publisher
     std::mutex event_mutex;            // creates the publisher (Native: lazily) and orders events
-    std::shared_ptr<Publisher<parameter_wire::ParameterEvent>> event_publisher;
+    std::shared_ptr<Publisher<rcl_interfaces::msg::ParameterEvent>> event_publisher;
     std::shared_ptr<void> services;
   };
 
@@ -445,21 +423,21 @@
     if (new_parameters.empty() && changed_parameters.empty() && deleted_parameters.empty()) return;
     auto infra = std::atomic_load(&parameter_infra_);
     if (!infra || !infra->events) return;
-    parameter_wire::ParameterEvent event;
+    rcl_interfaces::msg::ParameterEvent event;
     const int64_t ns = now().nanoseconds();
     event.stamp.sec = static_cast<int32_t>(ns / 1000000000LL);
     event.stamp.nanosec = static_cast<uint32_t>(ns % 1000000000LL);
     event.node = fully_qualified_name_;
-    for (const auto &p : new_parameters) event.new_parameters.push_back(detail::parameter_runtime::to_wire(p));
-    for (const auto &p : changed_parameters) event.changed_parameters.push_back(detail::parameter_runtime::to_wire(p));
-    for (const auto &p : deleted_parameters) event.deleted_parameters.push_back(detail::parameter_runtime::to_wire(p));
+    for (const auto &p : new_parameters) event.new_parameters.push_back(detail::parameter_runtime::to_msg(p));
+    for (const auto &p : changed_parameters) event.changed_parameters.push_back(detail::parameter_runtime::to_msg(p));
+    for (const auto &p : deleted_parameters) event.deleted_parameters.push_back(detail::parameter_runtime::to_msg(p));
     try
     {
       std::lock_guard<std::mutex> lock(infra->event_mutex);
       if (!infra->event_publisher)
       {
         infra->event_publisher =
-            create_publisher<parameter_wire::ParameterEvent>("/parameter_events", node_options_.parameter_event_qos());
+            create_publisher<rcl_interfaces::msg::ParameterEvent>("/parameter_events", node_options_.parameter_event_qos());
       }
       infra->event_publisher->publish(event);
     }
@@ -528,14 +506,15 @@
   {
     auto infra = std::atomic_load(&parameter_infra_);
     if (!infra) return;
-    parameter_wire::register_type_hashes();
     if (node_options_.start_parameter_event_publisher())
     {
       infra->events = true;
 #ifndef LWRCL_NATIVE_IPC
       // Zenoh: at once, as rclcpp (the graph shows it; a Zenoh publisher costs nothing until used).
-      infra->event_publisher =
-          create_publisher<parameter_wire::ParameterEvent>("/parameter_events", node_options_.parameter_event_qos());
+      // A node on a Native IPC graph creates it when it first publishes, as Native does.
+      if (participant_)
+        infra->event_publisher =
+            create_publisher<rcl_interfaces::msg::ParameterEvent>("/parameter_events", node_options_.parameter_event_qos());
 #endif
     }
     // As rclcpp: every override for this node becomes a declared parameter.
@@ -564,6 +543,7 @@
       std::fprintf(stderr, "[lwrcl] %s: parameter services unavailable: %s\n", fully_qualified_name_.c_str(), e.what());
     }
 #else
+    if (!participant_) return;  // a node on a Native IPC graph: no parameter services
     auto services = std::make_shared<detail::parameter_runtime::ZenohServices>();
     services->served->node = this;
     services->served->callback_mutex = callback_mutex_;
@@ -574,12 +554,12 @@
     };
     try
     {
-      add(detail::parameter_runtime::type_tag<parameter_wire::DescribeParameters>{}, "/describe_parameters");
-      add(detail::parameter_runtime::type_tag<parameter_wire::GetParameterTypes>{}, "/get_parameter_types");
-      add(detail::parameter_runtime::type_tag<parameter_wire::GetParameters>{}, "/get_parameters");
-      add(detail::parameter_runtime::type_tag<parameter_wire::ListParameters>{}, "/list_parameters");
-      add(detail::parameter_runtime::type_tag<parameter_wire::SetParameters>{}, "/set_parameters");
-      add(detail::parameter_runtime::type_tag<parameter_wire::SetParametersAtomically>{}, "/set_parameters_atomically");
+      add(detail::parameter_runtime::type_tag<rcl_interfaces::srv::DescribeParameters>{}, "/describe_parameters");
+      add(detail::parameter_runtime::type_tag<rcl_interfaces::srv::GetParameterTypes>{}, "/get_parameter_types");
+      add(detail::parameter_runtime::type_tag<rcl_interfaces::srv::GetParameters>{}, "/get_parameters");
+      add(detail::parameter_runtime::type_tag<rcl_interfaces::srv::ListParameters>{}, "/list_parameters");
+      add(detail::parameter_runtime::type_tag<rcl_interfaces::srv::SetParameters>{}, "/set_parameters");
+      add(detail::parameter_runtime::type_tag<rcl_interfaces::srv::SetParametersAtomically>{}, "/set_parameters_atomically");
     }
     catch (const std::exception &e)
     {

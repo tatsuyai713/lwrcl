@@ -291,6 +291,10 @@ set(COMMON_MESSAGE_LIBS std_msgs sensor_msgs geometry_msgs builtin_interfaces ro
 if(DDS_BACKEND STREQUAL "fastdds" OR DDS_BACKEND STREQUAL "cyclonedds" OR DDS_BACKEND STREQUAL "rtidds" OR DDS_BACKEND STREQUAL "zenoh")
     list(APPEND COMMON_MESSAGE_LIBS fixedsized_msgs)
 endif()
+# Zenoh: rclcpp.hpp includes the generated rcl_interfaces messages (parameter API), as rclcpp does.
+if(DDS_BACKEND STREQUAL "zenoh")
+    list(APPEND COMMON_MESSAGE_LIBS rcl_interfaces)
+endif()
 
 set(COMMON_LIBS ${DDS_LIBRARIES} ${COMMON_MESSAGE_LIBS} lwrcl yaml-cpp gtest gtest_main)
 

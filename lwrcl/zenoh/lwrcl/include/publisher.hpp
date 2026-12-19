@@ -18,6 +18,7 @@
 
 #include "qos.hpp"
 #include "serialized_message.hpp"
+#include "core/native_graph.hpp"
 #include "zenoh_header.hpp"
 #include "zenoh_generic.hpp"
 
@@ -163,6 +164,18 @@ namespace lwrcl
       }
     }
 
+    // A publisher of a node on a Native IPC graph (see core/native_graph.hpp).
+    Publisher(std::shared_ptr<detail::NativePublisher<T>> native, const std::string &topic_name)
+        : IPublisher(),
+          std::enable_shared_from_this<Publisher<T>>(),
+          topic_name_(topic_name),
+          entity_id_(0),
+          alive_(std::make_shared<std::atomic<bool>>(true)),
+          native_(std::move(native))
+    {
+      if (!native_) throw std::invalid_argument("Missing Native publisher");
+    }
+
     ~Publisher() override
     {
       cleanup();
@@ -175,24 +188,34 @@ namespace lwrcl
 
     void publish(const std::shared_ptr<T> &message) const
     {
+      if (native_)
+      {
+        if (message) native_->publish(std::shared_ptr<const T>(message));
+        return;
+      }
       if (!alive_->load(std::memory_order_acquire) || !has_publisher() || !message) return;
       publish_impl(*message);
     }
 
     void publish(std::unique_ptr<T> message) const
     {
+      if (native_)
+      {
+        if (message) native_->publish(std::move(message));
+        return;
+      }
       if (!alive_->load(std::memory_order_acquire) || !has_publisher() || !message) return;
       publish_impl(*message);
     }
 
     void publish(T &message) const
     {
-      if (!alive_->load(std::memory_order_acquire) || !has_publisher()) return;
-      publish_impl(message);
+      publish(static_cast<const T &>(message));
     }
 
     void publish(const T &message) const
     {
+      if (native_) return publish_native(message);
       if (!alive_->load(std::memory_order_acquire) || !has_publisher()) return;
       publish_impl(message);
     }
@@ -203,14 +226,22 @@ namespace lwrcl
     template <typename U = T, std::enable_if_t<!std::is_same<U, SerializedMessage>::value, int> = 0>
     void publish(const SerializedMessage &serialized) const
     {
-      if (!alive_->load(std::memory_order_acquire) || !has_publisher()) return;
       const auto &raw = serialized.get_rcl_serialized_message();
+      if (native_)
+      {
+        auto message = std::make_unique<T>();
+        Serialization<T>::deserialize_message(&serialized, message.get());
+        native_->publish(std::move(message));
+        return;
+      }
+      if (!alive_->load(std::memory_order_acquire) || !has_publisher()) return;
       if (!raw.buffer || raw.length < 4) throw std::invalid_argument("SerializedMessage holds no CDR sample");
       put(zenoh::Bytes(std::vector<uint8_t>(raw.buffer, raw.buffer + raw.length)));
     }
 
     int32_t get_subscriber_count() const override
     {
+      if (native_) return native_->subscription_count();
       return sub_counter_ ? sub_counter_->count() : 0;
     }
 
@@ -227,6 +258,7 @@ namespace lwrcl
     // host deserialize straight from the mapped buffer.
     bool can_loan_messages() const
     {
+      if (native_) return native_->can_loan_messages();
       return zenoh_shm::fixed_size<T> && zenoh_shm::available && has_publisher() &&
              zenoh_shm::enabled(participant_->session());
     }
@@ -277,6 +309,14 @@ namespace lwrcl
     }
 
     friend class LoanedMessage<T>;
+
+    // Native graph: the sample a const subscription callback is running with is shared, not
+    // copied (see detail::CurrentSampleScope); any other is copied, as publish(const T&) must.
+    void publish_native(const T &message) const
+    {
+      if (auto shared = detail::shared_current_sample(message)) native_->publish(std::move(shared));
+      else native_->publish(std::make_unique<T>(message));
+    }
 
     std::optional<zenoh_shm::Buffer> reserve_shm() const
     {
@@ -454,6 +494,7 @@ namespace lwrcl
     std::optional<zenoh::LivelinessToken> lv_token_;
     std::unique_ptr<zenoh_compat::LivelinessCounter> sub_counter_;
     std::shared_ptr<LateHash> late_hash_;
+    std::shared_ptr<detail::NativePublisher<T>> native_;
   };
 
   template <typename T>
@@ -465,15 +506,17 @@ namespace lwrcl
     explicit LoanedMessage(Publisher<T> &publisher)
         : publisher_(&publisher),
           publisher_weak_(publisher.weak_from_this()),
-          message_(new T()),
+          native_(publisher.native_ ? publisher.native_->borrow() : nullptr),
+          message_(native_ ? &native_->get() : new T()),
           is_valid_(true),
-          shm_(publisher.reserve_shm())
+          shm_(native_ ? std::nullopt : publisher.reserve_shm())
     {
     }
 
     LoanedMessage(LoanedMessage &&other) noexcept
         : publisher_(other.publisher_),
           publisher_weak_(std::move(other.publisher_weak_)),
+          native_(std::move(other.native_)),
           message_(other.message_),
           is_valid_(other.is_valid_),
           shm_(std::move(other.shm_))
@@ -491,6 +534,7 @@ namespace lwrcl
         release();
         publisher_ = other.publisher_;
         publisher_weak_ = std::move(other.publisher_weak_);
+        native_ = std::move(other.native_);
         message_ = other.message_;
         is_valid_ = other.is_valid_;
         shm_ = std::move(other.shm_);
@@ -526,7 +570,7 @@ namespace lwrcl
 
     bool is_valid() const { return is_valid_ && message_ != nullptr && !publisher_weak_.expired(); }
     // True when the sample owns a Zenoh shared-memory buffer.
-    bool is_loaned() const { return shm_.has_value(); }
+    bool is_loaned() const { return shm_.has_value() || (native_ && native_->is_loaned()); }
     Publisher<T> *get_publisher() const { return publisher_; }
 
     T *release_ownership()
@@ -541,11 +585,19 @@ namespace lwrcl
     {
       if (is_valid_ && message_)
       {
-        delete message_;
+        if (!native_) delete message_;
         message_ = nullptr;
         is_valid_ = false;
       }
+      native_.reset();
       shm_.reset();
+    }
+
+    std::unique_ptr<detail::NativeLoan<T>> take_native()
+    {
+      message_ = nullptr;
+      is_valid_ = false;
+      return std::move(native_);
     }
 
     std::optional<zenoh_shm::Buffer> take_shm()
@@ -558,6 +610,7 @@ namespace lwrcl
   private:
     Publisher<T> *publisher_;
     std::weak_ptr<Publisher<T>> publisher_weak_;
+    std::unique_ptr<detail::NativeLoan<T>> native_;  // a node on a Native IPC graph: owns message_
     T *message_;
     bool is_valid_;
     std::optional<zenoh_shm::Buffer> shm_;
@@ -579,6 +632,11 @@ namespace lwrcl
     if (loaned_message.get_publisher() != this)
     {
       throw std::runtime_error("Cannot publish loaned message borrowed from a different publisher");
+    }
+    if (native_)
+    {
+      native_->publish(loaned_message.take_native());
+      return;
     }
     auto shm = loaned_message.take_shm();
     std::unique_ptr<T> msg(loaned_message.release_ownership());

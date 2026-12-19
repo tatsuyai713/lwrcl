@@ -62,7 +62,37 @@
       }
       const PublisherOptions &parameter_event_publisher_options() const { return parameter_event_publisher_options_; }
 
+      // rclcpp: the context of the node. LWRCL uses its domain id (InitOptions::set_domain_id) and,
+      // for a context whose init() arguments name an enclave ("--ros-args --enclave <name>"), the
+      // Native IPC graph that enclave names: a Zenoh program can so also have nodes on Native IPC
+      // (see rclcpp/context.hpp). Set it after the context's init(): the node reads the context as
+      // it is when this option is set. Without it (or with the default context) the node is on the
+      // program's own middleware and domain.
+      template <class ContextT>
+      NodeOptions &context(const std::shared_ptr<ContextT> &value)
+      {
+        lwrcl_context_ = value;
+        lwrcl_context_graph_ = value ? value->lwrcl_context_graph() : ::lwrcl::detail::ContextGraph{};
+        return *this;
+      }
+      NodeOptions &context(std::nullptr_t)
+      {
+        lwrcl_context_.reset();
+        lwrcl_context_graph_ = ::lwrcl::detail::ContextGraph{};
+        return *this;
+      }
+      // The context set, or the global default context.
+      template <class ContextT = ::rclcpp::Context>
+      std::shared_ptr<ContextT> context() const
+      {
+        if (lwrcl_context_) return std::static_pointer_cast<ContextT>(lwrcl_context_);
+        return ContextT::lwrcl_global_default_context();
+      }
+      const ::lwrcl::detail::ContextGraph &lwrcl_context_graph() const { return lwrcl_context_graph_; }
+
     private:
+      std::shared_ptr<::rclcpp::Context> lwrcl_context_;
+      ::lwrcl::detail::ContextGraph lwrcl_context_graph_;
       std::vector<Parameter> parameter_overrides_;
       std::vector<std::string> arguments_;
       bool use_global_arguments_ = true;

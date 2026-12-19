@@ -27,6 +27,15 @@
 
 #include <org/eclipse/cyclonedds/core/cdr/basic_cdr_ser.hpp>
 
+// Nodes on Native IPC graphs (NodeOptions::context() with an enclave, see rclcpp/context.hpp) need
+// the Native transport: Linux and the CycloneDDS-generated message types.
+#if !defined(LWRCL_HAS_NATIVE_GRAPHS) && !defined(LWRCL_NO_NATIVE_GRAPHS) && defined(__linux__) && \
+    defined(__has_include)
+#if __has_include(<dds/topic/TopicTraits.hpp>)
+#define LWRCL_HAS_NATIVE_GRAPHS 1
+#endif
+#endif
+
 #include "core/node_topics.hpp"
 #include "core/node_interfaces_fwd.hpp"
 #include "core/node_entities.hpp"
@@ -78,6 +87,41 @@ namespace lwrcl
 #include "core/node_options.inc"
 
     std::shared_ptr<ZenohParticipant> get_participant() const;
+
+    // A node whose context names a Native IPC graph (see rclcpp/context.hpp): its Native graph,
+    // else nullptr. Its subscriptions take the callback as given (no adapter, no copy of a const
+    // sample) and its Native dispatch runs them.
+    detail::NativeGraph *lwrcl_native_graph() const { return native_graph_.get(); }
+    template <typename T, typename Callback>
+    std::shared_ptr<Subscription<T>> lwrcl_native_subscription(const std::string &topic, const QoS &qos,
+                                                              Callback &&callback,
+                                                              const std::shared_ptr<CallbackGroup> &group_option)
+    {
+      const std::string resolved = resolve_topic_name(topic);
+#ifdef LWRCL_HAS_NATIVE_GRAPHS
+      if constexpr (detail::native_graph_type<T>)
+      {
+        auto &node = ::lwrcl::detail::entity_owner(*this);  // the parent of a sub-node
+        auto group = node.lwrcl_entity_group(group_option);
+        auto subscription = std::make_shared<Subscription<T>>(
+            detail::make_native_subscription<T>(*node.native_graph_, resolved, qos, std::forward<Callback>(callback),
+                                                group, group ? group->lwrcl_callback_mutex() : node.callback_mutex_),
+            resolved);
+        core::detail::register_local_endpoint<T>(node, false, resolved, subscription);
+        {
+          std::lock_guard<std::mutex> lock(node.entity_list_mutex_);
+          node.subscription_list_.push_front(subscription);
+          node.entity_generation_.fetch_add(1, std::memory_order_acq_rel);
+        }
+        node.notify_spin_wakeup();
+        return subscription;
+      }
+#endif
+      (void)qos;
+      (void)callback;
+      (void)group_option;
+      throw_native_unsupported(resolved);
+    }
     // As rclcpp: C strings that stay valid for the life of the node.
     const char *get_name() const;
     const char *get_namespace() const;
@@ -92,6 +136,15 @@ namespace lwrcl
     std::shared_ptr<Publisher<T>> make_transport_publisher(
         const std::string &full_topic, const QoS &qos)
     {
+      if (native_graph_)
+      {
+#ifdef LWRCL_HAS_NATIVE_GRAPHS
+        if constexpr (detail::native_graph_type<T>)
+          return std::make_shared<Publisher<T>>(detail::make_native_publisher<T>(*native_graph_, full_topic, qos),
+                                                full_topic);
+#endif
+        throw_native_unsupported(full_topic);
+      }
       auto publisher = std::make_shared<Publisher<T>>(
           participant_, full_topic, qos, node_id_, namespace_, name_);
       return publisher;
@@ -102,6 +155,17 @@ namespace lwrcl
         const std::string &full_topic, const QoS &qos,
         std::function<void(std::shared_ptr<T>)> callback_function)
     {
+      if (native_graph_)
+      {
+#ifdef LWRCL_HAS_NATIVE_GRAPHS
+        if constexpr (detail::native_graph_type<T>)
+          return std::make_shared<Subscription<T>>(
+              detail::make_native_subscription<T>(*native_graph_, full_topic, qos, std::move(callback_function),
+                                                  nullptr, callback_mutex_),
+              full_topic);
+#endif
+        throw_native_unsupported(full_topic);
+      }
       auto subscription = std::make_shared<Subscription<T>>(
           participant_, full_topic, qos, std::move(callback_function),
           callback_mutex_, node_id_, namespace_, name_);
@@ -111,10 +175,13 @@ namespace lwrcl
 
     friend class core::NodeEntities<Node, Service, Client>;
 
+    [[noreturn]] void throw_native_unsupported(const std::string &name) const;
+
     template <typename T>
     std::shared_ptr<Service<T>> make_transport_service(const std::string &resolved,
         std::function<void(std::shared_ptr<typename T::Request>, std::shared_ptr<typename T::Response>)> callback_function)
     {
+      if (native_graph_) throw_native_unsupported(resolved);
       return std::make_shared<Service<T>>(
           participant_, resolved, std::move(callback_function),
           callback_mutex_, node_id_, namespace_, name_);
@@ -125,6 +192,7 @@ namespace lwrcl
     std::shared_ptr<Service<T>> make_transport_service(const std::string &resolved,
         std::function<void(std::shared_ptr<rmw_request_id_t>, std::shared_ptr<typename T::Request>)> callback_function)
     {
+      if (native_graph_) throw_native_unsupported(resolved);
       return std::make_shared<Service<T>>(
           participant_, resolved, std::move(callback_function),
           callback_mutex_, node_id_, namespace_, name_);
@@ -133,6 +201,7 @@ namespace lwrcl
     template <typename T>
     std::shared_ptr<Client<T>> make_transport_client(const std::string &resolved)
     {
+      if (native_graph_) throw_native_unsupported(resolved);
       return std::make_shared<Client<T>>(
           participant_, resolved, callback_mutex_, node_id_, namespace_, name_);
     }
@@ -227,6 +296,7 @@ namespace lwrcl
     size_t count_graph_entities(const char *kind, const std::string &name) const;
 
     std::shared_ptr<ZenohParticipant> participant_;
+    std::shared_ptr<detail::NativeGraph> native_graph_;  // set: the node is on a Native IPC graph
     std::optional<zenoh::LivelinessToken> node_lv_token_;
     uint32_t node_id_{0};
     std::shared_ptr<std::mutex> callback_mutex_;
@@ -810,5 +880,9 @@ namespace lwrcl
 #define LWRCL_INFO(logger, ...) (logger).log(lwrcl::INFO, __VA_ARGS__)
 #define LWRCL_WARN(logger, ...) (logger).log(lwrcl::WARN, __VA_ARGS__)
 #define LWRCL_ERROR(logger, ...) (logger).log(lwrcl::ERROR, __VA_ARGS__)
+
+#ifdef LWRCL_HAS_NATIVE_GRAPHS
+#include "transport/native_graph_bridge.hpp"
+#endif
 
 #endif // LWRCL_HPP_

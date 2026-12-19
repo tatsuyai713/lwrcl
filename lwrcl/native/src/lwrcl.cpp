@@ -97,14 +97,20 @@ namespace lwrcl
       : Node(domain_id, name, ns, NodeOptions()) {}
 
   Node::Node(int domain_id, const std::string &name, const std::string &ns, const NodeOptions &options)
-      : domain_(domain_id < 0 ? default_domain() : domain_id),
-        transport_(std::make_shared<native::Node>(context(domain_))),
+      : domain_(options.lwrcl_context_graph().own ? static_cast<int>(options.lwrcl_context_graph().domain_id)
+                                                  : domain_id < 0 ? default_domain() : domain_id),
+        enclave_(options.lwrcl_context_graph().own && !options.lwrcl_context_graph().enclave.empty()
+                     ? options.lwrcl_context_graph().enclave
+                     : "/"),
+        transport_(std::make_shared<native::Node>(context(domain_, enclave_))),
         callback_mutex_(std::make_shared<std::mutex>()),
         clock_(std::make_shared<Clock>(options.clock_type())),
         name_(core::node_identity(name, ns, options).first),
         namespace_(core::node_identity(name, ns, options).second),
         node_options_(options)
   {
+    if (options.lwrcl_context_graph().own && !options.lwrcl_context_graph().valid)
+      throw std::runtime_error("The context of node '" + name + "' is not initialized");
     init_parameter_overrides();
     init_sim_time();
     register_active_node(this);
@@ -140,7 +146,7 @@ namespace lwrcl
     // cached per key until the directory changes, at most native::peer_count_ttl.
     try
     {
-      if (const auto *domain = context(domain_)->domain())
+      if (const auto *domain = context(domain_, enclave_)->domain())
       {
         for (const auto &channel : channels)
         {

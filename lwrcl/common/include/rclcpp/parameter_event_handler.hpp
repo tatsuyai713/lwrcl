@@ -2,9 +2,8 @@
 #define RCLCPP__PARAMETER_EVENT_HANDLER_HPP_
 
 // rclcpp::ParameterEventHandler (Jazzy API) for the Zenoh and Native backends. Header-only.
-// Callbacks run in the executor of the handler's node, as rclcpp. The rcl_interfaces message
-// library is needed only by programs that use rcl_interfaces::msg::ParameterEvent themselves
-// (event callbacks, get_parameter(s)_from_event()): those functions are templates on the event type.
+// Callbacks run in the executor of the handler's node, as rclcpp. Events are the generated
+// rcl_interfaces::msg::ParameterEvent (link rcl_interfaces, as with rclcpp).
 
 #include <algorithm>
 #include <functional>
@@ -41,8 +40,6 @@ namespace lwrcl
     using UniquePtr = std::unique_ptr<ParameterEventCallbackHandle>;
     using ParameterEventCallbackType = std::function<void(const rcl_interfaces::msg::ParameterEvent &)>;
     ParameterEventCallbackType callback;
-    // LWRCL: the callback above, fed from the wire type.
-    std::function<void(const parameter_wire::ParameterEvent &)> lwrcl_dispatch;
   };
 
   class ParameterEventHandler
@@ -60,24 +57,17 @@ namespace lwrcl
       if (!n) throw std::invalid_argument("ParameterEventHandler needs a node");
       node_name_ = n->get_fully_qualified_name();
       node_namespace_ = n->get_namespace();
-      parameter_wire::register_type_hashes();
-      event_subscription_ = n->template create_subscription<parameter_wire::ParameterEvent>(
-          "/parameter_events", qos, [callbacks = callbacks_](std::shared_ptr<const parameter_wire::ParameterEvent> event) {
+      event_subscription_ = n->template create_subscription<rcl_interfaces::msg::ParameterEvent>(
+          "/parameter_events", qos, [callbacks = callbacks_](std::shared_ptr<const rcl_interfaces::msg::ParameterEvent> event) {
             callbacks->dispatch(*event);
           });
     }
 
     // The callback takes const rcl_interfaces::msg::ParameterEvent & (as rclcpp).
-    template <class CallbackT, class EventT = parameter_client_detail::event_type_of<CallbackT>>
-    ParameterEventCallbackHandle::SharedPtr add_parameter_event_callback(CallbackT &&callback)
+    ParameterEventCallbackHandle::SharedPtr add_parameter_event_callback(ParameterEventCallbackType callback)
     {
       auto handle = std::make_shared<ParameterEventCallbackHandle>();
-      handle->callback = std::forward<CallbackT>(callback);
-      std::weak_ptr<ParameterEventCallbackHandle> weak = handle;
-      handle->lwrcl_dispatch = [weak](const parameter_wire::ParameterEvent &wire) {
-        if (auto h = weak.lock())
-          if (h->callback) h->callback(parameter_msg::convert_event<EventT>(wire));
-      };
+      handle->callback = std::move(callback);
       std::lock_guard<std::recursive_mutex> lock(callbacks_->mutex);
       callbacks_->event_callbacks.push_front(handle);
       return handle;
@@ -189,7 +179,7 @@ namespace lwrcl
       std::list<ParameterEventCallbackHandle::WeakPtr> event_callbacks;
       std::vector<std::string> nodes_filter;
 
-      void dispatch(const parameter_wire::ParameterEvent &event)
+      void dispatch(const rcl_interfaces::msg::ParameterEvent &event)
       {
         std::lock_guard<std::recursive_mutex> lock(mutex);
         if (!nodes_filter.empty() &&
@@ -216,7 +206,7 @@ namespace lwrcl
         {
           if (auto h = it->lock())
           {
-            if (h->lwrcl_dispatch) h->lwrcl_dispatch(event);
+            if (h->callback) h->callback(event);
             ++it;
           }
           else
