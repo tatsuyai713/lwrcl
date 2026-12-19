@@ -1,7 +1,11 @@
 #pragma once
 
+#include "core/graph_types.hpp"
+
 // A graph is scoped to a transport and domain. Zenoh supplies its own discovery.
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -9,6 +13,8 @@
 #include <set>
 #include <string>
 #include <typeinfo>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -69,14 +75,6 @@ namespace lwrcl::core
   {
     return resolved.compare(0, 3, "rt/") == 0 ? resolved.substr(2) : resolved;
   }
-
-  enum class EndpointKind
-  {
-    Publisher,
-    Subscription,
-    Service,
-    Client
-  };
 
   class LocalGraph
   {
@@ -272,12 +270,92 @@ namespace lwrcl::core
     std::shared_ptr<LocalGraph> graph_;
   };
 
-  // "/ns/name" from a node namespace ("/", "/ns" or "/ns/") and name.
-  inline std::string fully_qualified_node_name(const std::string &ns, const std::string &name)
+  template <class Node>
+  class NodeGraph
   {
-    if (ns.empty() || ns == "/") return "/" + name;
-    std::string out = ns.front() == '/' ? ns : "/" + ns;
-    if (out.back() != '/') out += '/';
-    return out + name;
-  }
+  public:
+    const LocalGraphNode &lwrcl_graph_node() const { return graph_node_; }
+
+    size_t count_publishers(const std::string &topic) const
+    {
+      return graph().count(EndpointKind::Publisher, graph_topic(node().resolve_topic_name(topic)));
+    }
+
+    size_t count_subscribers(const std::string &topic) const
+    {
+      return graph().count_subscribers_best_effort(graph_topic(node().resolve_topic_name(topic)));
+    }
+
+    std::map<std::string, std::vector<std::string>> get_topic_names_and_types() const
+    {
+      return graph().topic_names_and_types();
+    }
+
+    std::vector<std::string> get_node_names() const { return graph().node_names(); }
+
+    template <class T, class Endpoint>
+    void record_endpoint(EndpointKind kind, const std::string &name, const std::shared_ptr<Endpoint> &endpoint,
+                         std::string channel = {}) const
+    {
+      LocalGraph::Endpoint e;
+      e.kind = kind;
+      e.node = node().get_fully_qualified_name();
+      e.topic = graph_topic(name);
+      e.type = ros_type_name<T>();
+      e.channel = std::move(channel);
+      e.alive = endpoint;
+      if constexpr (std::is_convertible_v<std::shared_ptr<Endpoint>, std::shared_ptr<IPublisher>>)
+        if (kind == EndpointKind::Publisher) e.publisher = endpoint;
+      graph_node_.add(std::move(e));
+    }
+
+  protected:
+    void start_graph(const char *transport, int domain, const std::string &directory = {})
+    {
+      graph_node_.start(LocalGraph::open(transport, domain, directory), node().get_fully_qualified_name());
+    }
+    void stop_graph() { graph_node_.stop(); }
+    LocalGraphNode graph_node_;
+
+  private:
+    const Node &node() const { return static_cast<const Node &>(*this); }
+    const LocalGraph &graph() const { return graph_node_.graph(); }
+  };
+
+  template <class Node>
+  class GraphObserver
+  {
+  protected:
+    const Node &owner() const { return static_cast<const Node &>(*this); }
+
+    template <class EventPtr, class Running>
+    void wait_for_discovery(const EventPtr &event, std::chrono::nanoseconds timeout, Running running) const
+    {
+      const auto before = graph_signature();
+      const auto end = std::chrono::steady_clock::now() + timeout;
+      while (running() && !event->check())
+      {
+        if (graph_signature() != before)
+        {
+          event->set();
+          return;
+        }
+        if (std::chrono::steady_clock::now() >= end) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+    }
+
+  private:
+    // A text that changes when the graph changes (for wait_for_graph_change()).
+    std::string graph_signature() const
+    {
+      std::vector<std::string> items;
+      for (const auto &e : owner().lwrcl_graph_entries())
+        items.push_back(e.kind + '|' + e.node_namespace + '|' + e.node_name + '|' + e.topic + '|' + e.type);
+      std::sort(items.begin(), items.end());
+      std::string out;
+      for (const auto &i : items) out += i + '\n';
+      return out;
+    }
+  };
 } // namespace lwrcl::core

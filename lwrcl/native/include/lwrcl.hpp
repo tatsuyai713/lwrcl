@@ -30,13 +30,14 @@
 
 #include <org/eclipse/cyclonedds/core/cdr/basic_cdr_ser.hpp>
 
+#include "core/future.hpp"
 #include "core/node_entities.hpp"
 #include "core/node_interfaces_fwd.hpp"
 #include "clock_time_duration.hpp"
 #include "logger.hpp"
 #include "parameter.hpp"
 #include "core/parameter_types.hpp"
-#include "core/graph.hpp"
+#include "core/graph_types.hpp"
 #include "qos.hpp"
 #include "rate.hpp"
 #include "serialized_message.hpp"
@@ -54,6 +55,17 @@ namespace lwrcl
 #include "core/subscription_loan.inc"
 }
 #include "transport/idl.hpp"
+#include "core/discovery.hpp"
+
+#if LWRCL_HAS_GRAPH_DISCOVERY
+#include "native_discovery.hpp"
+#else
+namespace lwrcl::native
+{
+  template <class Node>
+  class Discovery : public core::NoDiscovery {};
+}
+#endif
 
 namespace lwrcl
 {
@@ -93,9 +105,10 @@ namespace lwrcl
 
   class Node : public std::enable_shared_from_this<Node>,
                public core::ExecutorSource,
-               public core::NodeEntities<Node, Service, Client>
+               public core::NodeEntities<Node, Service, Client, native::Discovery<Node>>
   {
-    friend class core::NodeEntities<Node, Service, Client>;
+    friend class core::NodeEntities<Node, Service, Client, native::Discovery<Node>>;
+    friend class native::Discovery<Node>;
     using Graph = lwrcl::native::Context;
 
     // enclave: "/" the graph of the middleware configuration, else the base path of the graph's
@@ -223,23 +236,14 @@ namespace lwrcl
                                "') is not supported by the LWRCL Native transport (use Zenoh)");
     }
 
-    size_t count_publishers(const std::string &topic_name) const
+    // Records a service or client of the parent (owner) node in the process graph, returns it.
+    template <class T, class Endpoint>
+    std::shared_ptr<Endpoint> lwrcl_registered_endpoint(core::EndpointKind kind, const std::string &name,
+                                                        std::shared_ptr<Endpoint> endpoint)
     {
-      return count_endpoints(core::EndpointKind::Publisher, resolve(topic_name));
+      lwrcl_entity_owner().record_endpoint<T>(kind, name, endpoint);
+      return endpoint;
     }
-    size_t count_subscribers(const std::string &topic_name) const
-    {
-      return count_endpoints(core::EndpointKind::Subscription, resolve(topic_name));
-    }
-    std::map<std::string, std::vector<std::string>> get_topic_names_and_types() const
-    {
-      return graph_node_.graph().topic_names_and_types();
-    }
-    std::vector<std::string> get_node_names() const
-    {
-      return graph_node_.graph().node_names();
-    }
-
     template <class T, class Callback, class... Args>
     auto create_service(const std::string &name, Callback &&cb, Args &&...)
     {
@@ -332,24 +336,6 @@ namespace lwrcl
     std::string fully_qualified_name_ = core::fully_qualified_node_name(namespace_, name_);
     // Built once: get_logger() is called per log line and must not build strings or lock.
     Logger logger_{detail::node_logger_name(namespace_, name_)};
-    core::LocalGraphNode graph_node_;
-
-    template <class T, class Endpoint>
-    void register_endpoint(core::EndpointKind kind, const std::string &topic, const std::shared_ptr<Endpoint> &endpoint)
-    {
-      core::LocalGraph::Endpoint e;
-      e.kind = kind;
-      e.node = fully_qualified_name_;
-      e.topic = topic;
-      e.type = core::ros_type_name<T>();
-      e.channel = native::channel<T>(topic);
-      e.alive = std::static_pointer_cast<const void>(endpoint);
-      graph_node_.add(std::move(e));
-    }
-
-    size_t count_endpoints(core::EndpointKind kind, const std::string &topic) const;
-    mutable std::mutex peer_counts_mutex_;
-    mutable std::map<std::string, std::unique_ptr<native::PeerCountCache>> peer_counts_;
     NodeOptions node_options_;
     std::atomic<bool> stop_flag_{false};
     std::atomic<uint64_t> entity_generation_{0};
@@ -359,7 +345,6 @@ namespace lwrcl
     Parameters parameters_;
 
   };
-#include "core/future.inc"
 #include "core/executors.inc"
 #include "core/spin_future.inc"
 } // namespace lwrcl

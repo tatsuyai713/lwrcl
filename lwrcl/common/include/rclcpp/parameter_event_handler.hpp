@@ -1,5 +1,4 @@
-#ifndef RCLCPP__PARAMETER_EVENT_HANDLER_HPP_
-#define RCLCPP__PARAMETER_EVENT_HANDLER_HPP_
+#pragma once
 
 // rclcpp::ParameterEventHandler (Jazzy API). Header-only.
 // Callbacks run in the executor of the handler's node, as rclcpp. Events are the generated
@@ -16,10 +15,8 @@
 #include <utility>
 #include <vector>
 
-#include "rclcpp/rclcpp.hpp"
 #include "rclcpp/parameter_client.hpp"
 
-#if defined(LWRCL_CORE_PARAMETER_TYPES_HPP_) && LWRCL_HAS_PARAMETER_SERVICES
 namespace lwrcl
 {
   struct ParameterCallbackHandle
@@ -238,6 +235,3 @@ namespace rclcpp
   using ParameterEventCallbackHandle = ::lwrcl::ParameterEventCallbackHandle;
   using ParameterEventHandler = ::lwrcl::ParameterEventHandler;
 } // namespace rclcpp
-#endif
-
-#endif // RCLCPP__PARAMETER_EVENT_HANDLER_HPP_

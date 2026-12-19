@@ -1,6 +1,10 @@
-#ifndef RCLCPP_SERVICE_HPP_
-#define RCLCPP_SERVICE_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/detail/entity_bases.hpp"
+#include "rclcpp/callback_group.hpp"
 
-#endif // RCLCPP_SERVICE_HPP_
+namespace rclcpp
+{
+  template <typename T>
+  using Service = ::lwrcl::Service<T>;
+} // namespace rclcpp

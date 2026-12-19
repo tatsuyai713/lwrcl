@@ -75,6 +75,12 @@ namespace lwrcl
       return *mtx;
     }
 
+    Duration checked_rate_period(const Duration &period)
+    {
+      if (period.nanoseconds() <= 0) throw std::invalid_argument("period must be greater than zero");
+      return period;
+    }
+
     Duration period_from_rate_hz(double rate_hz)
     {
       if (!std::isfinite(rate_hz) || rate_hz <= 0.0)

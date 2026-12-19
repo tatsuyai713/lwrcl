@@ -15,16 +15,13 @@
 // (rclcpp::create_timer, create_publisher, spin(base), Executor::add_node(base), ...) reach the
 // node core through them.
 //
-// What the graph API sees:
+// Graph discovery is enabled only in the all profile.
 //  Zenoh: the whole domain, from the rmw_zenoh_cpp liveliness tokens (other processes, rmw_zenoh_cpp
 //    nodes included): nodes, publishers, subscriptions, services and clients with their types, QoS,
 //    type hashes; endpoint GIDs are derived from the session id and entity id the way LWRCL makes
 //    publisher GIDs (equal to MessageInfo::get_rmw_message_info().publisher_gid for LWRCL
 //    publishers; for rmw_zenoh_cpp entities they are LWRCL's own values, not rmw_zenoh_cpp's).
-//  Native: the nodes, publishers and subscriptions of this process only (Native IPC discovery is
-//    keyed by topic and type and names no nodes); services and clients are not listed; QoS is
-//    reported as the default and GIDs are zero. count_publishers()/count_subscribers() also count
-//    other processes (see Node::count_publishers).
+//  Native: peers sharing an IPC directory. QoS defaults and zero GIDs are reported.
 //  wait_for_graph_change() polls the graph (every 10 ms) until it differs or the timeout passes.
 
 #include <algorithm>
@@ -40,222 +37,19 @@
 #include <type_traits>
 
 #include "core/node_interfaces_fwd.hpp"
+#include "core/graph_event.hpp"
+#include "core/node_interface_access.hpp"
 
 namespace lwrcl
 {
-  // rosidl_type_hash_t (rosidl_runtime_c/type_hash.h).
-  struct lwrcl_rosidl_type_hash_t
-  {
-    uint8_t version = 0;
-    uint8_t value[32] = {};
-  };
-
-  // rclcpp::EndpointType / rclcpp::TopicEndpointInfo.
-  enum class EndpointType
-  {
-    Invalid = 0,
-    Publisher,
-    Subscription
-  };
-
-  class TopicEndpointInfo
-  {
-  public:
-    TopicEndpointInfo() : qos_profile_(10) {}
-    std::string &node_name() { return node_name_; }
-    const std::string &node_name() const { return node_name_; }
-    std::string &node_namespace() { return node_namespace_; }
-    const std::string &node_namespace() const { return node_namespace_; }
-    std::string &topic_type() { return topic_type_; }
-    const std::string &topic_type() const { return topic_type_; }
-    EndpointType &endpoint_type() { return endpoint_type_; }
-    const EndpointType &endpoint_type() const { return endpoint_type_; }
-    std::array<uint8_t, 16> &endpoint_gid() { return endpoint_gid_; }
-    const std::array<uint8_t, 16> &endpoint_gid() const { return endpoint_gid_; }
-    QoS &qos_profile() { return qos_profile_; }
-    const QoS &qos_profile() const { return qos_profile_; }
-    lwrcl_rosidl_type_hash_t &topic_type_hash() { return topic_type_hash_; }
-    const lwrcl_rosidl_type_hash_t &topic_type_hash() const { return topic_type_hash_; }
-
-  private:
-    std::string node_name_;
-    std::string node_namespace_;
-    std::string topic_type_;
-    EndpointType endpoint_type_ = EndpointType::Invalid;
-    std::array<uint8_t, 16> endpoint_gid_{};
-    QoS qos_profile_;
-    lwrcl_rosidl_type_hash_t topic_type_hash_;
-  };
-
-  // rclcpp::Event (graph events).
-  class Event
-  {
-  public:
-    using SharedPtr = std::shared_ptr<Event>;
-    using WeakPtr = std::weak_ptr<Event>;
-    Event() = default;
-    Event(const Event &) = delete;
-    Event &operator=(const Event &) = delete;
-    bool set() { return state_.exchange(true); }
-    bool check() { return state_.load(); }
-    bool check_and_clear() { return state_.exchange(false); }
-
-  private:
-    std::atomic_bool state_{false};
-  };
-
   namespace core
   {
-    // One entity of the ROS graph as LWRCL sees it (see the header comment).
-    struct GraphEntry
-    {
-      std::string kind; // "NN" node, "MP" publisher, "MS" subscription, "SS" service, "SC" client
-      std::string node_name;
-      std::string node_namespace;
-      std::string topic;
-      std::string type;
-      std::string type_hash;
-      QoS qos{10};
-      std::array<uint8_t, 16> gid{};
-    };
-
-    inline void split_fully_qualified_name(const std::string &fqn, std::string &ns, std::string &name)
-    {
-      const auto slash = fqn.rfind('/');
-      if (slash == std::string::npos)
-      {
-        ns = "/";
-        name = fqn;
-        return;
-      }
-      ns = slash == 0 ? "/" : fqn.substr(0, slash);
-      name = fqn.substr(slash + 1);
-    }
-
-#ifdef LWRCL_ZENOH_HEADER_HPP_
-    // rmw_zenoh_cpp's compact QoS string:
-    // <rel>:<dur>:<hist>,<depth>:<deadline s>,<ns>:<lifespan s>,<ns>:<liveliness>,<lease s>,<ns>
-    // Empty fields have rmw_zenoh_cpp's defaults (reliable, volatile, keep last 10, infinite).
-    inline QoS qos_from_zenoh_keyexpr(const std::string &text)
-    {
-      std::vector<std::string> f;
-      size_t start = 0;
-      while (true)
-      {
-        const size_t sep = text.find_first_of(":,", start);
-        f.push_back(text.substr(start, sep == std::string::npos ? std::string::npos : sep - start));
-        if (sep == std::string::npos) break;
-        start = sep + 1;
-      }
-      auto num = [&](size_t i, int64_t dflt) -> int64_t {
-        if (i >= f.size() || f[i].empty()) return dflt;
-        try
-        {
-          return std::stoll(f[i]);
-        }
-        catch (...)
-        {
-          return dflt;
-        }
-      };
-      QoS qos(static_cast<size_t>(num(3, 10)));
-      qos.reliability(num(0, 1) == 2 ? QoS::ReliabilityPolicy::BEST_EFFORT : QoS::ReliabilityPolicy::RELIABLE);
-      qos.durability(num(1, 2) == 1 ? QoS::DurabilityPolicy::TRANSIENT_LOCAL : QoS::DurabilityPolicy::VOLATILE);
-      if (num(2, 1) == 2) qos.keep_all();
-      auto duration = [&](size_t i) {
-        if (i + 1 >= f.size() || (f[i].empty() && f[i + 1].empty())) return RMWDuration::infinite();
-        return RMWDuration(num(i, 0), static_cast<uint32_t>(num(i + 1, 0)));
-      };
-      qos.deadline(duration(4));
-      qos.lifespan(duration(6));
-      if (num(8, 1) == 3) qos.liveliness(QoS::LivelinessPolicy::MANUAL_BY_TOPIC);
-      qos.liveliness_lease_duration(duration(9));
-      return qos;
-    }
-
-    // LWRCL's entity GID (zenoh_compat::make_entity_gid) from the session id text of a token.
-    inline std::array<uint8_t, 16> gid_from_zid_text(const std::string &zid, const std::string &eid)
-    {
-      std::array<uint8_t, 16> gid{};
-      std::string hex = zid.size() > 32 ? zid.substr(zid.size() - 32) : zid;
-      hex.insert(0, 32 - hex.size(), '0');
-      // zenoh::Id prints its bytes as a little-endian number: the last byte first.
-      for (size_t i = 0; i < 16; ++i)
-      {
-        const unsigned v = static_cast<unsigned>(std::strtoul(hex.substr(i * 2, 2).c_str(), nullptr, 16));
-        gid[15 - i] = static_cast<uint8_t>(v);
-      }
-      uint32_t id = 0;
-      try
-      {
-        id = static_cast<uint32_t>(std::stoul(eid));
-      }
-      catch (...)
-      {
-      }
-      gid[12] ^= static_cast<uint8_t>(id & 0xFFu);
-      gid[13] ^= static_cast<uint8_t>((id >> 8) & 0xFFu);
-      gid[14] ^= static_cast<uint8_t>((id >> 16) & 0xFFu);
-      gid[15] ^= static_cast<uint8_t>((id >> 24) & 0xFFu);
-      return gid;
-    }
-#endif
-
-    // The graph as this backend sees it.
-    template <class NodeT>
-    std::vector<GraphEntry> graph_entries(const NodeT &node)
-    {
-      std::vector<GraphEntry> out;
-#ifdef LWRCL_ZENOH_HEADER_HPP_
-      auto participant = node.get_participant();
-      if (!participant) return out;
-      for (const auto &e : participant->graph()->entities())
-      {
-        GraphEntry g;
-        g.kind = e.kind;
-        g.node_name = e.node_name;
-        g.node_namespace = e.node_namespace;
-        g.topic = e.topic;
-        g.type = e.type;
-        g.type_hash = e.type_hash;
-        if (!e.qos.empty()) g.qos = qos_from_zenoh_keyexpr(e.qos);
-        g.gid = gid_from_zid_text(e.zid, e.eid);
-        out.push_back(std::move(g));
-      }
-#else
-      auto snapshot = node.lwrcl_graph_node().graph().snapshot();
-      for (const auto &fqn : snapshot.names)
-      {
-        GraphEntry g;
-        g.kind = "NN";
-        split_fully_qualified_name(fqn, g.node_namespace, g.node_name);
-        out.push_back(std::move(g));
-      }
-      for (const auto &e : snapshot.endpoints)
-      {
-        GraphEntry g;
-        switch (e.kind)
-        {
-        case EndpointKind::Publisher: g.kind = "MP"; break;
-        case EndpointKind::Subscription: g.kind = "MS"; break;
-        case EndpointKind::Service: g.kind = "SS"; break;
-        case EndpointKind::Client: g.kind = "SC"; break;
-        }
-        split_fully_qualified_name(e.node, g.node_namespace, g.node_name);
-        g.topic = e.topic;
-        g.type = e.type;
-        out.push_back(std::move(g));
-      }
-#endif
-      return out;
-    }
-
     template <class NodeT>
     std::map<std::string, std::vector<std::string>> names_and_types_by_node(
         const NodeT &node, const std::string &node_name, const std::string &node_namespace,
         const char *kind)
     {
-      const auto entries = graph_entries(node);
+      const auto entries = node.lwrcl_graph_entries();
       std::string ns = node_namespace.empty() ? "/" : node_namespace;
       bool found = false;
       std::map<std::string, std::set<std::string>> by_name;
@@ -279,7 +73,7 @@ namespace lwrcl
     {
       const std::string resolved = no_mangle ? topic : node.lwrcl_resolve_name(topic, false, true);
       std::vector<TopicEndpointInfo> out;
-      for (const auto &e : graph_entries(node))
+      for (const auto &e : node.lwrcl_graph_entries())
       {
         if (e.kind != kind || e.topic != resolved) continue;
         TopicEndpointInfo info;
@@ -299,19 +93,6 @@ namespace lwrcl
         }
         out.push_back(std::move(info));
       }
-      return out;
-    }
-
-    // A text that changes when the graph changes (for wait_for_graph_change()).
-    template <class NodeT>
-    std::string graph_signature(const NodeT &node)
-    {
-      std::vector<std::string> items;
-      for (const auto &e : graph_entries(node))
-        items.push_back(e.kind + '|' + e.node_namespace + '|' + e.node_name + '|' + e.topic + '|' + e.type);
-      std::sort(items.begin(), items.end());
-      std::string out;
-      for (const auto &i : items) out += i + '\n';
       return out;
     }
 
@@ -661,58 +442,6 @@ namespace lwrcl
       using NodeInterfaceBase::NodeInterfaceBase;
     };
 
-    // ---- get_node_*_interface(node): a node (pointer, shared pointer, reference) or the interface ----
-    namespace detail
-    {
-      template <class T>
-      struct is_shared_ptr : std::false_type
-      {
-      };
-      template <class T>
-      struct is_shared_ptr<std::shared_ptr<T>> : std::true_type
-      {
-      };
-      template <class T>
-      decltype(auto) deref(T &&node)
-      {
-        using D = std::decay_t<T>;
-        if constexpr (is_shared_ptr<D>::value || std::is_pointer<D>::value)
-        {
-          if (!node) throw std::invalid_argument("node is null");
-          return (*node);
-        }
-        else
-        {
-          return (node);
-        }
-      }
-    } // namespace detail
-
-#define LWRCL_GET_NODE_INTERFACE(Name, method)                                                       \
-  inline std::shared_ptr<Name> method(const std::shared_ptr<Name> &iface) { return iface; }         \
-  inline std::shared_ptr<Name> method(Name *iface)                                                  \
-  {                                                                                                  \
-    return std::shared_ptr<Name>(std::shared_ptr<Name>(), iface);                                   \
-  }                                                                                                  \
-  template <class NodeT, class = std::enable_if_t<!std::is_convertible<NodeT, std::shared_ptr<Name>>::value && \
-                                                  !std::is_convertible<NodeT, Name *>::value>>        \
-  auto method(NodeT &&node)->decltype(detail::deref(std::forward<NodeT>(node)).method())             \
-  {                                                                                                  \
-    return detail::deref(std::forward<NodeT>(node)).method();                                       \
-  }
-    LWRCL_GET_NODE_INTERFACE(NodeBaseInterface, get_node_base_interface)
-    LWRCL_GET_NODE_INTERFACE(NodeClockInterface, get_node_clock_interface)
-    LWRCL_GET_NODE_INTERFACE(NodeGraphInterface, get_node_graph_interface)
-    LWRCL_GET_NODE_INTERFACE(NodeLoggingInterface, get_node_logging_interface)
-    LWRCL_GET_NODE_INTERFACE(NodeTimersInterface, get_node_timers_interface)
-    LWRCL_GET_NODE_INTERFACE(NodeTopicsInterface, get_node_topics_interface)
-    LWRCL_GET_NODE_INTERFACE(NodeServicesInterface, get_node_services_interface)
-    LWRCL_GET_NODE_INTERFACE(NodeParametersInterface, get_node_parameters_interface)
-    LWRCL_GET_NODE_INTERFACE(NodeTimeSourceInterface, get_node_time_source_interface)
-    LWRCL_GET_NODE_INTERFACE(NodeWaitablesInterface, get_node_waitables_interface)
-    LWRCL_GET_NODE_INTERFACE(NodeTypeDescriptionsInterface, get_node_type_descriptions_interface)
-#undef LWRCL_GET_NODE_INTERFACE
-
     // rclcpp::node_interfaces::NodeInterfaces<Interfaces...>: holds the named interfaces of a node.
     template <class... Interfaces>
     class NodeInterfaces
@@ -886,7 +615,7 @@ namespace lwrcl
   inline std::vector<std::pair<std::string, std::string>> Node::get_node_names_and_namespaces() const
   {
     std::set<std::pair<std::string, std::string>> found;
-    for (const auto &e : core::graph_entries(*this))
+    for (const auto &e : lwrcl_graph_entries())
       if (e.kind == "NN") found.emplace(e.node_name, e.node_namespace);
     return std::vector<std::pair<std::string, std::string>>(found.begin(), found.end());
   }
@@ -923,37 +652,6 @@ namespace lwrcl
       for (const auto &e : lwrcl_extras_.graph_events) registered = registered || e.lock() == event;
       if (!registered) throw exceptions::EventNotRegisteredError();
     }
-    const auto before = core::graph_signature(*this);
-    const auto end = std::chrono::steady_clock::now() + timeout;
-    while (ok() && !event->check())
-    {
-      if (core::graph_signature(*this) != before)
-      {
-        event->set();
-        return;
-      }
-      if (std::chrono::steady_clock::now() >= end) return;
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
+    wait_for_discovery(event, timeout, [] { return ok(); });
   }
-
-#ifdef LWRCL_NATIVE_IPC
-  inline size_t Node::count_services(const std::string &service_name) const
-  {
-    return graph_node_.graph().count(core::EndpointKind::Service, lwrcl_resolve_name(service_name, true));
-  }
-  inline size_t Node::count_clients(const std::string &service_name) const
-  {
-    return graph_node_.graph().count(core::EndpointKind::Client, lwrcl_resolve_name(service_name, true));
-  }
-  inline std::map<std::string, std::vector<std::string>> Node::get_service_names_and_types() const
-  {
-    std::map<std::string, std::set<std::string>> found;
-    for (const auto &e : graph_node_.graph().endpoints())
-      if (e.kind == core::EndpointKind::Service || e.kind == core::EndpointKind::Client) found[e.topic].insert(e.type);
-    std::map<std::string, std::vector<std::string>> out;
-    for (const auto &kv : found) out[kv.first].assign(kv.second.begin(), kv.second.end());
-    return out;
-  }
-#endif
 } // namespace lwrcl

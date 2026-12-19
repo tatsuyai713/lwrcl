@@ -1,6 +1,11 @@
-#ifndef RCLCPP_EXECUTORS_SINGLE_THREADED_EXECUTOR_HPP_
-#define RCLCPP_EXECUTORS_SINGLE_THREADED_EXECUTOR_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "lwrcl.hpp"
 
-#endif // RCLCPP_EXECUTORS_SINGLE_THREADED_EXECUTOR_HPP_
+namespace rclcpp::executors
+{
+  using SingleThreadedExecutor = lwrcl::executors::SingleThreadedExecutor;
+#ifdef LWRCL_HAS_EXECUTOR_BASE
+  using StaticSingleThreadedExecutor = lwrcl::executors::StaticSingleThreadedExecutor;
+#endif
+} // namespace rclcpp::executors

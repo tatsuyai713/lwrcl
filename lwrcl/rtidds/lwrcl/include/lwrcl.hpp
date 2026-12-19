@@ -25,6 +25,8 @@
 #include <dds/dds.hpp>
 
 #include "core/node_topics.hpp"
+#include "core/future.hpp"
+#include "core/service_bases.hpp"
 #include "core/node_entities.hpp"
 #include "clock_time_duration.hpp"
 #include "logger.hpp"
@@ -42,10 +44,8 @@ namespace lwrcl
 {
   extern void lwrcl_signal_handler(int signal);
   class Node;
-  class IService;
   template <typename T>
   class Service;
-  class IClient;
   template <typename T>
   class Client;
 
@@ -99,6 +99,7 @@ namespace lwrcl
       return subscription;
     }
 
+    friend class core::NodeGraph<Node>;
     friend class core::NodeEntities<Node, Service, Client>;
 
     template <typename T, typename Callback>
@@ -182,7 +183,6 @@ namespace lwrcl
     std::shared_ptr<dds::domain::DomainParticipant> participant_;
     std::shared_ptr<std::mutex> callback_mutex_;
     Clock::SharedPtr clock_;
-    core::LocalGraphNode graph_node_;
     std::string name_;
     std::string namespace_;
     mutable std::once_flag fully_qualified_name_once_;
@@ -234,218 +234,14 @@ namespace lwrcl
 
   namespace executors
   {
-    class SingleThreadedExecutor : public Executor
-    {
-    public:
-      SingleThreadedExecutor();
-      ~SingleThreadedExecutor();
-
-      SingleThreadedExecutor(const SingleThreadedExecutor &) = delete;
-      SingleThreadedExecutor &operator=(const SingleThreadedExecutor &) = delete;
-      SingleThreadedExecutor(SingleThreadedExecutor &&) = delete;
-      SingleThreadedExecutor &operator=(SingleThreadedExecutor &&) = delete;
-
-      void add_node(Node::SharedPtr node);
-      void remove_node(Node::SharedPtr node);
-      void spin();
-      void spin_some();
-      void clear();
-      void cancel();
-
-    private:
-      std::vector<Node::SharedPtr> nodes_;
-      std::atomic<bool> stop_flag_;
-      std::atomic<bool> cancel_requested_{false};
-      std::mutex mutex_;
-    };
-
-#if LWRCL_HAS_MULTI_EXECUTOR
-    class MultiThreadedExecutor : public Executor
-    {
-    public:
-      explicit MultiThreadedExecutor(size_t number_of_threads = 0);
-      MultiThreadedExecutor(const ExecutorOptions &, size_t threads = 0)
-          : MultiThreadedExecutor(threads) { (void)threads; }
-      ~MultiThreadedExecutor() override;
-
-      MultiThreadedExecutor(const MultiThreadedExecutor &) = delete;
-      MultiThreadedExecutor &operator=(const MultiThreadedExecutor &) = delete;
-      MultiThreadedExecutor(MultiThreadedExecutor &&) = delete;
-      MultiThreadedExecutor &operator=(MultiThreadedExecutor &&) = delete;
-
-      void add_node(Node::SharedPtr node);
-      void remove_node(Node::SharedPtr node);
-      void spin();
-      void spin_some();
-      void cancel();
-      void clear();
-      int get_number_of_threads() const;
-
-    private:
-      std::vector<Node::SharedPtr> nodes_;
-      std::vector<std::thread> threads_;
-      std::atomic<bool> stop_flag_;
-      std::atomic<bool> cancel_requested_{false};
-      size_t configured_threads_{0};
-      std::atomic<size_t> active_threads_{0};
-      mutable std::mutex mutex_;
-    };
-#endif
+#include "core/middleware_executors.inc"
   } // namespace executors
-
-  class IService
-  {
-  public:
-
-    using SharedPtr = std::shared_ptr<IService>;
-    virtual ~IService() = default;
-    virtual void stop() = 0;
-
-    IService(const IService &) = delete;
-    IService &operator=(const IService &) = delete;
-    IService(IService &&) = default;
-    IService &operator=(IService &&) = default;
-
-  protected:
-    IService() = default;
-  };
 
 #include "core/dds_service.inc"
 
-  class IClient
-  {
-  public:
-
-    using SharedPtr = std::shared_ptr<IClient>;
-    virtual ~IClient() = default;
-    virtual void stop() = 0;
-
-    IClient(const IClient &) = delete;
-    IClient &operator=(const IClient &) = delete;
-    IClient(IClient &&) = default;
-    IClient &operator=(IClient &&) = default;
-
-  protected:
-    IClient() = default;
-  };
-
-  enum FutureReturnCode
-  {
-    SUCCESS,
-    INTERRUPTED,
-    TIMEOUT
-  };
-
-  class FutureBase
-  {
-  public:
-    virtual ~FutureBase() = default;
-    virtual std::future_status wait_for(std::chrono::milliseconds timeout) = 0;
-
-    FutureBase(const FutureBase &) = delete;
-    FutureBase &operator=(const FutureBase &) = delete;
-    FutureBase(FutureBase &&) = default;
-    FutureBase &operator=(FutureBase &&) = default;
-
-  protected:
-    FutureBase() = default;
-  };
-
-  template <typename T>
-  class TypedFuture : public FutureBase
-  {
-  public:
-    explicit TypedFuture(std::shared_future<std::shared_ptr<T>> future)
-        : FutureBase(), future_(std::move(future)) {}
-
-    TypedFuture(const TypedFuture &) = delete;
-    TypedFuture &operator=(const TypedFuture &) = delete;
-    TypedFuture(TypedFuture &&) = default;
-    TypedFuture &operator=(TypedFuture &&) = default;
-
-    std::future_status wait_for(std::chrono::milliseconds timeout) override
-    {
-      return future_.wait_for(timeout);
-    }
-
-    std::shared_ptr<T> get() { return future_.get(); }
-
-  private:
-    std::shared_future<std::shared_ptr<T>> future_;
-  };
-
 #include "core/dds_client.inc"
 
-  template <typename DurationT = std::chrono::nanoseconds>
-  FutureReturnCode spin_until_future_complete(
-      std::shared_ptr<lwrcl::Node> node,
-      std::shared_ptr<FutureBase> future,
-      const DurationT &timeout = std::chrono::nanoseconds(-1))
-  {
-    if (!future) return INTERRUPTED;
-    const auto timeout_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(timeout);
-    const auto poll_interval = std::chrono::milliseconds(1);
-    if (timeout_ns.count() < 0)
-    {
-      while (ok() && (!node || !node->closed_.load()))
-      {
-        if (future->wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) return SUCCESS;
-        if (node) node->try_spin_some();
-        std::this_thread::sleep_for(poll_interval);
-      }
-      return INTERRUPTED;
-    }
-
-    const auto deadline = std::chrono::steady_clock::now() + timeout_ns;
-    while (true)
-    {
-      if (future->wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) return SUCCESS;
-      if (!ok() || (node && node->closed_.load())) return INTERRUPTED;
-      auto now = std::chrono::steady_clock::now();
-      if (now >= deadline) return TIMEOUT;
-      if (node) node->try_spin_some();
-      if (future->wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) return SUCCESS;
-      now = std::chrono::steady_clock::now();
-      if (now >= deadline) return TIMEOUT;
-      auto remaining = deadline - now;
-      std::this_thread::sleep_for(remaining < poll_interval ? remaining : poll_interval);
-    }
-  }
-
-  template <typename ResponseT, typename DurationT = std::chrono::nanoseconds>
-  FutureReturnCode spin_until_future_complete(
-      std::shared_ptr<lwrcl::Node> node,
-      const std::shared_future<ResponseT> &future,
-      const DurationT &timeout = std::chrono::nanoseconds(-1))
-  {
-    const auto timeout_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(timeout);
-    const auto poll_interval = std::chrono::milliseconds(1);
-    if (timeout_ns.count() < 0)
-    {
-      while (ok() && (!node || !node->closed_.load()))
-      {
-        if (future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) return SUCCESS;
-        if (node) node->try_spin_some();
-        std::this_thread::sleep_for(poll_interval);
-      }
-      return INTERRUPTED;
-    }
-
-    const auto deadline = std::chrono::steady_clock::now() + timeout_ns;
-    while (true)
-    {
-      if (future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) return SUCCESS;
-      if (!ok() || (node && node->closed_.load())) return INTERRUPTED;
-      auto now = std::chrono::steady_clock::now();
-      if (now >= deadline) return TIMEOUT;
-      if (node) node->try_spin_some();
-      if (future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) return SUCCESS;
-      now = std::chrono::steady_clock::now();
-      if (now >= deadline) return TIMEOUT;
-      auto remaining = deadline - now;
-      std::this_thread::sleep_for(remaining < poll_interval ? remaining : poll_interval);
-    }
-  }
+#include "core/spin_future.inc"
 
   template <typename T>
   class Serialization

@@ -1,3 +1,12 @@
+#pragma once
+
+#include <chrono>
+#include <future>
+#include <memory>
+#include <utility>
+
+namespace lwrcl
+{
   enum FutureReturnCode
   {
     SUCCESS,
@@ -42,3 +51,4 @@
   private:
     std::shared_future<std::shared_ptr<T>> future_;
   };
+} // namespace lwrcl

@@ -19,6 +19,7 @@ install(TARGETS ${PROJECT_NAME}
 install(FILES
   include/lwrcl.hpp
   include/rtidds_header.hpp
+  include/rtidds_qos.hpp
   include/publisher.hpp
   include/subscription.hpp
   DESTINATION include)

@@ -31,3 +31,5 @@ namespace lwrcl
     virtual void cancel() = 0;
   };
 } // namespace lwrcl
+
+#include "core/node_interface_access.hpp"

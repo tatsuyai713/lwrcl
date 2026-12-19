@@ -17,6 +17,7 @@
 #include "core/context_graph.hpp"
 #include "core/exceptions.hpp"
 #include "core/names.hpp"
+#include "core/node_interface_types.hpp"
 
 namespace rclcpp
 {
@@ -30,16 +31,6 @@ namespace lwrcl
   namespace node_interfaces
   {
     class NodeBaseInterface;
-    class NodeClockInterface;
-    class NodeGraphInterface;
-    class NodeLoggingInterface;
-    class NodeTimersInterface;
-    class NodeTopicsInterface;
-    class NodeServicesInterface;
-    class NodeParametersInterface;
-    class NodeTimeSourceInterface;
-    class NodeWaitablesInterface;
-    class NodeTypeDescriptionsInterface;
     namespace detail
     {
       struct NodeAccess;

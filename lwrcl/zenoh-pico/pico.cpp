@@ -99,6 +99,9 @@ bool Clock::sleep_for(const Duration &rel) { lwrcl::sleep_for(rel); return true;
 bool Clock::ros_time_is_active() const { return false; }
 bool Clock::started() const { return true; }
 
+static Duration checked_rate_period(const Duration &period) {
+    return period.nanoseconds() > 0 ? period : Duration(1);
+}
 static Duration period_from_rate_hz(double hz) {
     return Duration::from_seconds(std::isfinite(hz) && hz > 0 ? 1.0 / hz : 0.0);
 }

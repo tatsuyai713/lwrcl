@@ -39,7 +39,8 @@ namespace rclcpp_components
 
 // One table per process where the dynamic linker merges it; ComponentManager also looks the
 // symbol up in each library it loads, in case the library kept its own copy.
-extern "C" inline void *lwrcl_rclcpp_components_registry()
+// Keep the entry point visible to dlsym even when every direct call is inlined.
+extern "C" [[gnu::used, gnu::visibility("default")]] inline void *lwrcl_rclcpp_components_registry()
 {
   static rclcpp_components::detail::FactoryRegistry registry;
   return &registry;

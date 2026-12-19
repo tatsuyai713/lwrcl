@@ -1,17 +1,7 @@
 #ifndef LWRCL_CLOCK_TIME_DURATION_HPP_
 #define LWRCL_CLOCK_TIME_DURATION_HPP_
 
-#if __has_include(<lwrcl_profile.hpp>)
-#include <lwrcl_profile.hpp>
-#else
-// Source-only consumers (including Zenoh Pico) retain the full API.
-#define LWRCL_HAS_MULTI_EXECUTOR 1
-#define LWRCL_HAS_CLOCK_OVERRIDE 1
-#define LWRCL_HAS_SIM_TIME 1
-#define LWRCL_HAS_PARAMETER_YAML 1
-#define LWRCL_HAS_PARAMETER_SERVICES 1
-#endif
-
+#include "core/features.hpp"
 #include <atomic>
 #include <chrono>
 #include <cmath>

@@ -1,6 +1,10 @@
-#ifndef RCLCPP_SERIALIZATION_HPP_
-#define RCLCPP_SERIALIZATION_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "lwrcl.hpp"
+#include "rclcpp/serialized_message.hpp"
 
-#endif // RCLCPP_SERIALIZATION_HPP_
+namespace rclcpp
+{
+  template <typename T>
+  using Serialization = ::lwrcl::Serialization<T>;
+} // namespace rclcpp

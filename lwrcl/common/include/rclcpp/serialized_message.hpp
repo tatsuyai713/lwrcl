@@ -1,6 +1,8 @@
-#ifndef RCLCPP_SERIALIZED_MESSAGE_HPP_
-#define RCLCPP_SERIALIZED_MESSAGE_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "../serialized_message.hpp"
 
-#endif // RCLCPP_SERIALIZED_MESSAGE_HPP_
+namespace rclcpp
+{
+  using SerializedMessage = lwrcl::SerializedMessage;
+} // namespace rclcpp

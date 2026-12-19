@@ -85,7 +85,11 @@ Communication factories:
 <a id="graph-discovery"></a>
 **Graph discovery**
 
-Every profile provides `count_publishers(topic)`, `count_subscribers(topic)`,
+Only `all` runs graph discovery. In smaller profiles node graph queries return
+zero or empty collections and graph waits return immediately. Transport-level
+endpoint matching remains available for normal communication.
+
+The `all` profile provides `count_publishers(topic)`, `count_subscribers(topic)`,
 `get_topic_names_and_types()` and `get_node_names()`. Node names include nodes without
 topics. ROS topic names omit the DDS `rt/` prefix.
 
@@ -399,8 +403,7 @@ node API. Fast DDS, Cyclone DDS and vsomeip have integration tests for these
 features and remote parameters between LWRCL nodes. The DDS request/reply
 transport uses FIFO order, without per-client wire correlation. Use one client
 per service. On vsomeip use separate nodes for client and server. Adaptive
-AUTOSAR requires manifest entries for all endpoints. RTI DDS has not been
-verified. The ROS 2 interop column below applies only to Zenoh.
+AUTOSAR requires manifest entries for all endpoints. RTI DDS 7.7.0 passed individual tests for these features. The combined parameter service and event test exceeded the [evaluation license limits](../README.md#tests). The ROS 2 interop column below applies only to Zenoh.
 
 ### Zenoh and Native coverage
 

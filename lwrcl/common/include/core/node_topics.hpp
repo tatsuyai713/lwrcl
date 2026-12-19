@@ -8,9 +8,7 @@
 #include "core/callback_group.hpp"
 #include "qos.hpp"
 #include "core/entity_owner.hpp"
-#ifndef LWRCL_ZENOH_PICO
-#include "core/graph.hpp"
-#endif
+#include "core/graph_types.hpp"
 
 namespace lwrcl::core
 {
@@ -38,43 +36,13 @@ namespace lwrcl::core
     {
     };
 
+    // Standalone in-process nodes have no graph. Only the directory-backed
+    // implementations expose an endpoint registration hook.
     template <class Node, class = void>
-    struct has_fully_qualified_name : std::false_type
-    {
-    };
+    struct registers_topics : std::false_type {};
     template <class Node>
-    struct has_fully_qualified_name<Node, std::void_t<decltype(std::declval<const Node &>().get_fully_qualified_name())>>
-        : std::true_type
-    {
-    };
-
-    // Records an endpoint of a named node in the domain graph (see core/graph.hpp).
-    template <class T, class Node, class Endpoint>
-    void register_local_endpoint(const Node &node, bool is_publisher, const std::string &topic,
-                                 const std::shared_ptr<Endpoint> &endpoint)
-    {
-#ifndef LWRCL_ZENOH_PICO
-      if constexpr (has_fully_qualified_name<Node>::value)
-      {
-        LocalGraph::Endpoint e;
-        e.kind = is_publisher ? EndpointKind::Publisher : EndpointKind::Subscription;
-        e.node = std::string(node.get_fully_qualified_name());
-        e.topic = graph_topic(topic);
-        e.type = ros_type_name<T>();
-        e.alive = std::static_pointer_cast<const void>(endpoint);
-        if constexpr (std::is_convertible<std::shared_ptr<Endpoint>, std::shared_ptr<IPublisher>>::value)
-        {
-          if (is_publisher) e.publisher = std::static_pointer_cast<IPublisher>(endpoint);
-        }
-        node.lwrcl_graph_node().add(std::move(e));
-      }
-#else
-      (void)node;
-      (void)is_publisher;
-      (void)topic;
-      (void)endpoint;
-#endif
-    }
+    struct registers_topics<Node, std::void_t<decltype(std::declval<const Node &>().lwrcl_graph_node())>>
+        : std::true_type {};
   } // namespace detail
 
   // The transport constructs fully attached endpoints. Only then expose them
@@ -96,7 +64,8 @@ namespace lwrcl::core
       const std::string resolved = self.resolve_topic_name(topic);
       auto &node = ::lwrcl::detail::entity_owner(self);
       auto publisher = node.template make_transport_publisher<T>(resolved, qos);
-      detail::register_local_endpoint<T>(node, true, resolved, publisher);
+      if constexpr (detail::registers_topics<Node>::value)
+        node.template record_endpoint<T>(EndpointKind::Publisher, resolved, publisher);
       std::lock_guard<decltype(node.entity_list_mutex_)> lock(node.entity_list_mutex_);
       node.publisher_list_.push_front(publisher);
       return publisher;
@@ -122,7 +91,8 @@ namespace lwrcl::core
       {
         if (set_group) subscription->lwrcl_set_callback_group(group, mutex);
       }
-      detail::register_local_endpoint<T>(node, false, resolved, subscription);
+      if constexpr (detail::registers_topics<Node>::value)
+        node.template record_endpoint<T>(EndpointKind::Subscription, resolved, subscription);
       {
         std::lock_guard<decltype(node.entity_list_mutex_)> lock(node.entity_list_mutex_);
         node.subscription_list_.push_front(subscription);

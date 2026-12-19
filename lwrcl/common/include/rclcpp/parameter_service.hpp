@@ -1,9 +1,6 @@
-#ifndef RCLCPP__PARAMETER_SERVICE_HPP_
-#define RCLCPP__PARAMETER_SERVICE_HPP_
+#pragma once
 
-// Every node serves its parameters itself (NodeOptions::start_parameter_services(), default true),
-// as rclcpp nodes do: see core/parameter_runtime.inc. rclcpp::ParameterService (constructed from
-// node interfaces) is not provided.
-#include "rclcpp/rclcpp.hpp"
-
-#endif // RCLCPP__PARAMETER_SERVICE_HPP_
+// LWRCL nodes own their parameter services. Configure them with
+// NodeOptions::start_parameter_services() before constructing the node.
+// There is no separately constructed rclcpp::ParameterService.
+#include "rclcpp/node_options.hpp"

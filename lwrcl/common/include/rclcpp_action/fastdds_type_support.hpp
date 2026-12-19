@@ -2,6 +2,8 @@
 
 #include "action_msgs/srv/cancel_goal.hpp"
 
+template <class T> struct ParentTypeTraits;
+
 // fastddsgen puts these types in a single IDL. Register the individual
 // endpoints used by an action after including its generated header.
 #define LWRCL_FASTDDS_ACTION_ENDPOINT(T) \

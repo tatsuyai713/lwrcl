@@ -9,9 +9,7 @@
 #include <type_traits>
 #include <vector>
 #include "core/callback_group.hpp"
-#ifndef LWRCL_ZENOH_PICO
-#include "core/graph.hpp"
-#endif
+#include "core/node_graph.hpp"
 #include "qos.hpp"
 #include "core/entity_owner.hpp"
 #include "timer.hpp"
@@ -25,8 +23,8 @@ struct rmw_request_id_t
 
 namespace lwrcl::core
 {
-  template <class Node, template<class> class Service, template<class> class Client>
-  class NodeEntities
+  template <class Node, template<class> class Service, template<class> class Client, class Graph = NodeGraph<Node>>
+  class NodeEntities : public Graph
   {
   public:
     template <typename T>
@@ -237,35 +235,6 @@ namespace lwrcl::core
       }
       return false;
     }
-
-#ifndef LWRCL_ZENOH_PICO
-    const LocalGraphNode &lwrcl_graph_node() const
-    {
-      return static_cast<const Node &>(*this).graph_node_;
-    }
-
-    size_t count_publishers(const std::string &topic_name) const
-    {
-      const auto &node = static_cast<const Node &>(*this);
-      return lwrcl_graph_node().graph().count(EndpointKind::Publisher, graph_topic(node.resolve_topic_name(topic_name)));
-    }
-
-    size_t count_subscribers(const std::string &topic_name) const
-    {
-      const auto &node = static_cast<const Node &>(*this);
-      return lwrcl_graph_node().graph().count_subscribers_best_effort(graph_topic(node.resolve_topic_name(topic_name)));
-    }
-
-    std::map<std::string, std::vector<std::string>> get_topic_names_and_types() const
-    {
-      return lwrcl_graph_node().graph().topic_names_and_types();
-    }
-
-    std::vector<std::string> get_node_names() const
-    {
-      return lwrcl_graph_node().graph().node_names();
-    }
-#endif
 
     // LWRCL: the group an entity is created in: nullptr for the node's default group (the hot
     // path: no group checks), otherwise the given group (counted in its size()).

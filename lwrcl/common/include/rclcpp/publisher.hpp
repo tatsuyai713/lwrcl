@@ -1,6 +1,20 @@
-#ifndef RCLCPP_PUBLISHER_HPP_
-#define RCLCPP_PUBLISHER_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "lwrcl.hpp"
+#include "rclcpp/callback_group.hpp"
 
-#endif // RCLCPP_PUBLISHER_HPP_
+namespace rclcpp
+{
+  template <typename MessageType>
+  using Publisher = ::lwrcl::Publisher<MessageType>;
+} // namespace rclcpp
+
+#ifndef LWRCL_ZENOH_PICO
+#include "rclcpp/detail/entity_bases.hpp"
+
+namespace rclcpp
+{
+  template <typename MessageType>
+  using LoanedMessage = ::lwrcl::LoanedMessage<MessageType>;
+} // namespace rclcpp
+#endif

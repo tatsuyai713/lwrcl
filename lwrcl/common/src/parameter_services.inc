@@ -1,3 +1,12 @@
+  struct Node::ParameterInfra
+  {
+    NodeParameters argument_overrides; // from NodeOptions::arguments(), keyed like node_parameters
+    bool events = false;               // start_parameter_event_publisher
+    std::mutex event_mutex;            // creates the publisher (Native: lazily) and orders events
+    std::shared_ptr<Publisher<rcl_interfaces::msg::ParameterEvent>> event_publisher;
+    std::shared_ptr<void> services;
+  };
+
   // ---------------------------------------------------------------------------------------------
   // Per-node parameter services and /parameter_events.
   // DDS and SOME/IP use the public service API and opt in through NodeOptions.

@@ -1,6 +1,12 @@
-#ifndef RCLCPP_RATE_HPP_
-#define RCLCPP_RATE_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "../rate.hpp"
+#include "rclcpp/clock.hpp"
 
-#endif // RCLCPP_RATE_HPP_
+namespace rclcpp
+{
+  using Rate = lwrcl::Rate;
+  using WallRate = lwrcl::WallRate;
+  template <class ChronoClock = std::chrono::high_resolution_clock>
+  using GenericRate = lwrcl::GenericRate<ChronoClock>;
+} // namespace rclcpp

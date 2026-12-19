@@ -1,3 +1,8 @@
-// rclcpp/node_interfaces/node_waitables_interface.hpp: LWRCL provides it through rclcpp/rclcpp.hpp (core/node_interfaces.hpp).
 #pragma once
-#include "rclcpp/rclcpp.hpp"
+
+#include "lwrcl.hpp"
+
+namespace rclcpp::node_interfaces
+{
+  using lwrcl::node_interfaces::NodeWaitablesInterface;
+} // namespace rclcpp::node_interfaces

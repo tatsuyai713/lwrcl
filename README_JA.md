@@ -1,69 +1,140 @@
-[![FastDDS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-fastdds.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-fastdds.yml)
-[![Native CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-native.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-native.yml)
-[![CycloneDDS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-cyclonedds.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-cyclonedds.yml)
-[![Zenoh CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-zenoh.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-zenoh.yml)
-[![vsomeip CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-vsomeip.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-vsomeip.yml)
-[![macOS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-macos.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-macos.yml)
-[![Adaptive AUTOSAR CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-adaptive-autosar.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-adaptive-autosar.yml)
-
 **[English](README.md)**
 
 # LWRCL (LightWeight Rclcpp Compatible Library)
 
-lwrcl は、ROS 2 の rclcpp と同じ API で書ける軽量な通信ライブラリです。ROS 2 をインストールせずに、`rclcpp::Node`、Publisher / Subscription、Service、Timer、Parameter などを使ったコードをビルド・実行できます。
+LWRCL は **ROS 2 をインストールせずに、rclcpp 形式の C++17 アプリを動かすための通信ライブラリ**です。たとえば、センサーの値を送るノードと制御ノードを同じ Linux 機器で動かしたり、別の機器の ROS 2 ノードと通信したりできます。
 
-[LWRCL for Zephyr | STM32F7 / H7 / N6 + Zenoh-Pico](lwrcl/zenoh-pico/README.md) — Linux で既存の rclcpp アプリをビルドできます。IP アドレスは Zenoh ルーターに合わせてください。
+アプリでは `rclcpp::Node`、`create_publisher()`、`create_subscription()`、`RCLCPP_INFO` などを使います。既存のコードを移植する場合は、[対応 API](#機能対応表) を確認して LWRCL のヘッダーとライブラリで再ビルドしてください。
 
-```bash
-./lwrcl/zenoh-pico/lwrcl-zephyr setup
-./lwrcl/zenoh-pico/lwrcl-zephyr build f767zi executor 192.168.1.10
-./lwrcl/zenoh-pico/lwrcl-zephyr build f746zg executor 192.168.1.10
-```
-
-型番は `f746zg`、`f767zi`、`h743zi`、`n6570_dk` から選択します。NUCLEO-F746ZG は USB Ethernet 直結で ROS 2 Jazzy との双方向通信を実機確認済みです。 [直結設定と実機の検証結果](lwrcl/zenoh-pico/README.md#direct-ethernet)
-
-**NativeはLinuxの同一ホスト内通信に特化した軽量バックエンドです。** 同一Contextではメッセージの参照を共有し、別プロセスではUnixドメインソケットと共有メモリを自動選択します。DDSランタイムは不要です。
-
-[同一プロセスのString試験](#パフォーマンス)（64バイト、1 kHz）での片道遅延は **p50 10.0 µs、p99 43.7 µs**、CPU使用率は **1.88%**（1コア基準）、メモリ使用量（PSS）は **2.2 MiB** です。この条件では4指標とも比較した8構成で最小で、送信予定の20,000件すべてが次の送信予定時刻までに届きました。
-
-同じホストの別プロセスへ送る場合も、[Stringの片道遅延](#別プロセスでの配送とリソース使用量)は **p50 23.0 µs、p99 94.4 µs** です。送受信を合わせたPSSは **2.5 MiB** です。
-
-通信バックエンドはビルド時に次の 7 種類から選べます。
-
-- **Native**（Linux）：プロセス内参照共有 / UDS / SHM
-- **DDS**：CycloneDDS、FastDDS、RTI Connext DDS
-- **Zenoh**：ROS 2 の `rmw_zenoh_cpp` と通信できます
-- **SOME/IP**：vsomeip
-- **Adaptive AUTOSAR**：`ara::com`
-
-DDS バックエンドと Zenoh バックエンドは、ROS 2 のノードとそのまま通信できます。
-
-## 目次
-
-- [特徴](#特徴)
-- [バックエンドと対応プラットフォーム](#バックエンドと対応プラットフォーム)
-- [クイックスタート](#クイックスタート)
-- [ビルドとインストール](#ビルドとインストール)
-- [API の使い方](#api-の使い方)
-- [サンプルアプリケーション](#サンプルアプリケーション)
-- [テスト](#テスト)
-- [バックエンドごとの違い](#バックエンドごとの違い)
-- [バックエンド別の設定](#バックエンド別の設定)
-- [パフォーマンス](#パフォーマンス)
-- [機能対応表](#機能対応表)
-- [リポジトリ構成](#リポジトリ構成)
-
----
+[最初のサンプル](#クイックスタート) · [5段階の機能比較](#機能対応表) · [性能測定](#パフォーマンス) · [C++ の使用例](#api-の使い方)
 
 ## 特徴
 
-- **rclcpp 互換 API**：`rclcpp` 名前空間をそのまま使えるため、既存の ROS 2 コードを少ない変更で移植できます。`RCLCPP_INFO` などのログマクロも使えます。ライフサイクルノード（`rclcpp_lifecycle`）、アクション（`rclcpp_action`）、コンポーネント、パラメーターのサービスとクライアント、ノードインターフェース、型名指定のトピック、WaitSet、コールバックグループ対応のエグゼキューターもあります。インクルードは `rclcpp/rclcpp.hpp`（と `rclcpp_lifecycle/…`、`rclcpp_action/…`）とメッセージのヘッダーだけです。対応範囲は [API 仕様 §8](docs/api_specification.md)。
-- **ROS 2 と相互通信**：DDS / Zenoh バックエンドは、同じ Domain 上の ROS 2 ノードと直接通信できます。
-- **Native IPC（Linux・実験機能）** は `./build_all.sh native install` でビルドします。DDSへのフォールバックはありません。既存の `rclcpp` コードのまま、同一Context内の参照共有、UDS、SHMを自動選択します。Nativeのトピックは同一ホスト専用で、ROS 2ノードと直接通信できません。[通信経路と設定](docs/common_core_ja.md)
-- [パフォーマンス](#パフォーマンス)で遅延、配送件数、CPU、メモリ、依存ライブラリ、ファイルサイズを比較しています。
-- **マルチプラットフォーム**：Linux、macOS、QNX 8.0、Android（NDK）、Yocto（meta-lwrcl）に対応しています。
-- **シミュレーション時間**：`use_sim_time` と `/clock` で、Gazebo や `ros2 bag play --clock` の時刻に合わせて動かせます。
-- **tf2 / tf2_ros 同梱**：座標変換を追加の依存なしで使えます。
+ビルド時に **どこと通信するか** と **どの機能を使うか** を別々に指定します。
+
+| やりたいこと | 選ぶバックエンド | 注意点 |
+|---|---|---|
+| 同じ Linux 機器で小さく動かす | `native` | 同一プロセスでは参照を共有し、別プロセスでは UDS または共有メモリを使用。ROS 2 との直接通信はできません |
+| ROS 2 の DDS ノードと通信する | `cyclonedds`、`fastdds`、`rtidds` | Domain ID、メッセージ型、トピック名、QoS を相手に合わせます |
+| ROS 2 の Zenoh ノードと通信する | `zenoh` | 相手は `rmw_zenoh_cpp`。ルーターの設定を確認してください |
+| 車載システムと接続する | `vsomeip`、`adaptive-autosar` | サービス ID や配備設定に合わせます |
+
+**プロファイル**は、基本通信なら `light`、YAML 設定なら `basic`、グラフ探索や Action が必要なら `all` を選びます。省略時は `all` です。
+
+### 性能の目安
+
+Fast DDS 版の `liblwrcl.so` はシンボル除去後で **LIGHT が 277.7 KiB、ALL が 986.9 KiB** です。依存ライブラリは含みません。[5 段階のサイズと機能](#機能対応表) を比較できます。
+
+同一プロセスで 64 バイトの String を 1 kHz で配信した実測値です。**p50 は片道遅延の中央値、p99 は受信したメッセージの 99% が届くまでの時間**です。CPU は論理 1 コアを 100% とし、PSS は共有メモリを按分した値です。
+
+| 構成 | 片道 p50 | 片道 p99 | CPU | PSS |
+|---|---:|---:|---:|---:|
+| LWRCL Native | 10.0 µs | 43.7 µs | 1.88% | 2.2 MiB |
+| LWRCL Cyclone DDS | 14.5 µs | 75.2 µs | 2.57% | 6.3 MiB |
+| ROS 2 Jazzy Cyclone DDS | 17.9 µs | 97.9 µs | 3.42% | 13.1 MiB |
+| LWRCL Fast DDS | 16.5 µs | 81.8 µs | 3.01% | 16.6 MiB |
+| ROS 2 Jazzy Fast DDS | 23.8 µs | 99.5 µs | 4.83% | 24.0 MiB |
+
+Native では 20,000 件すべてが次の送信予定時刻までに届きました。同一ホストの別プロセス間では Native の p50 は 23.0 µs、p99 は 94.4 µs でした。これはバックエンド別の測定で、5 段階のプロファイル別の測定ではありません。[画像転送や測定条件を含む全結果](#パフォーマンス) を参照してください。
+
+## クイックスタート
+
+Ubuntu 22.04 / 24.04 で、1 つのプロセス内の送信ノードと受信ノードを動かします。Git、CMake 3.16.3 以上、C++17 コンパイラを用意し、ROS 2 の `setup.bash` を読み込んでいない端末で実行してください。依存ライブラリを `/opt` にインストールします。
+
+```bash
+git clone --recursive https://github.com/tatsuyai713/lwrcl.git
+cd lwrcl
+./scripts/install_cyclonedds.sh
+./build_all.sh cyclonedds install
+export LD_LIBRARY_PATH="/opt/cyclonedds-libs/lib:/opt/cyclonedds/lib:/opt/iceoryx/lib:${LD_LIBRARY_PATH:-}"
+./apps/install-cyclonedds/bin/example_class_pubsub_executor
+```
+
+`I heard: 'Hello, world! 0'` のように、番号が増えていけば送受信に成功しています。`Ctrl+C` で終了します。[サンプルのソース](apps/lwrcl_example/src/example_class_pubsub_executor.cpp) では、1 つの Executor に 2 つのノードを登録しています。
+
+別プロセスで試す場合は、同じ環境設定の端末を 2 つ開き、片方で `./apps/install-cyclonedds/bin/example_class_sub`、もう片方で `./apps/install-cyclonedds/bin/example_class_pub` を実行してください。
+
+## 目次
+
+- [クイックスタート](#クイックスタート) · [プロファイルの選び方](#lwrcl-本体の機能を選ぶ) · [rclcpp との機能・サイズ比較](#機能対応表)
+- [対応環境](#バックエンドと対応プラットフォーム) · [ビルドとインストール](#ビルドとインストール) · [Zephyr / STM32](#zephyr--stm32)
+- [API の使い方](#api-の使い方) · [サンプル](#サンプルアプリケーション) · [テスト](#テスト)
+- [バックエンドの違い](#バックエンドごとの違い) · [設定](#バックエンド別の設定) · [パフォーマンス](#パフォーマンス) · [リポジトリ構成](#リポジトリ構成)
+
+## LWRCL 本体の機能を選ぶ
+
+[ビルド手順](#ビルドの流れ) のステップ 3 で `--profile` を指定します。表の下に進むほど機能が増えます。省略時は `all` です。通信バックエンドと TF2 / TF2 ROS のビルドはこの選択で変わりません。
+
+| プロファイル | この段階で使えるようになる機能 |
+|---|---|
+| `light` | Node、Pub/Sub、Service/Client、Timer、Rate、QoS、ログ、ローカルパラメータ、SingleThreadedExecutor、MultiThreadedExecutor |
+| `basic` | YAML パラメータファイルと ROS 引数の `-p` / `--param` |
+| `standard` | ROS 時刻の手動上書きと時刻ジャンプのコールバック |
+| `extended` | `use_sim_time` による `/clock` 購読 |
+| `all` | グラフ探索、Action・Lifecycle・Component、リモートパラメータサービスとイベント |
+
+クイックスタートの後、同じ Cyclone DDS 環境で LIGHT をインストールし、使用したソースを保存する例です。
+
+```bash
+./build_lwrcl.sh cyclonedds install --profile light --src
+```
+
+環境変数 `LWRCL_PROFILE` または CMake の `-DLWRCL_PROFILE=light` でも選択できます。ライブラリだけをコンパイルする場合は構成済みのビルドディレクトリで `cmake --build <build-dir> --target lwrcl` を実行します。Native のターゲットは `lwrcl_native` です。
+
+`--src` は Python 3 と GCC / Clang の依存関係出力を使い、本体が読み込んだリポジトリ内のソース、ヘッダー、`.inc` と生成した `common/include/lwrcl_profile.hpp` を `lwrcl/build-<backend>-<profile>/src/` に保存します。`all` の場合は `lwrcl/build-<backend>/src/` です。毎回この出力先を置き換えます。ファイル単位の確認用で、無効な条件分岐はファイル内に残ります。外部依存、アプリ専用ヘッダー、TF、ビルド手順は含みません。
+
+インストール先は各構成で共通です。複数構成を併用するときは、依存ライブラリと型を含めて `LWRCL_PREFIX` を分けてください。構成変更後はアプリも再ビルドします。サンプル一式には `all` を推奨します。Native と Zenoh は軽量構成でも通信設定に yaml-cpp を使います。
+
+## 機能対応表
+
+LWRCL の5列は[ビルド時に選ぶプロファイル](#lwrcl-本体の機能を選ぶ)です。右端は ROS 2 Jazzy の rclcpp と関連パッケージです。**✅** は対応、**❌** は対象外または未対応、**⚠️** はバックエンドなどの条件によって異なります。
+
+| 機能 | LIGHT | BASIC | STANDARD | EXTENDED | ALL | rclcpp |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Node / Namespace | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Publisher / Subscription | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Service / Client | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Timer（`create_timer` / `create_wall_timer`） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| SingleThreadedExecutor / WaitSet | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| MultiThreadedExecutor | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| QoS（History、Reliability、Durability） | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ✅ |
+| QoS（Deadline、Lifespan、Liveliness） | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ✅ |
+| QoS プリセット | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| ローカルパラメータ（declare / get / set） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| パラメータのコールバックと記述子 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| YAML ファイル、`--ros-args -p` | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| パラメータサービス、クライアント、イベント | ❌ | ❌ | ❌ | ❌ | ⚠️ | ✅ |
+| Time / Duration / Clock / Rate | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 時刻ジャンプのコールバック | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ |
+| シミュレーション時刻（`use_sim_time`、`/clock`） | ❌ | ❌ | ❌ | ✅ | ✅ | ✅ |
+| コールバックグループ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ✅ |
+| グラフの問い合わせ | ❌ | ❌ | ❌ | ❌ | ⚠️ | ✅ |
+| ログ（`RCLCPP_*`、`--log-level`） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| シリアライズ / デシリアライズ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Loaned Message（ゼロコピー） | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ✅ |
+| プロセス内通信 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Lifecycle Node | ❌ | ❌ | ❌ | ❌ | ⚠️ | ✅ |
+| Action | ❌ | ❌ | ❌ | ❌ | ⚠️ | ✅ |
+| Component | ❌ | ❌ | ❌ | ❌ | ⚠️ | ✅ |
+| Topic Statistics | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+
+- Lifecycle・Action・Component とリモートパラメータは `all` で利用できます。従来の Zenoh・Native に加え、Fast DDS、Cyclone DDS、vsomeip で LWRCL 同士の通信とコンポーネントの動的ロードを確認しました。RTI DDS 7.7.0 でも各機能を確認しました。評価ライセンスの制約は[テスト](#テスト)を参照してください。Adaptive AUTOSAR は通信先のマニフェスト登録が必要です。
+- Fast DDS の Action 型は生成ヘッダーを読み込んだ後に `LWRCL_FASTDDS_REGISTER_ACTION(example_interfaces::action::Fibonacci);` のように登録します。vsomeip の同じサービスのサーバーとクライアントは別ノードで実行します。
+- グラフ探索は `all` 限定です。ほかの構成ではノードのグラフ問い合わせは空の一覧または 0 を返します。Zenoh は ROS 2 のグラフを参照します。Native は同じ IPC ディレクトリ、その他の Linux・macOS 版は既定で同じホスト・ユーザー・バックエンド・ドメインの LWRCL プロセスが対象です。他ホストや外部の ROS 2 ノードは自動検出しません。[探索範囲と設定](docs/api_specification.md#graph-discovery)
+- QoS の反映範囲とゼロコピーの可否は通信方式や型によります。Native はプロセス内で参照を共有します。
+- Reentrant グループの並列実行には対応バックエンドとマルチスレッド Executor が必要です。Native のパラメータサービスは Native IPC 内に限られます。コンポーネントは静的構成と動的ロードに対応し、コンテナ管理サービスは未対応です。
+- TF2 / TF2 ROS はプロファイルの対象外です。ビルドの有無は従来どおりバックエンドによります。
+
+**本体の共有ライブラリのファイルサイズ（KiB）**
+
+| ファイル | LIGHT | BASIC | STANDARD | EXTENDED | ALL | rclcpp |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ビルド・配布時 | 377.8 | 536.5 | 552.3 | 691.5 | 1,272.0 | 2,595.7 |
+| `strip --strip-unneeded` | 277.7 | 433.2 | 445.3 | 549.6 | 986.9 | 2,595.7 |
+
+Linux x86-64 で、LWRCL は Fast DDS、GCC 13.3 の Release ビルド（`light` は `-Os`、ほかは `-O3`）、rclcpp は Jazzy 28.1.23 の配布パッケージを使用しました。実測対象は `liblwrcl.so` と `librclcpp.so` のみです。依存ライブラリとアプリ側のテンプレート実装は含みません。配布パッケージとはビルド条件が異なります。
+
+rclcpp 適合試験（`test/src/test_rclcpp_conformance.cpp`）は、同じソースを rclcpp と LWRCL の両方でビルドします。詳しくは [docs/api_specification.md](docs/api_specification.md#8-rclcpp-conformance) を参照してください。
 
 ---
 
@@ -74,37 +145,13 @@ DDS バックエンドと Zenoh バックエンドは、ROS 2 のノードとそ
 | **Native** | IPC (UDS / SHM) | ❌ | Linux / Yocto | `/opt/native-libs` |
 | **CycloneDDS** | DDS/RTPS（iceoryx による共有メモリ可） | ✅ | Linux / macOS / QNX / Yocto | `/opt/cyclonedds-libs` |
 | **FastDDS** | DDS/RTPS（共有メモリ・DataSharing 可） | ✅ | Linux / macOS / QNX / Android / Yocto | `/opt/fast-dds-libs` |
-| **RTI Connext DDS** | DDS/RTPS（商用、ライセンス必要） | ✅ | Linux x86_64（7.3.0 で確認） | `/opt/rtidds-libs` |
+| **RTI Connext DDS** | DDS/RTPS（商用、ライセンス必要） | ✅ | Linux x86_64（7.3.0、7.7.0 で確認） | `/opt/rtidds-libs` |
 | **Zenoh** | Zenoh（`rmw_zenoh_cpp` と互換） | ✅（`rmw_zenoh_cpp` と） | Linux / macOS / Android / Yocto | `/opt/zenoh-libs` |
 | **[Zenoh-Pico](lwrcl/zenoh-pico/README.md)** | Zenoh TCP + Cyclone DDS CDR | ✅ (`rmw_zenoh_cpp`) | Zephyr / STM32F7, H7, N6 | `lwrcl/zenoh-pico/build/` |
 | **vsomeip** | SOME/IP | ❌（ブリッジが必要） | Linux / macOS / QNX | `/opt/vsomeip-libs` |
 | **Adaptive AUTOSAR** | `ara::com`（DDS / iceoryx / SOME/IP を実行時に選択） | ❌（マッピングかブリッジが必要） | Linux / macOS / QNX | `/opt/autosar-ap-libs` |
 
 複数のバックエンドを同時にインストールできます。バックエンドごとにインストール先が分かれているので、アプリをビルドするときに使うものを選びます。
-
----
-
-## クイックスタート
-
-Ubuntu 上で CycloneDDS バックエンドを使う場合の最短手順です。
-
-```bash
-git clone --recursive https://github.com/tatsuyai713/lwrcl.git
-cd lwrcl
-./scripts/install_cyclonedds.sh          # CycloneDDS（と iceoryx）を /opt にインストール
-./build_all.sh cyclonedds install        # ライブラリ → データ型 → lwrcl → サンプルを順にビルド
-```
-
-2 つの端末でサンプルを動かします。
-
-```bash
-./apps/install-cyclonedds/bin/example_class_sub
-./apps/install-cyclonedds/bin/example_class_pub
-```
-
-Subscriber 側に `I heard: 'Hello, world! ...'` と表示されれば成功です。
-
-> ROS 2 の `setup.bash` を `~/.bashrc` で読み込んでいる場合は、ビルド前にその行を無効にしてください。ROS 2 の環境変数がビルドに干渉することがあります。
 
 ---
 
@@ -133,30 +180,6 @@ Subscriber 側に `I heard: 'Hello, world! ...'` と表示されれば成功で�
 - `<backend>` には `native`、`cyclonedds`、`fastdds`、`rtidds`、`zenoh`、`vsomeip`、`adaptive-autosar` のいずれかを指定します。
 - 第 2 引数を `clean` にすると、ビルドディレクトリを削除します。ビルドディレクトリはバックエンドごとに分かれているので、バックエンドを切り替えるときに clean する必要はありません。
 - lwrcl を更新したときは、データ型から入れ直してください（`build_data_types.sh` → `build_lwrcl.sh` → `build_apps.sh`）。データ型が古いままだと、`build_lwrcl.sh` が「rosgraph_msgs is not installed」と表示して止まります。
-
-### LWRCL 本体の機能を選ぶ
-
-手順 3 で `--profile` を指定します。上の段階の機能を引き継ぎ、指定しなければ従来どおり `all` です。通信バックエンドと TF2 / TF2 ROS のビルドはこの選択で変わりません。
-
-| プロファイル | この段階で使えるようになる機能 |
-|---|---|
-| `light` | Node、Pub/Sub、Service/Client、Timer、Rate、QoS、ログ、ローカルパラメータ、SingleThreadedExecutor、MultiThreadedExecutor |
-| `basic` | YAML パラメータファイルと ROS 引数の `-p` / `--param` |
-| `standard` | ROS 時刻の手動上書きと時刻ジャンプのコールバック |
-| `extended` | `use_sim_time` による `/clock` 購読 |
-| `all` | Action・Lifecycle・Component、リモートパラメータサービスとイベント |
-
-```bash
-./build_lwrcl.sh fastdds --profile light --src
-./build_lwrcl.sh fastdds install --profile standard
-./build_lwrcl.sh fastdds clean --profile light
-```
-
-環境変数 `LWRCL_PROFILE` または CMake の `-DLWRCL_PROFILE=light` でも選択できます。ライブラリだけをコンパイルする場合は構成済みのビルドディレクトリで `cmake --build <build-dir> --target lwrcl` を実行します。Native のターゲットは `lwrcl_native` です。
-
-`--src` は Python 3 と GCC / Clang の依存関係出力を使い、本体が読み込んだリポジトリ内のソース、ヘッダー、`.inc` と生成した `common/include/lwrcl_profile.hpp` を `lwrcl/build-<backend>-<profile>/src/` に保存します。`all` の場合は `lwrcl/build-<backend>/src/` です。毎回この出力先を置き換えます。ファイル単位の確認用で、無効な条件分岐はファイル内に残ります。外部依存、アプリ専用ヘッダー、TF、ビルド手順は含みません。
-
-インストール先は各構成で共通です。複数構成を併用するときは、依存ライブラリと型を含めて `LWRCL_PREFIX` を分けてください。構成変更後はアプリも再ビルドします。サンプル一式には `all` を推奨します。Native と Zenoh は軽量構成でも通信設定に yaml-cpp を使います。
 
 ### バックエンドのインストール
 
@@ -208,7 +231,7 @@ vsomeip バックエンドは Boost を使います。CycloneDDS はビルド時
 RTI Connext DDS 本体を別途インストールし、対象アーキテクチャの環境スクリプトを読み込んでからビルドします。ライセンスファイルは明示してください。指定しないと、カレントディレクトリや `NDDSHOME` にある別のライセンスが使われることがあります。
 
 ```bash
-source "$HOME/rti_connext_dds-7.3.0/resource/scripts/rtisetenv_x64Linux4gcc7.3.0.bash"
+source "$HOME/rti_connext_dds-7.7.0/resource/scripts/rtisetenv_x64Linux4gcc8.5.0.bash"
 export RTI_LICENSE_FILE=/path/to/rti_license.dat
 ./build_all.sh rtidds install
 ```
@@ -315,6 +338,18 @@ Android では `RCLCPP_*` のログが logcat にも出力されます（タグ�
 
 個別に実行する場合は、QNX と同じ構成のスクリプト（`build_libraries_android.sh`、`build_data_types_android.sh`、`build_lwrcl_android.sh`、`build_apps_android.sh`、`deploy_android.sh`）を使います。
 
+### Zephyr / STM32
+
+[LWRCL for Zephyr | STM32F7 / H7 / N6 + Zenoh-Pico](lwrcl/zenoh-pico/README.md) — Linux で既存の rclcpp アプリをビルドできます。IP アドレスは Zenoh ルーターに合わせてください。
+
+```bash
+./lwrcl/zenoh-pico/lwrcl-zephyr setup
+./lwrcl/zenoh-pico/lwrcl-zephyr build f767zi executor 192.168.1.10
+./lwrcl/zenoh-pico/lwrcl-zephyr build f746zg executor 192.168.1.10
+```
+
+型番は `f746zg`、`f767zi`、`h743zi`、`n6570_dk` から選択します。NUCLEO-F746ZG は USB Ethernet 直結で ROS 2 Jazzy との双方向通信を実機確認済みです。 [直結設定と実機の検証結果](lwrcl/zenoh-pico/README.md#direct-ethernet)
+
 ### Yocto
 
 `yocto/meta-lwrcl` は Yocto 6.0（wrynose）向けのレイヤです。CycloneDDS（iceoryx 付き）・FastDDS・Native IPC・Zenoh の各バックエンドと、そのミドルウェアのレシピを、インストールスクリプトと同じバージョンで提供します。
@@ -333,31 +368,50 @@ kas build yocto/kas/lwrcl-qemuarm64.yml
 
 ### ノード
 
-```cpp
-#include "rclcpp/rclcpp.hpp"
+この例は LIGHT で動きます。1 つのノードが 500 ミリ秒ごとに `greeting` に文字列を送信し、受信すると `Hello` をログに出します。
 
-int main(int argc, char *argv[])
+```cpp
+#include <chrono>
+#include <memory>
+#include <rclcpp/rclcpp.hpp>
+#include <std_msgs/msg/string.hpp>
+
+int main(int argc, char **argv)
 {
   rclcpp::init(argc, argv);
-  auto node = rclcpp::Node::make_shared("my_node");
+  using String = std_msgs::msg::String;
+  auto node = rclcpp::Node::make_shared("greeting_node");
+  auto pub = node->create_publisher<String>("greeting", 10);
+  auto sub = node->create_subscription<String>(
+    "greeting", 10, [](std::shared_ptr<String> msg) {
+      RCLCPP_INFO(rclcpp::get_logger("listener"), "%s", msg->data.c_str());
+    });
+  auto timer = node->create_wall_timer(std::chrono::milliseconds(500), [pub] {
+    String msg;
+    msg.data = "Hello";
+    pub->publish(msg);
+  });
   rclcpp::spin(node);
   rclcpp::shutdown();
   return 0;
 }
 ```
 
+クイックスタートの Cyclone DDS 環境で試すには、上のコードを `greeting.cpp` に保存し、同じ端末で次を実行します。
+
+```bash
+prefix=/opt/cyclonedds-libs
+dds=/opt/cyclonedds
+g++ -std=c++17 greeting.cpp -o greeting -pthread \
+  -I"$prefix/include" -I"$dds/include" -I"$dds/include/ddscxx" \
+  -L"$prefix/lib" -L"$dds/lib" \
+  -llwrcl -lstd_msgs -lrcl_interfaces -lbuiltin_interfaces -lrosgraph_msgs -lddscxx -lddsc
+./greeting
+```
+
 ### Publisher / Subscription
 
-```cpp
-auto pub = node->create_publisher<std_msgs::msg::String>("topic", 10);
-std_msgs::msg::String msg;
-msg.data = "Hello";
-pub->publish(msg);
-
-auto sub = node->create_subscription<std_msgs::msg::String>(
-    "topic", 10,
-    [](std_msgs::msg::String::SharedPtr msg) { std::cout << msg->data << std::endl; });
-```
+同じトピック名と型を送受信側に指定します。`10` はキューの深さです。`spin()` がコールバックを処理する間、`pub`、`sub`、`timer` を保持してください。ビルド設定は[サンプルの CMakeLists.txt](apps/lwrcl_example/CMakeLists.txt) を参照してください。
 
 ### Service / Client
 
@@ -467,7 +521,7 @@ executor.spin();
 
 `SingleThreadedExecutor`、`spin_some()`、`WaitSet` も使えます。
 
-コールバックグループ（`create_callback_group`、`MutuallyExclusive` / `Reentrant`）はすべての生成関数で受け付けますが、1 つのノードのコールバックは 1 つずつ実行するので、Reentrant でも並列にはなりません。Executor に追加できるのはノードだけで、グループは追加できません。グラフの問い合わせ（`count_publishers`、`count_subscribers`、`get_topic_names_and_types`、`get_node_names`）は、Zenoh では ROS 2 のグラフ、Native では同じ IPC ディレクトリの LWRCL ノード、DDS 系・vsomeip・Adaptive AUTOSAR では同じバックエンド・ドメイン・探索ディレクトリの LWRCL ノードを対象にします。詳しくは [docs/api_specification.md](docs/api_specification.md#49-executors) を参照してください。
+コールバックグループ（`create_callback_group`、`MutuallyExclusive` / `Reentrant`）はすべての生成関数で受け付けますが、1 つのノードのコールバックは 1 つずつ実行するので、Reentrant でも並列にはなりません。Executor に追加できるのはノードだけで、グループは追加できません。`all` のグラフ問い合わせ（`count_publishers`、`count_subscribers`、`get_topic_names_and_types`、`get_node_names`）は、Zenoh では ROS 2 のグラフ、Native では同じ IPC ディレクトリの LWRCL ノード、DDS 系・vsomeip・Adaptive AUTOSAR では同じバックエンド・ドメイン・探索ディレクトリの LWRCL ノードを対象にします。詳しくは [docs/api_specification.md](docs/api_specification.md#49-executors) を参照してください。
 
 ---
 
@@ -500,6 +554,23 @@ executor.spin();
 ---
 
 ## テスト
+
+[![FastDDS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-fastdds.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-fastdds.yml)
+[![Native CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-native.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-native.yml)
+[![CycloneDDS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-cyclonedds.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-cyclonedds.yml)
+[![Zenoh CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-zenoh.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-zenoh.yml)
+[![vsomeip CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-vsomeip.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-vsomeip.yml)
+[![macOS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-macos.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-macos.yml)
+[![Adaptive AUTOSAR CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-adaptive-autosar.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-adaptive-autosar.yml)
+
+型のインストール後、使用するバックエンドに合わせて次のいずれかを実行すると、全 5 段階の公開 API と `--src` の出力を確認できます。RTI DDS では先に SDK の環境スクリプトを読み込んでください。
+
+```bash
+./test/check_profiles.sh fastdds
+./test/check_profiles.sh rtidds
+```
+
+RTI Connext DDS 7.7.0 では全 5 段階が通りました。検証に使った評価ライセンスは DataReader と DataWriter が各 12 個までです。リモートパラメータサービスとイベントは個別に動作しましたが、同時に使う `ServicesAndEvents` はこの上限を超えて失敗しました。
 
 バックエンドごとに gtest のテストを実行できます。
 
@@ -562,7 +633,7 @@ executor.spin();
 | History / depth | 受信キューに反映 | ✅ | ✅ | ✅ | 受信バッファの上限として使用 | 受信バッファに反映（通信は binding による） |
 | Reliability | Best effort | ✅ | ✅ | ✅（輻輳時にブロックするか破棄するか） | 反映しない | binding / 配備設定による |
 | Durability | Volatile | ✅ | ✅ | ✅（`TRANSIENT_LOCAL` は advanced publisher のキャッシュ） | 反映しない | binding / 配備設定による |
-| Deadline / Lifespan / Liveliness | 未対応 | ✅ | API で値を保持するのみ | API で値を保持するのみ | API で値を保持するのみ | 配備設定による |
+| Deadline / Lifespan / Liveliness | 未対応 | ✅ | ✅ | API で値を保持するのみ | API で値を保持するのみ | 配備設定による |
 
 ### Loaned Message とゼロコピー
 
@@ -907,59 +978,6 @@ Native — standalone CDR. Zenoh C 1.10.1, rmw_zenoh_cpp 0.2.13. lwrcl — Cyclo
 | vsomeip | 2,895 | 9,587 |
 
 [再現手順](benchmarks/latency/README.md) · [全条件の集計とばらつき](benchmarks/latency/results/same-host/summary.md) · [CSV](benchmarks/latency/results/same-host/delivery.csv) · [ELF](benchmarks/latency/results/same-host/footprint.csv) · [Fixed](benchmarks/latency/results/same-host/fixed.md) · [Fixed CSV](benchmarks/latency/results/same-host/fixed.csv)
-
----
-
-## 機能対応表
-
-LWRCL の5列は[ビルド時に選ぶプロファイル](#lwrcl-本体の機能を選ぶ)です。右端は ROS 2 Jazzy の rclcpp と関連パッケージです。**✓** は対応、**—** は対象外または未対応、**△** はバックエンドなどの条件によって異なります。
-
-| 機能 | light | basic | standard | extended | all | rclcpp |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Node / Namespace | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Publisher / Subscription | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Service / Client | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Timer（`create_timer` / `create_wall_timer`） | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| SingleThreadedExecutor / WaitSet | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| MultiThreadedExecutor | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| QoS（History、Reliability、Durability） | △ | △ | △ | △ | △ | ✓ |
-| QoS（Deadline、Lifespan、Liveliness） | △ | △ | △ | △ | △ | ✓ |
-| QoS プリセット | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| ローカルパラメータ（declare / get / set） | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| パラメータのコールバックと記述子 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| YAML ファイル、`--ros-args -p` | — | ✓ | ✓ | ✓ | ✓ | ✓ |
-| パラメータサービス、クライアント、イベント | — | — | — | — | △ | ✓ |
-| Time / Duration / Clock / Rate | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| 時刻ジャンプのコールバック | — | — | ✓ | ✓ | ✓ | ✓ |
-| シミュレーション時刻（`use_sim_time`、`/clock`） | — | — | — | ✓ | ✓ | ✓ |
-| コールバックグループ | △ | △ | △ | △ | △ | ✓ |
-| グラフの問い合わせ | △ | △ | △ | △ | △ | ✓ |
-| ログ（`RCLCPP_*`、`--log-level`） | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| シリアライズ / デシリアライズ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Loaned Message（ゼロコピー） | △ | △ | △ | △ | △ | ✓ |
-| プロセス内通信 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Lifecycle Node | — | — | — | — | △ | ✓ |
-| Action | — | — | — | — | △ | ✓ |
-| Component | — | — | — | — | △ | ✓ |
-| Topic Statistics | — | — | — | — | — | ✓ |
-
-- Lifecycle・Action・Component とリモートパラメータは `all` で利用できます。従来の Zenoh・Native に加え、Fast DDS、Cyclone DDS、vsomeip で LWRCL 同士の通信とコンポーネントの動的ロードを確認しました。RTI DDS は未検証です。Adaptive AUTOSAR は通信先のマニフェスト登録が必要です。
-- Fast DDS の Action 型は生成ヘッダーを読み込んだ後に `LWRCL_FASTDDS_REGISTER_ACTION(example_interfaces::action::Fibonacci);` のように登録します。vsomeip の同じサービスのサーバーとクライアントは別ノードで実行します。
-- グラフ探索は全構成で利用できます。Zenoh は ROS 2 のグラフを参照します。Native は同じ IPC ディレクトリ、その他の Linux・macOS 版は既定で同じホスト・ユーザー・バックエンド・ドメインの LWRCL プロセスが対象です。他ホストや外部の ROS 2 ノードは自動検出しません。[探索範囲と設定](docs/api_specification.md#graph-discovery)
-- QoS の反映範囲とゼロコピーの可否は通信方式や型によります。Native はプロセス内で参照を共有します。
-- Reentrant グループの並列実行には対応バックエンドとマルチスレッド Executor が必要です。Native のパラメータサービスは Native IPC 内に限られます。コンポーネントは静的構成と動的ロードに対応し、コンテナ管理サービスは未対応です。
-- TF2 / TF2 ROS はプロファイルの対象外です。ビルドの有無は従来どおりバックエンドによります。
-
-**本体の共有ライブラリのファイルサイズ（KiB）**
-
-| ファイル | light | basic | standard | extended | all | rclcpp |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| ビルド・配布時 | 410.4 | 587.9 | 608.1 | 744.6 | 1,263.2 | 2,595.7 |
-| `strip --strip-unneeded` | 302.1 | 477.5 | 493.6 | 594.0 | 978.9 | 2,595.7 |
-
-Linux x86-64 で、LWRCL は Fast DDS、GCC 13.3 の Release ビルド（`light` は `-Os`、ほかは `-O3`）、rclcpp は Jazzy 28.1.23 の配布パッケージを使用しました。実測対象は `liblwrcl.so` と `librclcpp.so` のみです。依存ライブラリとアプリ側のテンプレート実装は含みません。配布パッケージとはビルド条件が異なります。
-
-rclcpp 適合試験（`test/src/test_rclcpp_conformance.cpp`）は、同じソースを rclcpp と LWRCL の両方でビルドします。詳しくは [docs/api_specification.md](docs/api_specification.md#8-rclcpp-conformance) を参照してください。
 
 ---
 

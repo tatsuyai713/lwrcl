@@ -11,7 +11,7 @@
 
 #include "rclcpp/rclcpp.hpp"
 
-// Real rclcpp's include guard. LWRCL's rclcpp.hpp uses RCLCPP_HPP_.
+// Real rclcpp's include guard.
 #if defined(RCLCPP__RCLCPP_HPP_)
 #define CONFORMANCE_REAL_RCLCPP 1
 #endif

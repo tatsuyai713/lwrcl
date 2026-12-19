@@ -1,6 +1,11 @@
-#ifndef RCLCPP_GENERIC_SUBSCRIPTION_HPP_
-#define RCLCPP_GENERIC_SUBSCRIPTION_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/subscription.hpp"
+#include "rclcpp/serialized_message.hpp"
 
-#endif // RCLCPP_GENERIC_SUBSCRIPTION_HPP_
+namespace rclcpp
+{
+#if defined(LWRCL_HAS_GENERIC_TOPICS) || defined(LWRCL_NATIVE_IPC)
+  using GenericSubscription = ::lwrcl::GenericSubscription;
+#endif
+} // namespace rclcpp

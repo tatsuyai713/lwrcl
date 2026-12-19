@@ -80,7 +80,17 @@ TEST_F(ParameterServicesTest, ServicesAndEvents)
   server->declare_parameter("speed", 1);
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(server);
-  std::thread spinner([&executor]() { executor.spin(); });
+  // An ASSERT_* failure must also stop and join the executor.
+  struct ScopedSpin
+  {
+    rclcpp::executors::SingleThreadedExecutor &executor;
+    std::thread thread{[this] { executor.spin(); }};
+    ~ScopedSpin()
+    {
+      executor.cancel();
+      thread.join();
+    }
+  } spinner{executor};
 
   auto client_node = rclcpp::Node::make_shared("ps_client", "/ps");
   rclcpp::ParameterEventHandler handler(client_node);
@@ -102,8 +112,6 @@ TEST_F(ParameterServicesTest, ServicesAndEvents)
     std::this_thread::sleep_for(5ms);
   }
   EXPECT_EQ(seen.load(), 5);
-  executor.cancel();
-  spinner.join();
 }
 
 TEST_F(ParameterServicesTest, NoServicesWhenDisabled)

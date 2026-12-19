@@ -18,10 +18,27 @@ if(level GREATER_EQUAL 3)
 endif()
 if(level GREATER_EQUAL 4)
   set(LWRCL_HAS_PARAMETER_SERVICES ON)
+  set(LWRCL_HAS_GRAPH_DISCOVERY ON)
 endif()
 
 set(LWRCL_COMMON_DIR "${CMAKE_CURRENT_LIST_DIR}")
 set(LWRCL_PROFILE_DIR "${CMAKE_CURRENT_BINARY_DIR}/profile")
+
+# A smaller profile may replace all in the same prefix. Only remove copies
+# of our own headers that the user has not changed.
+function(lwrcl_remove_optional_headers directory)
+  install(CODE "set(source_headers \"${directory}\")
+                set(optional_headers \"${ARGN}\")")
+  install(SCRIPT "${LWRCL_COMMON_DIR}/remove_optional_headers.cmake")
+endfunction()
+
+function(lwrcl_install_discovery_header header)
+  if(LWRCL_HAS_GRAPH_DISCOVERY)
+    install(FILES "include/${header}" DESTINATION include)
+  else()
+    lwrcl_remove_optional_headers("${CMAKE_CURRENT_SOURCE_DIR}/include" "${header}")
+  endif()
+endfunction()
 
 function(lwrcl_configure_runtime target)
   if(NOT EXISTS "${LWRCL_INSTALL_PREFIX}/include/rcl_interfaces/msg/parameter_descriptor.hpp")
@@ -31,7 +48,7 @@ function(lwrcl_configure_runtime target)
   configure_file("${LWRCL_COMMON_DIR}/lwrcl_profile.hpp.in" "${LWRCL_PROFILE_DIR}/lwrcl_profile.hpp" @ONLY)
   target_include_directories(${target} PRIVATE "${LWRCL_COMMON_DIR}/src")
   target_include_directories(${target} BEFORE PUBLIC "${LWRCL_PROFILE_DIR}")
-  if(NOT DDS_BACKEND STREQUAL "zenoh")
+  if(LWRCL_HAS_GRAPH_DISCOVERY AND NOT DDS_BACKEND STREQUAL "zenoh")
     target_sources(${target} PRIVATE "${LWRCL_COMMON_DIR}/src/graph_discovery.cpp")
   endif()
   if(LWRCL_HAS_PARAMETER_YAML)
@@ -58,17 +75,13 @@ function(lwrcl_configure_runtime target)
     endif()
   endif()
   if(NOT LWRCL_PROFILE STREQUAL "all")
-    set(optional_headers rclcpp_action rclcpp_lifecycle rclcpp_components
+    set(optional_headers core/graph.hpp rclcpp_action rclcpp_lifecycle rclcpp_components
                          rclcpp/parameter_client.hpp rclcpp/parameter_event_handler.hpp
                          rclcpp/parameter_service.hpp core/parameter_wire.hpp core/parameter_msg.hpp)
     foreach(item IN LISTS optional_headers)
       list(APPEND exclusions PATTERN "${item}" EXCLUDE)
     endforeach()
-    # Installing a smaller profile over all must not leave previously installed
-    # headers accessible. Only remove unchanged copies of our own files.
-    install(CODE "set(source_headers \"${LWRCL_COMMON_DIR}/include\")
-                  set(optional_headers \"${optional_headers}\")")
-    install(SCRIPT "${LWRCL_COMMON_DIR}/remove_optional_headers.cmake")
+    lwrcl_remove_optional_headers("${LWRCL_COMMON_DIR}/include" ${optional_headers})
   endif()
   install(DIRECTORY "${LWRCL_COMMON_DIR}/include/" DESTINATION include ${exclusions})
   install(FILES "${LWRCL_PROFILE_DIR}/lwrcl_profile.hpp" DESTINATION include)

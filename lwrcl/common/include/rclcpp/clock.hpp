@@ -1,6 +1,10 @@
-#ifndef RCLCPP_CLOCK_HPP_
-#define RCLCPP_CLOCK_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/time.hpp"
 
-#endif // RCLCPP_CLOCK_HPP_
+namespace rclcpp
+{
+  using Clock = lwrcl::Clock;
+  using ClockType = lwrcl::ClockType;
+  using JumpHandler = lwrcl::JumpHandler;
+} // namespace rclcpp

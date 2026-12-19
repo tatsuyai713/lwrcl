@@ -1,6 +1,11 @@
-#ifndef RCLCPP_GENERIC_PUBLISHER_HPP_
-#define RCLCPP_GENERIC_PUBLISHER_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/publisher.hpp"
+#include "rclcpp/serialized_message.hpp"
 
-#endif // RCLCPP_GENERIC_PUBLISHER_HPP_
+namespace rclcpp
+{
+#if defined(LWRCL_HAS_GENERIC_TOPICS) || defined(LWRCL_NATIVE_IPC)
+  using GenericPublisher = ::lwrcl::GenericPublisher;
+#endif
+} // namespace rclcpp

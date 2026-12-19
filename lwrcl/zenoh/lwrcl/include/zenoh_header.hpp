@@ -24,7 +24,7 @@
 
 #include <zenoh.hxx>
 #include "dds/topic/TopicTraits.hpp"
-#include "core/graph.hpp"
+#include "core/discovery.hpp"
 #include "qos.hpp"
 #include "zenoh_type_hash.hpp"
 
@@ -442,188 +442,12 @@ namespace lwrcl
       std::shared_ptr<State> state_;
       std::optional<zenoh::Subscriber<void>> sub_;
     };
-    // Every @ros2_lv liveliness token of one domain: the ROS graph as rmw_zenoh_cpp nodes (and
-    // LWRCL) announce it, local entities included.
-    class GraphCache
-    {
-    public:
-      struct Entity
-      {
-        std::string zid;
-        std::string kind; // NN node, MP publisher, MS subscription, SS service, SC client
-        std::string node; // fully qualified node name
-        std::string topic;
-        std::string type; // pkg/msg/Name
-        // The other fields of the token (rclcpp's graph API reports them).
-        std::string nid;
-        std::string eid;
-        std::string node_namespace; // "/" or "/ns"
-        std::string node_name;
-        std::string type_hash; // "RIHS01_<hex>"
-        std::string qos;       // rmw_zenoh_cpp's compact QoS string
-      };
-
-      // Declares the subscriber and starts the query for the current graph; does not wait for it
-      // (see wait_initial()).
-      GraphCache(zenoh::Session &session, size_t domain_id) : state_(std::make_shared<State>())
-      {
-        const std::string pattern = "@ros2_lv/" + std::to_string(domain_id) + "/**";
-        auto st = state_;
-        try
-        {
-          sub_.emplace(session.liveliness_declare_subscriber(
-              zenoh::KeyExpr(pattern),
-              [st](const zenoh::Sample &sample) {
-                std::lock_guard<std::mutex> lock(st->mtx);
-                std::string key(sample.get_keyexpr().as_string_view());
-                if (sample.get_kind() == Z_SAMPLE_KIND_PUT)
-                {
-                  st->removed.erase(key);
-                  st->tokens.insert(std::move(key));
-                }
-                else
-                {
-                  st->tokens.erase(key);
-                  // Only a reply of the initial query still in flight can bring it back.
-                  if (!st->initial_done) st->removed.insert(std::move(key));
-                }
-              },
-              zenoh::closures::none));
-        }
-        catch (const std::exception &e)
-        {
-          st->failure = std::string("liveliness subscriber: ") + e.what();
-        }
-        catch (...)
-        {
-          st->failure = "liveliness subscriber failed";
-        }
-        if (!sub_)
-        {
-          st->initial_done = true;
-          return;
-        }
-        try
-        {
-          zenoh::Session::LivelinessGetOptions options;
-          options.timeout_ms = kInitialQueryMs;
-          session.liveliness_get(
-              zenoh::KeyExpr(pattern),
-              [st](const zenoh::Reply &reply) {
-                if (!reply.is_ok()) return;
-                std::lock_guard<std::mutex> lock(st->mtx);
-                std::string key(reply.get_ok().get_keyexpr().as_string_view());
-                if (!st->removed.count(key)) st->tokens.insert(std::move(key));
-              },
-              [st]() {
-                std::lock_guard<std::mutex> lock(st->mtx);
-                st->initial_done = true;
-                st->removed.clear();
-                st->cv.notify_all();
-              },
-              std::move(options));
-        }
-        catch (...)
-        {
-          // Graph changes still arrive through the subscriber; only the initial state is missing.
-          std::lock_guard<std::mutex> lock(st->mtx);
-          st->initial_done = true;
-          st->removed.clear();
-        }
-      }
-
-      // Waits, at most until deadline, for the reply to the initial query, so the first answer is
-      // the graph as it is and not an empty cache. Called without any participant lock.
-      void wait_initial(std::chrono::steady_clock::time_point deadline) const
-      {
-        std::unique_lock<std::mutex> lock(state_->mtx);
-        state_->cv.wait_until(lock, deadline, [this]() { return state_->initial_done; });
-      }
-
-      // Why the graph cannot be discovered (empty when it can): counts then read 0.
-      std::string failure() const
-      {
-        std::lock_guard<std::mutex> lock(state_->mtx);
-        return state_->failure;
-      }
-
-      static constexpr int kInitialQueryMs = 1000;
-
-      ~GraphCache() { release(sub_); }
-      GraphCache(const GraphCache &) = delete;
-      GraphCache &operator=(const GraphCache &) = delete;
-
-      std::vector<Entity> entities() const
-      {
-        std::vector<std::string> keys;
-        {
-          std::lock_guard<std::mutex> lock(state_->mtx);
-          keys.assign(state_->tokens.begin(), state_->tokens.end());
-        }
-        std::vector<Entity> result;
-        result.reserve(keys.size());
-        for (const auto &key : keys)
-        {
-          Entity e;
-          if (parse(key, e)) result.push_back(std::move(e));
-        }
-        return result;
-      }
-
-      static std::string unmangle(std::string name)
-      {
-        for (char &c : name)
-        {
-          if (c == '%') c = '/';
-        }
-        return name;
-      }
-
-    private:
-      // @ros2_lv/<domain>/<zid>/<nid>/<eid>/<kind>/<enclave>/<ns>/<node>[/<topic>/<type>/<hash>/<qos>]
-      static bool parse(const std::string &key, Entity &e)
-      {
-        std::vector<std::string> parts;
-        size_t start = 0;
-        while (true)
-        {
-          const size_t slash = key.find('/', start);
-          parts.push_back(key.substr(start, slash == std::string::npos ? std::string::npos : slash - start));
-          if (slash == std::string::npos) break;
-          start = slash + 1;
-        }
-        if (parts.size() < 9 || parts[0] != "@ros2_lv") return false;
-        e.zid = parts[2];
-        e.nid = parts[3];
-        e.eid = parts[4];
-        e.kind = parts[5];
-        std::string ns = unmangle(parts[7]);
-        if (ns.empty() || ns.front() != '/') ns.insert(0, "/");
-        e.node = (ns == "/" ? "" : ns) + "/" + parts[8];
-        e.node_namespace = ns;
-        e.node_name = parts[8];
-        if (parts.size() >= 11)
-        {
-          e.topic = unmangle(parts[9]);
-          e.type = core::ros_type_name_from_cpp(parts[10]);
-        }
-        if (parts.size() >= 12) e.type_hash = parts[11];
-        if (parts.size() >= 13) e.qos = parts[12];
-        return true;
-      }
-
-      struct State
-      {
-        std::mutex mtx;
-        std::condition_variable cv;
-        bool initial_done = false;
-        std::string failure;
-        std::set<std::string> tokens;
-        std::set<std::string> removed; // deleted while the initial query runs; cleared after it
-      };
-      std::shared_ptr<State> state_;
-      std::optional<zenoh::Subscriber<void>> sub_;
-    };
+#if LWRCL_HAS_GRAPH_DISCOVERY
+#include "zenoh_graph_cache.inc"
+#else
+    template <class Node>
+    class Discovery : public core::NoDiscovery {};
+#endif
   } // namespace zenoh_compat
 
   // One Zenoh session plus the entity id counter that goes with it. Entity ids
@@ -687,6 +511,12 @@ namespace lwrcl
     const std::string &zid_str() const { return session_->zid_str(); }
     uint32_t next_entity_id() { return session_->next_entity_id(); }
 
+  private:
+    size_t domain_id_;
+    std::shared_ptr<ZenohSession> session_;
+
+#if LWRCL_HAS_GRAPH_DISCOVERY
+  public:
     // The domain's ROS graph, discovered on first use and kept up to date afterwards. The first
     // calls wait (without graph_mutex_) for the initial query, at most about 1.1 s in all; later
     // calls do not wait. If discovery is impossible, counts read 0 and this says so on stderr
@@ -725,15 +555,11 @@ namespace lwrcl
                 << "); graph queries such as count_subscribers() return 0" << std::endl;
     }
 
-  public:
-
-  private:
-    size_t domain_id_;
-    std::shared_ptr<ZenohSession> session_;
     std::mutex graph_mutex_;
     std::shared_ptr<zenoh_compat::GraphCache> graph_;
     std::chrono::steady_clock::time_point graph_deadline_{};
     std::atomic<int64_t> graph_failure_reported_{0};
+#endif
   };
 
   using DomainParticipant = ZenohParticipant;

@@ -11,7 +11,7 @@
 #include <string>
 #include <type_traits>
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/node.hpp"
 #include "action_msgs/msg/goal_info.hpp"
 #include "action_msgs/msg/goal_status.hpp"
 #include "action_msgs/msg/goal_status_array.hpp"

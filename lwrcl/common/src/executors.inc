@@ -400,7 +400,5 @@
       cancel_requested_.store(false, std::memory_order_release);
     }
 
-#if LWRCL_HAS_MULTI_EXECUTOR
 #include "group_multi_executor.inc"
-#endif
   } // namespace executors

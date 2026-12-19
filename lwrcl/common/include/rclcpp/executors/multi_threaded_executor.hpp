@@ -1,6 +1,8 @@
-#ifndef RCLCPP_EXECUTORS_MULTI_THREADED_EXECUTOR_HPP_
-#define RCLCPP_EXECUTORS_MULTI_THREADED_EXECUTOR_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "lwrcl.hpp"
 
-#endif // RCLCPP_EXECUTORS_MULTI_THREADED_EXECUTOR_HPP_
+namespace rclcpp::executors
+{
+  using MultiThreadedExecutor = lwrcl::executors::MultiThreadedExecutor;
+} // namespace rclcpp::executors

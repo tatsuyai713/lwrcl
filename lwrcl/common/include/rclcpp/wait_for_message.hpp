@@ -2,15 +2,15 @@
 // As rclcpp, the node is not spun: the next message is taken from the subscription, so the node's
 // other callbacks do not run while waiting. Returns false on timeout or when rclcpp::ok() turns false.
 // A negative time_to_wait waits without limit.
-#ifndef LWRCL_RCLCPP_WAIT_FOR_MESSAGE_HPP_
-#define LWRCL_RCLCPP_WAIT_FOR_MESSAGE_HPP_
+#pragma once
 
 #include <chrono>
 #include <memory>
 #include <string>
 #include <thread>
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/node.hpp"
+#include "rclcpp/utilities.hpp"
 
 namespace rclcpp
 {
@@ -47,5 +47,3 @@ namespace detail
     return detail::wait_for_message_on<MsgT, Rep, Period>(out, subscription, time_to_wait);
   }
 } // namespace rclcpp
-
-#endif // LWRCL_RCLCPP_WAIT_FOR_MESSAGE_HPP_

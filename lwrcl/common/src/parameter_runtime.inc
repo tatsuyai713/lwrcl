@@ -1,22 +1,10 @@
-  struct Node::ParameterInfra
-  {
-    NodeParameters argument_overrides; // from NodeOptions::arguments(), keyed like node_parameters
-#if LWRCL_HAS_PARAMETER_SERVICES
-    bool events = false;               // start_parameter_event_publisher
-    std::mutex event_mutex;            // creates the publisher (Native: lazily) and orders events
-    std::shared_ptr<Publisher<rcl_interfaces::msg::ParameterEvent>> event_publisher;
-    std::shared_ptr<void> services;
-#endif
-  };
-
   void Node::init_parameter_overrides()
   {
     (void)get_fully_qualified_name(); // Populate the cached name before matching overrides.
     // A local-only node with no argument overrides needs no infrastructure.
-    bool needed = !node_options_.arguments().empty();
-#if LWRCL_HAS_PARAMETER_SERVICES
-    needed = needed || node_options_.start_parameter_services() || node_options_.start_parameter_event_publisher();
-#endif
+    const bool needed = !node_options_.arguments().empty() ||
+                        (LWRCL_HAS_PARAMETER_SERVICES && (node_options_.start_parameter_services() ||
+                                                          node_options_.start_parameter_event_publisher()));
     if (!needed) return;
     auto infra = std::make_shared<ParameterInfra>();
     if (!node_options_.arguments().empty()) parse_parameter_arguments(node_options_.arguments(), infra->argument_overrides);
@@ -215,18 +203,3 @@
       }
     }
   }
-
-#if LWRCL_HAS_PARAMETER_SERVICES
-#include "parameter_services.inc"
-#else
-  void Node::publish_parameter_event(const std::vector<Parameter> &, const std::vector<Parameter> &,
-                                     const std::vector<Parameter> &) {}
-  void Node::start_parameter_infrastructure()
-  {
-    declare_parameter_overrides();
-  }
-  void Node::stop_parameter_infrastructure()
-  {
-    std::atomic_store(&parameter_infra_, std::shared_ptr<ParameterInfra>());
-  }
-#endif

@@ -15,7 +15,9 @@
 #include <type_traits>
 #include <utility>
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/publisher.hpp"
+#include "rclcpp/logging.hpp"
+#include "rclcpp/macros.hpp"
 #include "rclcpp_lifecycle/managed_entity.hpp"
 
 namespace rclcpp_lifecycle

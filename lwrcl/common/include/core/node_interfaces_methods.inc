@@ -40,26 +40,6 @@
                                                                    bool no_mangle = false) const;
     std::shared_ptr<Event> get_graph_event();
     void wait_for_graph_change(std::shared_ptr<Event> event, std::chrono::nanoseconds timeout);
-#ifdef LWRCL_NATIVE_IPC
-    // Records a service or client of the parent (owner) node in the process graph, returns it.
-    template <class T, class Endpoint>
-    std::shared_ptr<Endpoint> lwrcl_registered_endpoint(core::EndpointKind kind, const std::string &name,
-                                                        std::shared_ptr<Endpoint> endpoint)
-    {
-      core::LocalGraph::Endpoint e;
-      e.kind = kind;
-      e.node = lwrcl_entity_owner().get_fully_qualified_name();
-      e.topic = name;
-      e.type = core::ros_type_name<T>();
-      e.alive = std::static_pointer_cast<const void>(endpoint);
-      lwrcl_entity_owner().graph_node_.add(std::move(e));
-      return endpoint;
-    }
-    size_t count_services(const std::string &service_name) const;
-    size_t count_clients(const std::string &service_name) const;
-    std::map<std::string, std::vector<std::string>> get_service_names_and_types() const;
-#endif
-
     // LWRCL internals used by the interfaces above (not part of the rclcpp API).
     std::string lwrcl_resolve_name(const std::string &name, bool is_service, bool only_expand = false) const;
     Node &lwrcl_entity_owner() { return lwrcl_extras_.parent ? *lwrcl_extras_.parent : *this; }

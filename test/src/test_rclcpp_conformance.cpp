@@ -47,7 +47,7 @@
 #include "std_srvs/srv/set_bool.hpp"
 #include "std_srvs/srv/trigger.hpp"
 
-// Real rclcpp's include guard. LWRCL's rclcpp.hpp uses RCLCPP_HPP_.
+// Real rclcpp's include guard.
 #if defined(RCLCPP__RCLCPP_HPP_)
 #define CONFORMANCE_REAL_RCLCPP 1
 #endif

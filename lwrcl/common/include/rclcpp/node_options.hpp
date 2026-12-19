@@ -1,6 +1,10 @@
-#ifndef RCLCPP_NODE_OPTIONS_HPP_
-#define RCLCPP_NODE_OPTIONS_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "lwrcl.hpp"
+#include "rclcpp/parameter.hpp"
+#include "rclcpp/context.hpp"
 
-#endif // RCLCPP_NODE_OPTIONS_HPP_
+namespace rclcpp
+{
+  using NodeOptions = lwrcl::Node::NodeOptions;
+} // namespace rclcpp

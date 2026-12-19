@@ -1,5 +1,4 @@
-#ifndef RCLCPP__PARAMETER_EVENTS_FILTER_HPP_
-#define RCLCPP__PARAMETER_EVENTS_FILTER_HPP_
+#pragma once
 
 // rclcpp::ParameterEventsFilter (Jazzy API). Uses the generated rcl_interfaces::msg::ParameterEvent
 // (link the rcl_interfaces message library, as with rclcpp).
@@ -9,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/parameter.hpp"
 #include "rcl_interfaces/msg/parameter.hpp"
 #include "rcl_interfaces/msg/parameter_event.hpp"
 
@@ -59,5 +58,3 @@ namespace rclcpp
 {
   using ParameterEventsFilter = ::lwrcl::ParameterEventsFilter;
 } // namespace rclcpp
-
-#endif // RCLCPP__PARAMETER_EVENTS_FILTER_HPP_

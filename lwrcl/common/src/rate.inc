@@ -2,18 +2,10 @@
       : Rate(period_from_rate_hz(rate_hz), std::move(clock)) {}
 
   Rate::Rate(const Duration &period, Clock::SharedPtr clock)
-      : period_(period),
+      : period_(checked_rate_period(period)),
         clock_(clock ? std::move(clock) : std::make_shared<Clock>(Clock::ClockType::SYSTEM_TIME)),
         next_time_(clock_->now())
   {
-    if (period_.nanoseconds() <= 0)
-    {
-#ifdef LWRCL_ZENOH_PICO
-      period_ = Duration(1);
-#else
-      throw std::invalid_argument("period must be greater than zero");
-#endif
-    }
   }
 
   bool Rate::sleep()
@@ -53,18 +45,10 @@
   WallRate::WallRate(double rate_hz) : WallRate(period_from_rate_hz(rate_hz)) {}
 
   WallRate::WallRate(const Duration &period)
-      : period_(period),
+      : period_(checked_rate_period(period)),
         clock_(std::make_shared<Clock>(Clock::ClockType::STEADY_TIME)),
         next_time_(clock_->now())
   {
-    if (period_.nanoseconds() <= 0)
-    {
-#ifdef LWRCL_ZENOH_PICO
-      period_ = Duration(1);
-#else
-      throw std::invalid_argument("period must be greater than zero");
-#endif
-    }
   }
 
   bool WallRate::sleep()

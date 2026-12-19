@@ -383,13 +383,18 @@ add_lwrcl_test(test_qos_presets           src/test_qos_presets.cpp)
 # Simulation time: use_sim_time + /clock
 add_lwrcl_test(test_sim_time              src/test_sim_time.cpp)
 
-if(UNIX AND DDS_BACKEND MATCHES "^(fastdds|cyclonedds|vsomeip)$")
+set(profile_header "${LWRCL_INSTALL_PREFIX}/include/lwrcl_profile.hpp")
+if(EXISTS "${profile_header}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${profile_header}")
+    file(STRINGS "${profile_header}" discovery_enabled REGEX "^#define LWRCL_HAS_GRAPH_DISCOVERY 1$")
+endif()
+if(discovery_enabled AND UNIX AND DDS_BACKEND MATCHES "^(fastdds|cyclonedds|rtidds|vsomeip)$")
     add_lwrcl_test(test_graph_discovery src/test_graph_discovery.cpp)
 endif()
 
 # These integration tests create dynamic topic names. Adaptive AUTOSAR
 # requires each service and topic to be in its deployment manifest.
-if(DDS_BACKEND MATCHES "^(fastdds|cyclonedds|vsomeip|zenoh)$")
+if(DDS_BACKEND MATCHES "^(fastdds|cyclonedds|rtidds|vsomeip|zenoh)$")
     add_lwrcl_test(test_parameter_services src/test_parameter_services.cpp)
     add_lwrcl_test(test_lifecycle src/test_lifecycle.cpp)
     target_link_libraries(test_lifecycle PRIVATE lifecycle_msgs)

@@ -12,24 +12,10 @@
 #include <string>
 
 #include "clock_time_duration.hpp"
-#ifndef LWRCL_ZENOH_PICO
-#include "core/callback_group.hpp"
-#endif
+#include "core/timer_dispatch.hpp"
 
 namespace lwrcl
 {
-
-#ifdef LWRCL_ZENOH_PICO
-  // All timer operations and user callbacks run on the application thread.
-  struct TimerMutex
-  {
-    void lock() {}
-    void unlock() {}
-  };
-#else
-  using TimerMutex = std::mutex;
-#endif
-
   class ITimerBase
   {
   public:
@@ -48,7 +34,7 @@ namespace lwrcl
     ITimerBase() = default;
   };
 
-  class TimerBase : public ITimerBase, public std::enable_shared_from_this<TimerBase>
+  class TimerBase : public ITimerBase, public std::enable_shared_from_this<TimerBase>, private detail::TimerDispatch
   {
   public:
     using SharedPtr = std::shared_ptr<TimerBase>;
@@ -77,11 +63,8 @@ namespace lwrcl
     {
       if (period_.nanoseconds() < 0)
       {
-#ifdef LWRCL_ZENOH_PICO
+        invalid_period();
         cancel();
-#else
-        throw std::invalid_argument("Timer period must be non-negative");
-#endif
       }
     }
 
@@ -113,19 +96,7 @@ namespace lwrcl
       }
 
       std::unique_lock<TimerMutex> callback_lock;
-#ifndef LWRCL_ZENOH_PICO
-      if (group_ || detail::dispatch_filters().load(std::memory_order_relaxed) != 0)
-      {
-        // Callback groups: not this thread's group, or a busy MutuallyExclusive group on a
-        // MultiThreadedExecutor thread (taken before the period is claimed, so no tick is lost).
-        if (!detail::callback_may_run(group_.get())) return false;
-        if (detail::dispatch_context().try_lock &&
-            !detail::acquire_callback(group_.get(), node_mutex_, callback_lock))
-        {
-          return false;
-        }
-      }
-#endif
+      if (!acquire(node_mutex_, callback_lock)) return false;
 
       const auto now = clock_.now();
       {
@@ -176,20 +147,8 @@ namespace lwrcl
       {
         return std::chrono::nanoseconds::max();
       }
-#ifndef LWRCL_ZENOH_PICO
-      if (group_ || detail::dispatch_filters().load(std::memory_order_relaxed) != 0)
-      {
-        // A timer this thread does not run must not make its loop wake up for it.
-        if (!detail::callback_may_run(group_.get())) return std::chrono::nanoseconds::max();
-        // MultiThreadedExecutor: while the MutuallyExclusive group is busy, look again soon
-        // instead of spinning on a due timer.
-        if (detail::dispatch_context().try_lock && node_mutex_)
-        {
-          if (!node_mutex_->try_lock()) return std::chrono::milliseconds(1);
-          node_mutex_->unlock();
-        }
-      }
-#endif
+      const auto delay = dispatch_delay(node_mutex_);
+      if (delay.count() != 0) return delay;
       const auto now = clock_.now();
       std::lock_guard<TimerMutex> lock(next_execution_mutex_);
       if (now >= next_execution_time_)
@@ -252,14 +211,7 @@ namespace lwrcl
       return clock_.get_clock_type() == Clock::ClockType::STEADY_TIME;
     }
 
-#ifndef LWRCL_ZENOH_PICO
-    // LWRCL: the callback group (nullptr: the node's default group). Set before the timer is
-    // registered with the node.
-    void lwrcl_set_callback_group(CallbackGroup::SharedPtr group) { group_ = std::move(group); }
-#else
-    template <typename G>
-    void lwrcl_set_callback_group(const G &) {}
-#endif
+    using detail::TimerDispatch::lwrcl_set_callback_group;
 
     // rclcpp::TimerBase::call(): claims the current period (the next call is one period later)
     // and returns a non-null token, or nullptr when the timer is canceled. execute_callback()
@@ -335,28 +287,10 @@ namespace lwrcl
       {
         return false;
       }
-#ifdef LWRCL_ZENOH_PICO
-      callback_function_();
-#else
-      try
-      {
-        callback_function_();
-      }
-      catch (const std::exception &e)
-      {
-        std::fprintf(stderr, "Exception in timer callback: %s\n", e.what());
-      }
-      catch (...)
-      {
-        std::fprintf(stderr, "Unknown exception in timer callback.\n");
-      }
-#endif
+      invoke(callback_function_);
       return true;
     }
 
-#ifndef LWRCL_ZENOH_PICO
-    CallbackGroup::SharedPtr group_;
-#endif
     Duration period_;
     std::function<void()> callback_function_;
     std::shared_ptr<TimerMutex> node_mutex_;

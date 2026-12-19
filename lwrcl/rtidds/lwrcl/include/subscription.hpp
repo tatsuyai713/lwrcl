@@ -20,7 +20,7 @@
 #include <dds/dds.hpp>
 #include <dds/topic/find.hpp>
 #include <dds/sub/cond/ReadCondition.hpp>
-#include "qos.hpp"
+#include "rtidds_qos.hpp"
 
 #define MAX_POLLABLE_BUFFER_SIZE 100
 
@@ -358,7 +358,7 @@ namespace lwrcl
               // destruction cannot return DDS/SHM loans to a destroyed DataReader.
               auto message_copy = std::make_shared<T>(sample.data());
               lwrcl::MessageInfo new_info;
-              const auto &ts = sample.info().timestamp();
+              const auto ts = sample.info().source_timestamp();
               new_info.source_timestamp = std::chrono::system_clock::time_point(
                   std::chrono::duration_cast<std::chrono::system_clock::duration>(
                       std::chrono::seconds(ts.sec()) + std::chrono::nanoseconds(ts.nanosec())));
@@ -630,53 +630,7 @@ namespace lwrcl
         }
 
         auto reader_qos = subscriber_->default_datareader_qos();
-        if (qos.get_history() == QoS::HistoryPolicy::KEEP_ALL)
-        {
-          reader_qos << dds::core::policy::History::KeepAll();
-        }
-        else
-        {
-          reader_qos << dds::core::policy::History::KeepLast(static_cast<int32_t>(qos.get_depth()));
-        }
-
-        if (qos.get_reliability() == QoS::ReliabilityPolicy::BEST_EFFORT)
-        {
-          reader_qos << dds::core::policy::Reliability::BestEffort();
-        }
-        else
-        {
-          reader_qos << dds::core::policy::Reliability::Reliable();
-        }
-
-        if (qos.get_durability() == QoS::DurabilityPolicy::VOLATILE)
-        {
-          reader_qos << dds::core::policy::Durability::Volatile();
-        }
-        else
-        {
-          reader_qos << dds::core::policy::Durability::TransientLocal();
-        }
-
-        const auto deadline = qos.get_deadline();
-        if (!deadline.is_infinite())
-        {
-          reader_qos << dds::core::policy::Deadline(
-              dds::core::Duration(static_cast<int32_t>(deadline.sec), deadline.nsec));
-        }
-
-        const auto lease = qos.get_liveliness_lease_duration();
-        const dds::core::Duration lease_dur =
-            lease.is_infinite()
-                ? dds::core::Duration::infinite()
-                : dds::core::Duration(static_cast<int32_t>(lease.sec), lease.nsec);
-        if (qos.get_liveliness() == QoS::LivelinessPolicy::MANUAL_BY_TOPIC)
-        {
-          reader_qos << dds::core::policy::Liveliness::ManualByTopic(lease_dur);
-        }
-        else
-        {
-          reader_qos << dds::core::policy::Liveliness::Automatic(lease_dur);
-        }
+        detail::apply_rti_qos(reader_qos, qos);
 
         reader_ = std::make_shared<dds::sub::DataReader<T>>(*subscriber_, *topic_, reader_qos);
         waitset_.ready(reader_);

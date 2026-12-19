@@ -38,12 +38,14 @@
 
 #include "core/node_topics.hpp"
 #include "core/node_interfaces_fwd.hpp"
+#include "core/future.hpp"
+#include "core/service_bases.hpp"
 #include "core/node_entities.hpp"
 #include "clock_time_duration.hpp"
 #include "logger.hpp"
 #include "parameter.hpp"
 #include "core/parameter_types.hpp"
-#include "core/graph.hpp"
+#include "core/graph_types.hpp"
 #include "publisher.hpp"
 #include "qos.hpp"
 #include "rate.hpp"
@@ -57,10 +59,8 @@ namespace lwrcl
 {
   extern void lwrcl_signal_handler(int signal);
   class Node;
-  class IService;
   template <typename T>
   class Service;
-  class IClient;
   template <typename T>
   class Client;
 
@@ -79,7 +79,7 @@ namespace lwrcl
 
   class Node : public std::enable_shared_from_this<Node>,
                public core::MiddlewareTopics<Node, Publisher, Subscription>,
-               public core::NodeEntities<Node, Service, Client>
+               public core::NodeEntities<Node, Service, Client, zenoh_compat::Discovery<Node>>
   {
   public:
     using SharedPtr = std::shared_ptr<Node>;
@@ -107,7 +107,6 @@ namespace lwrcl
             detail::make_native_subscription<T>(*node.native_graph_, resolved, qos, std::forward<Callback>(callback),
                                                 group, group ? group->lwrcl_callback_mutex() : node.callback_mutex_),
             resolved);
-        core::detail::register_local_endpoint<T>(node, false, resolved, subscription);
         {
           std::lock_guard<std::mutex> lock(node.entity_list_mutex_);
           node.subscription_list_.push_front(subscription);
@@ -173,7 +172,7 @@ namespace lwrcl
       return subscription;
     }
 
-    friend class core::NodeEntities<Node, Service, Client>;
+    friend class core::NodeEntities<Node, Service, Client, zenoh_compat::Discovery<Node>>;
 
     [[noreturn]] void throw_native_unsupported(const std::string &name) const;
 
@@ -251,27 +250,6 @@ namespace lwrcl
 #include "core/node_interfaces_methods.inc"
 #include "generic_endpoints.inc"
 
-    // Graph queries over the domain's liveliness tokens (all processes, as rmw_zenoh_cpp).
-    size_t count_publishers(const std::string &topic_name) const
-    {
-      return count_graph_entities("MP", resolve_topic_name(topic_name));
-    }
-    size_t count_subscribers(const std::string &topic_name) const
-    {
-      return count_graph_entities("MS", resolve_topic_name(topic_name));
-    }
-    size_t count_services(const std::string &service_name) const
-    {
-      return count_graph_entities("SS", resolve_service_name(service_name));
-    }
-    size_t count_clients(const std::string &service_name) const
-    {
-      return count_graph_entities("SC", resolve_service_name(service_name));
-    }
-    std::map<std::string, std::vector<std::string>> get_topic_names_and_types() const;
-    std::map<std::string, std::vector<std::string>> get_service_names_and_types() const;
-    std::vector<std::string> get_node_names() const;
-
     std::atomic<bool> closed_{false};
     void stop_spin();
     bool try_spin_some();
@@ -293,7 +271,6 @@ namespace lwrcl
     virtual void spin_some();
     void init_zenoh_session(size_t domain_id);
     void notify_spin_wakeup();
-    size_t count_graph_entities(const char *kind, const std::string &name) const;
 
     std::shared_ptr<ZenohParticipant> participant_;
     std::shared_ptr<detail::NativeGraph> native_graph_;  // set: the node is on a Native IPC graph
@@ -310,7 +287,6 @@ namespace lwrcl
     std::string fully_qualified_name_ = core::fully_qualified_node_name(namespace_, name_);
     // Built once: get_logger() is called per log line and must not build strings or lock.
     Logger logger_{detail::node_logger_name(namespace_, name_)};
-    core::LocalGraphNode graph_node_{fully_qualified_name_};
     NodeOptions node_options_;
     std::atomic<bool> stop_flag_{false};
     bool participant_owned_{true};
@@ -338,25 +314,7 @@ namespace lwrcl
     }
   };
 
-#include "core/future.inc"
 #include "core/executors.inc"
-
-  class IService
-  {
-  public:
-
-    using SharedPtr = std::shared_ptr<IService>;
-    virtual ~IService() = default;
-    virtual void stop() = 0;
-
-    IService(const IService &) = delete;
-    IService &operator=(const IService &) = delete;
-    IService(IService &&) = default;
-    IService &operator=(IService &&) = default;
-
-  protected:
-    IService() = default;
-  };
 
   template <typename T>
   class Service : public IService, public std::enable_shared_from_this<Service<T>>
@@ -629,23 +587,6 @@ namespace lwrcl
     std::shared_ptr<State> state_;
     std::optional<zenoh::Queryable<void>> queryable_;
     std::optional<zenoh::LivelinessToken> lv_token_;
-  };
-
-  class IClient
-  {
-  public:
-
-    using SharedPtr = std::shared_ptr<IClient>;
-    virtual ~IClient() = default;
-    virtual void stop() = 0;
-
-    IClient(const IClient &) = delete;
-    IClient &operator=(const IClient &) = delete;
-    IClient(IClient &&) = default;
-    IClient &operator=(IClient &&) = default;
-
-  protected:
-    IClient() = default;
   };
 
   template <typename T>

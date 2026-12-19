@@ -1,69 +1,141 @@
-[![FastDDS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-fastdds.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-fastdds.yml)
-[![Native CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-native.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-native.yml)
-[![CycloneDDS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-cyclonedds.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-cyclonedds.yml)
-[![Zenoh CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-zenoh.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-zenoh.yml)
-[![vsomeip CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-vsomeip.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-vsomeip.yml)
-[![macOS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-macos.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-macos.yml)
-[![Adaptive AUTOSAR CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-adaptive-autosar.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-adaptive-autosar.yml)
-
 **[日本語](README_JA.md)**
 
 # LWRCL (LightWeight Rclcpp Compatible Library)
 
-lwrcl is a lightweight communication library with the same API as ROS 2 rclcpp. Code that uses `rclcpp::Node`, publishers/subscriptions, services, timers, parameters and so on builds and runs without a ROS 2 installation.
+LWRCL is a **C++17 communication library for running rclcpp-style applications without installing ROS 2**. Run a sensor publisher and a controller on one Linux device, or connect your application to ROS 2 nodes on other machines.
 
-[LWRCL for Zephyr | STM32F7 / H7 / N6 + Zenoh-Pico](lwrcl/zenoh-pico/README.md) — Build an existing rclcpp application from the repository root on Linux. Replace the IP with your Zenoh router address.
+Applications use familiar calls such as `rclcpp::Node`, `create_publisher()`, `create_subscription()` and `RCLCPP_INFO`. To port an existing application, check [API coverage](#feature-support) and rebuild it against the LWRCL headers and libraries.
 
-```bash
-./lwrcl/zenoh-pico/lwrcl-zephyr setup
-./lwrcl/zenoh-pico/lwrcl-zephyr build f767zi executor 192.168.1.10
-./lwrcl/zenoh-pico/lwrcl-zephyr build f746zg executor 192.168.1.10
-```
-
-Select a board by model using `f746zg`, `f767zi`, `h743zi`, or `n6570_dk`. The NUCLEO-F746ZG exchanged messages in both directions with ROS 2 Jazzy over a direct USB Ethernet connection. [Direct connection and hardware test results](lwrcl/zenoh-pico/README.md#direct-ethernet)
-
-**Native provides low-latency, lightweight messaging on Linux.** It shares message references within a context and automatically selects Unix domain sockets or shared memory between processes. No DDS runtime is required.
-
-In the [local 64-byte String benchmark](#performance) at 1 kHz, Native delivered **10.0 µs p50 and 43.7 µs p99** one-way latency using **1.88%** of one CPU core and **2.2 MiB** of process memory (PSS). Native recorded the lowest values across all four metrics among the eight configurations in this workload. All 20,000 scheduled messages arrived before the next send slot.
-
-For the [same String workload across two processes](#ipc-delivery-and-resources), Native recorded **23.0 µs p50 and 94.4 µs p99** with **2.5 MiB** of combined PSS.
-
-You choose one of seven communication backends at build time:
-
-- **Native** on Linux uses in-process references, UDS and SHM
-- **DDS**: CycloneDDS, FastDDS, RTI Connext DDS
-- **Zenoh**: talks to ROS 2 `rmw_zenoh_cpp`
-- **SOME/IP**: vsomeip
-- **Adaptive AUTOSAR**: `ara::com`
-
-The DDS and Zenoh backends talk to ROS 2 nodes directly.
-
-## Contents
-
-- [Features](#features)
-- [Backends and Platforms](#backends-and-platforms)
-- [Quick Start](#quick-start)
-- [Build and Install](#build-and-install)
-- [API Usage](#api-usage)
-- [Sample Applications](#sample-applications)
-- [Tests](#tests)
-- [Backend Differences](#backend-differences)
-- [Backend-Specific Configuration](#backend-specific-configuration)
-- [Performance](#performance)
-- [Feature Support](#feature-support)
-- [Repository Layout](#repository-layout)
-
----
+[Run the first example](#quick-start) · [Compare five profiles](#feature-support) · [Benchmarks](#performance) · [C++ examples](#api-usage)
 
 ## Features
 
-- **rclcpp-compatible API**: the `rclcpp` namespace works as-is, so existing ROS 2 code ports with few changes. Logging macros such as `RCLCPP_INFO` work too. Lifecycle nodes (`rclcpp_lifecycle`), actions (`rclcpp_action`), components, parameter services and clients, node interfaces, generic topics, WaitSet and callback-group executors are included; include only `rclcpp/rclcpp.hpp` (plus `rclcpp_lifecycle/...`, `rclcpp_action/...`) and the message headers. Coverage: [API specification §8](docs/api_specification.md).
-- **Interoperates with ROS 2**: the DDS and Zenoh backends communicate directly with ROS 2 nodes on the same domain.
-- **Native IPC on Linux (experimental)** can be enabled with `./build_all.sh native install`. It never falls back to DDS. Existing `rclcpp` code automatically uses shared references in one context, Unix sockets or shared memory. Native topics are host-local and cannot communicate directly with ROS 2 nodes. See the [configuration guide in Japanese](docs/common_core_ja.md).
-- [Performance](#performance) compares latency, delivery counts, CPU, memory, dependencies and file sizes.
-- **Multi-platform**: Linux, macOS, QNX 8.0, Android (NDK) and Yocto (meta-lwrcl).
-- **Simulation time**: `use_sim_time` and `/clock` let nodes follow Gazebo or `ros2 bag play --clock`.
-- **tf2 / tf2_ros included**: coordinate transforms with no extra dependencies.
+Choose a **backend** for communication and a **profile** for the features your application needs. These are independent build settings.
+
+| Goal | Backend | What to check |
+|---|---|---|
+| Run on one Linux device | `native` | Shares references in-process and uses Unix sockets or shared memory between processes. No direct ROS 2 connection |
+| Communicate with ROS 2 over DDS | `cyclonedds`, `fastdds`, `rtidds` | Match domain ID, message type, topic and QoS |
+| Connect to ROS 2 over Zenoh | `zenoh` | Use `rmw_zenoh_cpp` on the ROS 2 side and configure the router |
+| Integrate with automotive systems | `vsomeip`, `adaptive-autosar` | Match service IDs and deployment settings |
+
+Choose `light` for basic communication, `basic` for YAML configuration or `all` for graph discovery and actions. The default is `all`.
+
+### Performance at a glance
+
+With Fast DDS, the stripped `liblwrcl.so` is **277.7 KiB for LIGHT and 986.9 KiB for ALL**, excluding dependencies. [Compare sizes and features](#feature-support) across all five profiles.
+
+These measurements use a 64-byte String at 1 kHz in one process. **p50 is the median, and 99% of received messages arrived within p99**. CPU use is relative to one logical core. PSS apportions shared memory across processes.
+
+| Configuration | One-way p50 | One-way p99 | CPU | PSS |
+|---|---:|---:|---:|---:|
+| LWRCL Native | 10.0 µs | 43.7 µs | 1.88% | 2.2 MiB |
+| LWRCL Cyclone DDS | 14.5 µs | 75.2 µs | 2.57% | 6.3 MiB |
+| ROS 2 Jazzy Cyclone DDS | 17.9 µs | 97.9 µs | 3.42% | 13.1 MiB |
+| LWRCL Fast DDS | 16.5 µs | 81.8 µs | 3.01% | 16.6 MiB |
+| ROS 2 Jazzy Fast DDS | 23.8 µs | 99.5 µs | 4.83% | 24.0 MiB |
+
+Native delivered all 20,000 messages before the next scheduled send. Between two processes on the same host, Native measured 23.0 µs p50 and 94.4 µs p99. These results compare backends. The five build profiles were not benchmarked separately. See [full results and test conditions](#performance) for images and other workloads.
+
+## Quick Start
+
+On Ubuntu 22.04 or 24.04, run a publisher and subscriber in one process. Install Git, CMake 3.16.3 or newer and a C++17 compiler. Use a shell that has not sourced ROS 2’s `setup.bash`. The installer places dependencies under `/opt`.
+
+```bash
+git clone --recursive https://github.com/tatsuyai713/lwrcl.git
+cd lwrcl
+./scripts/install_cyclonedds.sh
+./build_all.sh cyclonedds install
+export LD_LIBRARY_PATH="/opt/cyclonedds-libs/lib:/opt/cyclonedds/lib:/opt/iceoryx/lib:${LD_LIBRARY_PATH:-}"
+./apps/install-cyclonedds/bin/example_class_pubsub_executor
+```
+
+Look for `I heard: 'Hello, world! 0'` with an increasing counter. Press `Ctrl+C` to stop. The [example source](apps/lwrcl_example/src/example_class_pubsub_executor.cpp) adds both nodes to one executor.
+
+To test separate processes, open two shells with the same library path. Run `./apps/install-cyclonedds/bin/example_class_sub` in one and `./apps/install-cyclonedds/bin/example_class_pub` in the other.
+
+## Contents
+
+- [Quick start](#quick-start) · [Choose a profile](#lwrcl-runtime-profiles) · [Compare features and library sizes](#feature-support)
+- [Platforms](#backends-and-platforms) · [Build and install](#build-and-install) · [Zephyr / STM32](#zephyr--stm32)
+- [API usage](#api-usage) · [Samples](#sample-applications) · [Tests](#tests)
+- [Backend differences](#backend-differences) · [Configuration](#backend-specific-configuration) · [Performance](#performance) · [Repository layout](#repository-layout)
+
+## LWRCL runtime profiles
+
+Select a cumulative profile in [build step 3](#build-steps). The default is `all`. Backend selection and the TF2 / TF2 ROS build stay unchanged.
+
+| Profile | Features added |
+|---|---|
+| `light` | Node, pub/sub, services and clients, timers, Rate, QoS, logging, local parameters, SingleThreadedExecutor and MultiThreadedExecutor |
+| `basic` | YAML parameter files and ROS `-p` / `--param` arguments |
+| `standard` | Manual ROS time overrides and clock jump callbacks |
+| `extended` | `use_sim_time` with `/clock` |
+| `all` | Graph discovery, actions, lifecycle nodes, components, remote parameter services and events |
+
+After the quick start, use the same Cyclone DDS installation to build LIGHT and export the sources it uses.
+
+```bash
+./build_lwrcl.sh cyclonedds install --profile light --src
+```
+
+Alternatively set `LWRCL_PROFILE` in the environment or pass `-DLWRCL_PROFILE=light` to CMake. To compile just the runtime in a configured tree, use `cmake --build <build-dir> --target lwrcl` (`lwrcl_native` for Native).
+
+`--src` uses Python 3 and GCC / Clang dependency output to copy the runtime's project sources, headers, included fragments and generated `common/include/lwrcl_profile.hpp` into `lwrcl/build-<backend>-<profile>/src/` (`lwrcl/build-<backend>/src/` for `all`). Each export replaces that directory. This file-level snapshot retains inactive branches inside selected files. It excludes external dependencies, application-only headers, TF and build scripts.
+
+Profiles share the install location. For side-by-side installs use separate `LWRCL_PREFIX` directories with their prerequisites and message types. Rebuild applications after switching profiles. Use `all` for the complete sample suite. Native and Zenoh still need yaml-cpp for transport configuration in smaller profiles.
+
+## Feature Support
+
+The five LWRCL columns correspond to [build profiles](#lwrcl-runtime-profiles). The last column covers ROS 2 Jazzy rclcpp and its companion packages. **✅** available, **❌** excluded or unavailable, **⚠️** backend-dependent.
+
+| Feature | LIGHT | BASIC | STANDARD | EXTENDED | ALL | rclcpp |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Node / namespace | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Publisher / subscription | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Service / client | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Timer (`create_timer` / `create_wall_timer`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| SingleThreadedExecutor / WaitSet | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| MultiThreadedExecutor | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| QoS (history, reliability, durability) | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ✅ |
+| QoS (deadline, lifespan, liveliness) | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ✅ |
+| QoS presets | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Local parameters (declare / get / set) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Parameter callbacks and descriptors | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| YAML files and `--ros-args -p` | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Parameter services, clients and events | ❌ | ❌ | ❌ | ❌ | ⚠️ | ✅ |
+| Time / Duration / Clock / Rate | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Clock jump callbacks | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ |
+| Simulation time (`use_sim_time`, `/clock`) | ❌ | ❌ | ❌ | ✅ | ✅ | ✅ |
+| Callback groups | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ✅ |
+| Graph queries | ❌ | ❌ | ❌ | ❌ | ⚠️ | ✅ |
+| Logging (`RCLCPP_*`, `--log-level`) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Serialization / deserialization | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Loaned messages (zero copy) | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ✅ |
+| Intra-process communication | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Lifecycle nodes | ❌ | ❌ | ❌ | ❌ | ⚠️ | ✅ |
+| Actions | ❌ | ❌ | ❌ | ❌ | ⚠️ | ✅ |
+| Components | ❌ | ❌ | ❌ | ❌ | ⚠️ | ✅ |
+| Topic statistics | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+
+- Lifecycle, actions, components and remote parameters require `all`. In addition to Zenoh and Native, Fast DDS, Cyclone DDS and vsomeip have been tested with LWRCL peers and dynamically loaded components. These features also passed individually on RTI DDS 7.7.0. See [tests](#tests) for evaluation license limits. Adaptive AUTOSAR requires deployment mappings for the endpoints.
+- For Fast DDS, register action types after including the generated header, e.g. `LWRCL_FASTDDS_REGISTER_ACTION(example_interfaces::action::Fibonacci);`. On vsomeip, run the server and client for a given service on separate nodes.
+- Graph discovery requires `all`. In smaller profiles node graph queries return empty lists or zero. Zenoh uses the ROS 2 graph. Native uses its IPC directory. Other Linux and macOS backends discover LWRCL processes on the same host, user, backend and domain by default. Remote hosts and external ROS 2 nodes are not automatically discovered by this directory mechanism. See [graph discovery](docs/api_specification.md#graph-discovery).
+- QoS enforcement and loaning depend on the transport and message type. Native shares references in-process.
+- Parallel Reentrant callbacks require a multi-threaded executor and backend support. Native parameter services are local to Native IPC. Components support static composition and dynamic loading, without container management services.
+- TF2 and TF2 ROS are separate from the profiles. Their build still depends on the backend.
+
+**Runtime library file size (KiB)**
+
+| File | LIGHT | BASIC | STANDARD | EXTENDED | ALL | rclcpp |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| As built / packaged | 377.8 | 536.5 | 552.3 | 691.5 | 1,272.0 | 2,595.7 |
+| `strip --strip-unneeded` | 277.7 | 433.2 | 445.3 | 549.6 | 986.9 | 2,595.7 |
+
+Linux x86-64. LWRCL uses Fast DDS and GCC 13.3 Release (`-Os` for `light`, `-O3` otherwise). The reference is the Jazzy 28.1.23 binary package. Only `liblwrcl.so` and `librclcpp.so` were measured. Dependencies and application template code are excluded. Build flags differ between packages.
+
+The rclcpp conformance test (`test/src/test_rclcpp_conformance.cpp`) builds the same source against
+rclcpp and LWRCL; see [docs/api_specification.md](docs/api_specification.md#8-rclcpp-conformance).
 
 ---
 
@@ -74,37 +146,13 @@ The DDS and Zenoh backends talk to ROS 2 nodes directly.
 | **Native** | IPC (UDS / SHM) | ❌ | Linux / Yocto | `/opt/native-libs` |
 | **CycloneDDS** | DDS/RTPS (optional shared memory via iceoryx) | ✅ | Linux / macOS / QNX / Yocto | `/opt/cyclonedds-libs` |
 | **FastDDS** | DDS/RTPS (optional shared memory / DataSharing) | ✅ | Linux / macOS / QNX / Android / Yocto | `/opt/fast-dds-libs` |
-| **RTI Connext DDS** | DDS/RTPS (commercial, license required) | ✅ | Linux x86_64 (verified with 7.3.0) | `/opt/rtidds-libs` |
+| **RTI Connext DDS** | DDS/RTPS (commercial, license required) | ✅ | Linux x86_64 (tested with 7.3.0 and 7.7.0) | `/opt/rtidds-libs` |
 | **Zenoh** | Zenoh (compatible with `rmw_zenoh_cpp`) | ✅ (with `rmw_zenoh_cpp`) | Linux / macOS / Android / Yocto | `/opt/zenoh-libs` |
 | **[Zenoh-Pico](lwrcl/zenoh-pico/README.md)** | Zenoh TCP + Cyclone DDS CDR | ✅ (`rmw_zenoh_cpp`) | Zephyr / STM32F7, H7, N6 | `lwrcl/zenoh-pico/build/` |
 | **vsomeip** | SOME/IP | ❌ (needs a bridge) | Linux / macOS / QNX | `/opt/vsomeip-libs` |
 | **Adaptive AUTOSAR** | `ara::com` (DDS / iceoryx / SOME/IP selected at runtime) | ❌ (needs a mapping or bridge) | Linux / macOS / QNX | `/opt/autosar-ap-libs` |
 
 You can install several backends side by side. Each has its own install prefix, and you choose one when you build an application.
-
----
-
-## Quick Start
-
-The shortest path on Ubuntu with the CycloneDDS backend:
-
-```bash
-git clone --recursive https://github.com/tatsuyai713/lwrcl.git
-cd lwrcl
-./scripts/install_cyclonedds.sh          # installs CycloneDDS (and iceoryx) under /opt
-./build_all.sh cyclonedds install        # libraries -> data types -> lwrcl -> samples
-```
-
-Run the samples in two terminals:
-
-```bash
-./apps/install-cyclonedds/bin/example_class_sub
-./apps/install-cyclonedds/bin/example_class_pub
-```
-
-It works when the subscriber prints `I heard: 'Hello, world! ...'`.
-
-> If your `~/.bashrc` sources ROS 2's `setup.bash`, disable that line before building. ROS 2 environment variables can interfere with the build.
 
 ---
 
@@ -133,30 +181,6 @@ A build has four steps, and they must run in this order. Each step installs into
 - `<backend>` is one of `native`, `cyclonedds`, `fastdds`, `rtidds`, `zenoh`, `vsomeip` or `adaptive-autosar`.
 - Passing `clean` as the second argument removes the build directories. Each backend has its own build directories, so you don't need to clean when you switch backends.
 - After updating lwrcl, reinstall from the data types on (`build_data_types.sh` → `build_lwrcl.sh` → `build_apps.sh`). If the data types are out of date, `build_lwrcl.sh` stops with "rosgraph_msgs is not installed".
-
-### LWRCL runtime profiles
-
-Select a cumulative profile at step 3. The default is `all`. Backend selection and the TF2 / TF2 ROS build stay unchanged.
-
-| Profile | Features added |
-|---|---|
-| `light` | Node, pub/sub, services and clients, timers, Rate, QoS, logging, local parameters, SingleThreadedExecutor and MultiThreadedExecutor |
-| `basic` | YAML parameter files and ROS `-p` / `--param` arguments |
-| `standard` | Manual ROS time overrides and clock jump callbacks |
-| `extended` | `use_sim_time` with `/clock` |
-| `all` | Actions, lifecycle nodes, components, remote parameter services and events |
-
-```bash
-./build_lwrcl.sh fastdds --profile light --src
-./build_lwrcl.sh fastdds install --profile standard
-./build_lwrcl.sh fastdds clean --profile light
-```
-
-Alternatively set `LWRCL_PROFILE` in the environment or pass `-DLWRCL_PROFILE=light` to CMake. To compile just the runtime in a configured tree, use `cmake --build <build-dir> --target lwrcl` (`lwrcl_native` for Native).
-
-`--src` uses Python 3 and GCC / Clang dependency output to copy the runtime's project sources, headers, included fragments and generated `common/include/lwrcl_profile.hpp` into `lwrcl/build-<backend>-<profile>/src/` (`lwrcl/build-<backend>/src/` for `all`). Each export replaces that directory. This file-level snapshot retains inactive branches inside selected files. It excludes external dependencies, application-only headers, TF and build scripts.
-
-Profiles share the install location. For side-by-side installs use separate `LWRCL_PREFIX` directories with their prerequisites and message types. Rebuild applications after switching profiles. Use `all` for the complete sample suite. Native and Zenoh still need yaml-cpp for transport configuration in smaller profiles.
 
 ### Installing a Backend
 
@@ -208,7 +232,7 @@ The vsomeip backend uses Boost. CycloneDDS is only used at build time for type g
 Install RTI Connext DDS separately, then source the environment script for your target architecture before building. Set the license file explicitly; otherwise a different license in the current directory or in `NDDSHOME` may be picked up.
 
 ```bash
-source "$HOME/rti_connext_dds-7.3.0/resource/scripts/rtisetenv_x64Linux4gcc7.3.0.bash"
+source "$HOME/rti_connext_dds-7.7.0/resource/scripts/rtisetenv_x64Linux4gcc8.5.0.bash"
 export RTI_LICENSE_FILE=/path/to/rti_license.dat
 ./build_all.sh rtidds install
 ```
@@ -315,6 +339,18 @@ On Android, `RCLCPP_*` logs also go to logcat, tagged with the node name.
 
 To run the steps one at a time, use the scripts that mirror the QNX ones: `build_libraries_android.sh`, `build_data_types_android.sh`, `build_lwrcl_android.sh`, `build_apps_android.sh` and `deploy_android.sh`.
 
+### Zephyr / STM32
+
+[LWRCL for Zephyr | STM32F7 / H7 / N6 + Zenoh-Pico](lwrcl/zenoh-pico/README.md) — Build an existing rclcpp application from the repository root on Linux. Replace the IP with your Zenoh router address.
+
+```bash
+./lwrcl/zenoh-pico/lwrcl-zephyr setup
+./lwrcl/zenoh-pico/lwrcl-zephyr build f767zi executor 192.168.1.10
+./lwrcl/zenoh-pico/lwrcl-zephyr build f746zg executor 192.168.1.10
+```
+
+Select a board by model using `f746zg`, `f767zi`, `h743zi`, or `n6570_dk`. The NUCLEO-F746ZG exchanged messages in both directions with ROS 2 Jazzy over a direct USB Ethernet connection. [Direct connection and hardware test results](lwrcl/zenoh-pico/README.md#direct-ethernet)
+
 ### Yocto
 
 `yocto/meta-lwrcl` is a Yocto 6.0 (wrynose) layer with recipes for the CycloneDDS (with iceoryx), FastDDS, Native IPC and Zenoh backends and their middleware, at the versions the install scripts use.
@@ -333,31 +369,50 @@ See [yocto/README.md](yocto/README.md).
 
 ### Node
 
-```cpp
-#include "rclcpp/rclcpp.hpp"
+This program runs with LIGHT. One node sends a string on `greeting` every 500 ms and logs `Hello` when it receives the message.
 
-int main(int argc, char *argv[])
+```cpp
+#include <chrono>
+#include <memory>
+#include <rclcpp/rclcpp.hpp>
+#include <std_msgs/msg/string.hpp>
+
+int main(int argc, char **argv)
 {
   rclcpp::init(argc, argv);
-  auto node = rclcpp::Node::make_shared("my_node");
+  using String = std_msgs::msg::String;
+  auto node = rclcpp::Node::make_shared("greeting_node");
+  auto pub = node->create_publisher<String>("greeting", 10);
+  auto sub = node->create_subscription<String>(
+    "greeting", 10, [](std::shared_ptr<String> msg) {
+      RCLCPP_INFO(rclcpp::get_logger("listener"), "%s", msg->data.c_str());
+    });
+  auto timer = node->create_wall_timer(std::chrono::milliseconds(500), [pub] {
+    String msg;
+    msg.data = "Hello";
+    pub->publish(msg);
+  });
   rclcpp::spin(node);
   rclcpp::shutdown();
   return 0;
 }
 ```
 
+To try this with Cyclone DDS, save the program as `greeting.cpp` and run the following in the same shell you used for the quick start.
+
+```bash
+prefix=/opt/cyclonedds-libs
+dds=/opt/cyclonedds
+g++ -std=c++17 greeting.cpp -o greeting -pthread \
+  -I"$prefix/include" -I"$dds/include" -I"$dds/include/ddscxx" \
+  -L"$prefix/lib" -L"$dds/lib" \
+  -llwrcl -lstd_msgs -lrcl_interfaces -lbuiltin_interfaces -lrosgraph_msgs -lddscxx -lddsc
+./greeting
+```
+
 ### Publisher / Subscription
 
-```cpp
-auto pub = node->create_publisher<std_msgs::msg::String>("topic", 10);
-std_msgs::msg::String msg;
-msg.data = "Hello";
-pub->publish(msg);
-
-auto sub = node->create_subscription<std_msgs::msg::String>(
-    "topic", 10,
-    [](std_msgs::msg::String::SharedPtr msg) { std::cout << msg->data << std::endl; });
-```
+Use the same topic name and type on both sides. The queue depth is `10`. Keep `pub`, `sub` and `timer` alive while `spin()` processes callbacks. See the [sample CMakeLists.txt](apps/lwrcl_example/CMakeLists.txt) for build settings.
 
 ### Service / Client
 
@@ -467,7 +522,7 @@ executor.spin();
 
 `SingleThreadedExecutor`, `spin_some()` and `WaitSet` are also available.
 
-Callback groups (`create_callback_group`, `MutuallyExclusive` / `Reentrant`) are accepted by every factory, but each node's callbacks run one at a time, so a Reentrant group is not parallel. Executors take nodes, not groups. Graph queries (`count_publishers`, `count_subscribers`, `get_topic_names_and_types`, `get_node_names`) use the ROS 2 graph on Zenoh. Native discovers LWRCL peers in the same IPC directory. DDS, vsomeip and Adaptive AUTOSAR discover LWRCL peers sharing the same backend, domain and discovery directory. See [docs/api_specification.md](docs/api_specification.md#49-executors).
+Callback groups (`create_callback_group`, `MutuallyExclusive` / `Reentrant`) are accepted by every factory, but each node's callbacks run one at a time, so a Reentrant group is not parallel. Executors take nodes, not groups. In `all`, graph queries (`count_publishers`, `count_subscribers`, `get_topic_names_and_types`, `get_node_names`) use the ROS 2 graph on Zenoh. Native discovers LWRCL peers in the same IPC directory. DDS, vsomeip and Adaptive AUTOSAR discover LWRCL peers sharing the same backend, domain and discovery directory. See [docs/api_specification.md](docs/api_specification.md#49-executors).
 
 ---
 
@@ -501,6 +556,23 @@ To generate types from `.msg` files, see `ros_msg_example`.
 ---
 
 ## Tests
+
+[![FastDDS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-fastdds.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-fastdds.yml)
+[![Native CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-native.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-native.yml)
+[![CycloneDDS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-cyclonedds.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-cyclonedds.yml)
+[![Zenoh CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-zenoh.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-zenoh.yml)
+[![vsomeip CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-vsomeip.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-vsomeip.yml)
+[![macOS CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-macos.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-macos.yml)
+[![Adaptive AUTOSAR CI](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-adaptive-autosar.yml/badge.svg)](https://github.com/tatsuyai713/lwrcl/actions/workflows/ci-adaptive-autosar.yml)
+
+After installing the message types, run the command for your backend to check the public API and `--src` output for all five profiles. For RTI DDS, source the SDK environment script first.
+
+```bash
+./test/check_profiles.sh fastdds
+./test/check_profiles.sh rtidds
+```
+
+All five profiles passed on RTI Connext DDS 7.7.0. The evaluation license used for testing allows 12 DataReaders and 12 DataWriters. Remote parameter services and events passed separately. The combined `ServicesAndEvents` test exceeded that limit and failed.
 
 Each backend has a gtest suite:
 
@@ -571,7 +643,7 @@ Generated types and libraries are not compatible across backends, so don't mix h
 | History / depth | Receive queue | ✅ | ✅ | ✅ | Used as the receive buffer limit | Applied to the receive buffer (transport depends on the binding) |
 | Reliability | Best effort | ✅ | ✅ | ✅ (block or drop under congestion) | Not applied | Depends on the binding / deployment |
 | Durability | Volatile | ✅ | ✅ | ✅ (`TRANSIENT_LOCAL` via the advanced publisher cache) | Not applied | Depends on the binding / deployment |
-| Deadline / Lifespan / Liveliness | Unsupported | ✅ | Stored by the API only | Stored by the API only | Stored by the API only | Depends on the deployment |
+| Deadline / Lifespan / Liveliness | Unsupported | ✅ | ✅ | Stored by the API only | Stored by the API only | Depends on the deployment |
 
 ### Loaned Messages and Zero Copy
 
@@ -916,60 +988,6 @@ The common directory contains 6,692 lines. Counts include C/C++ sources, headers
 | vsomeip | 2,895 | 9,587 |
 
 [Protocol](benchmarks/latency/README.md) · [All conditions and variability](benchmarks/latency/results/same-host/summary.md) · [CSV](benchmarks/latency/results/same-host/delivery.csv) · [ELF](benchmarks/latency/results/same-host/footprint.csv) · [Fixed](benchmarks/latency/results/same-host/fixed.md) · [Fixed CSV](benchmarks/latency/results/same-host/fixed.csv)
-
----
-
-## Feature Support
-
-The five LWRCL columns correspond to [build profiles](#lwrcl-runtime-profiles). The last column covers ROS 2 Jazzy rclcpp and its companion packages. **✓** available, **—** excluded or unavailable, **△** backend-dependent.
-
-| Feature | light | basic | standard | extended | all | rclcpp |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Node / namespace | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Publisher / subscription | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Service / client | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Timer (`create_timer` / `create_wall_timer`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| SingleThreadedExecutor / WaitSet | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| MultiThreadedExecutor | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| QoS (history, reliability, durability) | △ | △ | △ | △ | △ | ✓ |
-| QoS (deadline, lifespan, liveliness) | △ | △ | △ | △ | △ | ✓ |
-| QoS presets | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Local parameters (declare / get / set) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Parameter callbacks and descriptors | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| YAML files and `--ros-args -p` | — | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Parameter services, clients and events | — | — | — | — | △ | ✓ |
-| Time / Duration / Clock / Rate | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Clock jump callbacks | — | — | ✓ | ✓ | ✓ | ✓ |
-| Simulation time (`use_sim_time`, `/clock`) | — | — | — | ✓ | ✓ | ✓ |
-| Callback groups | △ | △ | △ | △ | △ | ✓ |
-| Graph queries | △ | △ | △ | △ | △ | ✓ |
-| Logging (`RCLCPP_*`, `--log-level`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Serialization / deserialization | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Loaned messages (zero copy) | △ | △ | △ | △ | △ | ✓ |
-| Intra-process communication | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Lifecycle nodes | — | — | — | — | △ | ✓ |
-| Actions | — | — | — | — | △ | ✓ |
-| Components | — | — | — | — | △ | ✓ |
-| Topic statistics | — | — | — | — | — | ✓ |
-
-- Lifecycle, actions, components and remote parameters require `all`. In addition to Zenoh and Native, Fast DDS, Cyclone DDS and vsomeip have been tested with LWRCL peers and dynamically loaded components. RTI DDS is unverified. Adaptive AUTOSAR requires deployment mappings for the endpoints.
-- For Fast DDS, register action types after including the generated header, e.g. `LWRCL_FASTDDS_REGISTER_ACTION(example_interfaces::action::Fibonacci);`. On vsomeip, run the server and client for a given service on separate nodes.
-- All profiles support graph queries. Zenoh uses the ROS 2 graph. Native uses its IPC directory. Other Linux and macOS backends discover LWRCL processes on the same host, user, backend and domain by default. Remote hosts and external ROS 2 nodes are not automatically discovered by this directory mechanism. See [graph discovery](docs/api_specification.md#graph-discovery).
-- QoS enforcement and loaning depend on the transport and message type. Native shares references in-process.
-- Parallel Reentrant callbacks require a multi-threaded executor and backend support. Native parameter services are local to Native IPC. Components support static composition and dynamic loading, without container management services.
-- TF2 and TF2 ROS are separate from the profiles. Their build still depends on the backend.
-
-**Runtime library file size (KiB)**
-
-| File | light | basic | standard | extended | all | rclcpp |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| As built / packaged | 410.4 | 587.9 | 608.1 | 744.6 | 1,263.2 | 2,595.7 |
-| `strip --strip-unneeded` | 302.1 | 477.5 | 493.6 | 594.0 | 978.9 | 2,595.7 |
-
-Linux x86-64. LWRCL uses Fast DDS and GCC 13.3 Release (`-Os` for `light`, `-O3` otherwise). The reference is the Jazzy 28.1.23 binary package. Only `liblwrcl.so` and `librclcpp.so` were measured. Dependencies and application template code are excluded. Build flags differ between packages.
-
-The rclcpp conformance test (`test/src/test_rclcpp_conformance.cpp`) builds the same source against
-rclcpp and LWRCL; see [docs/api_specification.md](docs/api_specification.md#8-rclcpp-conformance).
 
 ---
 

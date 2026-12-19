@@ -5,7 +5,7 @@
 #include <memory>
 #include <utility>
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/node.hpp"
 
 namespace rclcpp_components
 {

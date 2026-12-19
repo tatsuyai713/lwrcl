@@ -1,5 +1,4 @@
-#ifndef RCLCPP__PARAMETER_CLIENT_HPP_
-#define RCLCPP__PARAMETER_CLIENT_HPP_
+#pragma once
 
 // rclcpp::AsyncParametersClient and rclcpp::SyncParametersClient (Jazzy API) over a node's parameter
 // services (<node>/get_parameters, ...). Header-only.
@@ -23,9 +22,9 @@
 #include <utility>
 #include <vector>
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/executors.hpp"
+#include "rclcpp/utilities.hpp"
 
-#if defined(LWRCL_CORE_PARAMETER_TYPES_HPP_) && LWRCL_HAS_PARAMETER_SERVICES
 #include "core/parameter_msg.hpp"
 
 namespace lwrcl
@@ -98,6 +97,86 @@ namespace lwrcl
     {
       return node.create_subscription<EventT>("/parameter_events", qos, std::forward<CallbackT>(callback));
     }
+
+    // Native multiplexes all operations over one IPC endpoint. Middleware
+    // transports use a typed client per ROS parameter service.
+#ifdef LWRCL_NATIVE_IPC
+    class Transport
+    {
+      using Call = parameter_wire::NativeParameterCall;
+      std::shared_ptr<Client<Call>> client_;
+
+    public:
+      void connect(Node &node, const std::string &base)
+      {
+        client_ = node.create_client<Call>(base + parameter_wire::native_parameter_service_suffix());
+      }
+      bool ready() const { return client_->service_is_ready(); }
+
+      template <class Service, class Finish, class Fail>
+      void send(const std::shared_ptr<typename Service::Request> &request, Finish finish, Fail fail)
+      {
+        auto call = std::make_shared<Call::Request>();
+        call->kind = parameter_wire::service_kind<Service>::value;
+        call->payload = Serialization<typename Service::Request>::serialize_to_vector(*request);
+        (void)client_->async_send_request(call, [finish, fail](typename Client<Call>::SharedFuture reply) {
+          try
+          {
+            auto r = reply.get();
+            using Response = typename Service::Response;
+            Response response;
+            Serialization<Response>::deserialize_from_buffer(r->payload.data(), r->payload.size(), &response);
+            finish(response);
+          }
+          catch (...) { fail(std::current_exception()); }
+        });
+      }
+
+      template <class T>
+      static bool wait(Node &node, const std::shared_future<T> &future, std::chrono::nanoseconds timeout)
+      {
+        return spin_until_future_complete(node.shared_from_this(), future, timeout) == FutureReturnCode::SUCCESS;
+      }
+    };
+#else
+    template <class... Services>
+    class ServiceClients
+    {
+      std::tuple<std::shared_ptr<Client<Services>>...> clients_;
+
+    public:
+      void connect(Node &node, const std::string &base)
+      {
+        clients_ = {node.create_client<Services>(base + "/" + parameter_wire::service_kind<Services>::name)...};
+      }
+      bool ready() const
+      {
+        return std::apply([](const auto &...client) { return (client->service_is_ready() && ...); }, clients_);
+      }
+
+      template <class Service, class Finish, class Fail>
+      void send(const std::shared_ptr<typename Service::Request> &request, Finish finish, Fail fail)
+      {
+        auto &client = std::get<std::shared_ptr<Client<Service>>>(clients_);
+        (void)client->async_send_request(request, [finish, fail](typename Client<Service>::SharedFuture reply) {
+          try { finish(*reply.get()); }
+          catch (...) { fail(std::current_exception()); }
+        });
+      }
+
+      template <class T>
+      static bool wait(Node &, const std::shared_future<T> &future, std::chrono::nanoseconds timeout)
+      {
+        if (timeout.count() >= 0) return future.wait_for(timeout) == std::future_status::ready;
+        while (future.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready)
+          if (!ok()) return false;
+        return true;
+      }
+    };
+    using Transport = ServiceClients<parameter_wire::GetParameters, parameter_wire::GetParameterTypes,
+                                    parameter_wire::SetParameters, parameter_wire::SetParametersAtomically,
+                                    parameter_wire::ListParameters, parameter_wire::DescribeParameters>;
+#endif
   } // namespace parameter_client_detail
 
   class AsyncParametersClient
@@ -119,17 +198,7 @@ namespace lwrcl
       if (!node_) throw std::invalid_argument("AsyncParametersClient needs a node");
       remote_node_name_ = parameter_client_detail::remote_name(*node_, remote_node_name);
       const std::string base = remote_node_name_ == "/" ? std::string() : remote_node_name_;
-#ifdef LWRCL_NATIVE_IPC
-      native_client_ = node_->template create_client<parameter_wire::NativeParameterCall>(
-          base + parameter_wire::native_parameter_service_suffix());
-#else
-      create<parameter_wire::GetParameters>(base);
-      create<parameter_wire::GetParameterTypes>(base);
-      create<parameter_wire::SetParameters>(base);
-      create<parameter_wire::SetParametersAtomically>(base);
-      create<parameter_wire::ListParameters>(base);
-      create<parameter_wire::DescribeParameters>(base);
-#endif
+      transport_.connect(*node_, base);
     }
 
     std::shared_future<std::vector<Parameter>> get_parameters(
@@ -246,16 +315,7 @@ namespace lwrcl
           *parameter_client_detail::node_pointer(std::forward<NodeT>(node)), std::forward<CallbackT>(callback), qos);
     }
 
-    bool service_is_ready() const
-    {
-#ifdef LWRCL_NATIVE_IPC
-      return native_client_->service_is_ready();
-#else
-      return std::get<0>(clients_)->service_is_ready() && std::get<1>(clients_)->service_is_ready() &&
-             std::get<2>(clients_)->service_is_ready() && std::get<3>(clients_)->service_is_ready() &&
-             std::get<4>(clients_)->service_is_ready() && std::get<5>(clients_)->service_is_ready();
-#endif
-    }
+    bool service_is_ready() const { return transport_.ready(); }
 
     template <class RepT = int64_t, class RatioT = std::milli>
     bool wait_for_service(std::chrono::duration<RepT, RatioT> timeout = std::chrono::duration<RepT, RatioT>(-1))
@@ -299,38 +359,7 @@ namespace lwrcl
       };
       try
       {
-#ifdef LWRCL_NATIVE_IPC
-        using Call = parameter_wire::NativeParameterCall;
-        auto call = std::make_shared<Call::Request>();
-        call->kind = parameter_wire::service_kind<Service>::value;
-        call->payload = Serialization<typename Service::Request>::serialize_to_vector(*request);
-        (void)native_client_->async_send_request(call, [finish, fail](typename Client<Call>::SharedFuture reply) {
-          try
-          {
-            auto r = reply.get();
-            Response response;
-            Serialization<Response>::deserialize_from_buffer(r->payload.data(), r->payload.size(), &response);
-            finish(response);
-          }
-          catch (...)
-          {
-            fail(std::current_exception());
-          }
-        });
-#else
-        (void)std::get<std::shared_ptr<Client<Service>>>(clients_)->async_send_request(
-            request, [finish, fail](typename Client<Service>::SharedFuture reply) {
-              try
-              {
-                auto r = reply.get();
-                finish(*r);
-              }
-              catch (...)
-              {
-                fail(std::current_exception());
-              }
-            });
-#endif
+        transport_.send<Service>(request, finish, fail);
       }
       catch (...)
       {
@@ -339,25 +368,9 @@ namespace lwrcl
       return future;
     }
 
-#ifndef LWRCL_NATIVE_IPC
-    template <class Service>
-    void create(const std::string &base)
-    {
-      std::get<std::shared_ptr<Client<Service>>>(clients_) =
-          node_->template create_client<Service>(base + "/" + parameter_wire::service_kind<Service>::name);
-    }
-#endif
-
     Node *node_;
     std::string remote_node_name_;
-#ifdef LWRCL_NATIVE_IPC
-    std::shared_ptr<Client<parameter_wire::NativeParameterCall>> native_client_;
-#else
-    std::tuple<std::shared_ptr<Client<parameter_wire::GetParameters>>, std::shared_ptr<Client<parameter_wire::GetParameterTypes>>,
-               std::shared_ptr<Client<parameter_wire::SetParameters>>, std::shared_ptr<Client<parameter_wire::SetParametersAtomically>>,
-               std::shared_ptr<Client<parameter_wire::ListParameters>>, std::shared_ptr<Client<parameter_wire::DescribeParameters>>>
-        clients_;
-#endif
+    parameter_client_detail::Transport transport_;
   };
 
   class SyncParametersClient
@@ -492,21 +505,7 @@ namespace lwrcl
     T wait(const std::shared_future<T> &future, std::chrono::duration<RepT, RatioT> timeout)
     {
       const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(timeout);
-#ifdef LWRCL_NATIVE_IPC
-      // Native replies are delivered by the client node's executor.
-      auto node = node_->shared_from_this();
-      if (spin_until_future_complete(node, future, ns) != FutureReturnCode::SUCCESS) return T();
-#else
-      if (ns.count() < 0)
-      {
-        while (future.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready)
-          if (!ok()) return T();
-      }
-      else if (future.wait_for(ns) != std::future_status::ready)
-      {
-        return T();
-      }
-#endif
+      if (!parameter_client_detail::Transport::wait(*node_, future, ns)) return T();
       try
       {
         return future.get();
@@ -527,6 +526,3 @@ namespace rclcpp
   using AsyncParametersClient = ::lwrcl::AsyncParametersClient;
   using SyncParametersClient = ::lwrcl::SyncParametersClient;
 } // namespace rclcpp
-#endif
-
-#endif // RCLCPP__PARAMETER_CLIENT_HPP_

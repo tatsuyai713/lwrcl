@@ -1,6 +1,8 @@
-#ifndef RCLCPP_TIME_HPP_
-#define RCLCPP_TIME_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/duration.hpp"
 
-#endif // RCLCPP_TIME_HPP_
+namespace rclcpp
+{
+  using Time = lwrcl::Time;
+} // namespace rclcpp

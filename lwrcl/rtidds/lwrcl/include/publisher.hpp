@@ -12,7 +12,7 @@
 #include <dds/dds.hpp>
 #include <dds/topic/find.hpp>
 #include <rti/zcopy/rtizcopy.hpp>
-#include "qos.hpp"
+#include "rtidds_qos.hpp"
 
 namespace lwrcl
 {
@@ -63,28 +63,38 @@ namespace lwrcl
 
     void publish(const std::shared_ptr<T> &message) const
     {
-      if (writer_ && message) {
-        writer_->write(*message);
-      }
+      if (message) publish(*message);
     }
 
     void publish(std::unique_ptr<T> message) const
     {
-      if (writer_ && message) {
-        writer_->write(*message);
-      }
+      if (message) publish(*message);
     }
 
-    void publish(T &message) const
-    {
-      if (writer_) {
-        writer_->write(message);
-      }
-    }
+    void publish(T &message) const { publish(static_cast<const T &>(message)); }
 
     void publish(const T &message) const
     {
-      if (writer_) {
+      if (!writer_) return;
+      // SHMEM_REF writers require a sample from their own pool, even for
+      // ordinary publish calls. A stack or heap address is not an RTI loan.
+      if constexpr (NativeLoanTag::value)
+      {
+        auto *sample = writer_->delegate()->get_loan();
+        if (!sample) throw std::runtime_error("RTI writer loan unavailable");
+        try
+        {
+          *sample = message;
+          writer_->write(*sample);
+        }
+        catch (...)
+        {
+          try { discard_native_loan(sample); } catch (const dds::core::Exception &) {}
+          throw;
+        }
+      }
+      else
+      {
         writer_->write(message);
       }
     }
@@ -143,6 +153,51 @@ namespace lwrcl
     using SharedPtr = std::shared_ptr<Publisher<T>>;
 
   private:
+    Publisher(
+        dds::domain::DomainParticipant *participant,
+        const std::string &topic_name,
+        const QoS &qos,
+        std::shared_ptr<dds::domain::DomainParticipant> participant_owner)
+        : IPublisher(),
+          std::enable_shared_from_this<Publisher<T>>(),
+          participant_owner_(std::move(participant_owner)),
+          participant_(participant),
+          topic_(nullptr),
+          publisher_(nullptr),
+          writer_(nullptr),
+          topic_owned_(false)
+    {
+      if (participant_ == nullptr) {
+        throw std::invalid_argument("DomainParticipant pointer must not be null");
+      }
+      try {
+        publisher_ = std::make_shared<dds::pub::Publisher>(*participant_);
+        auto existing_topic =
+            dds::topic::find<dds::topic::Topic<T>>(*participant_, topic_name);
+        if (existing_topic != dds::core::null) {
+          topic_ = std::make_shared<dds::topic::Topic<T>>(existing_topic);
+        } else {
+          auto topic_qos = participant_->default_topic_qos();
+          topic_ = std::make_shared<dds::topic::Topic<T>>(
+              *participant_, topic_name, topic_qos);
+          topic_owned_ = true;
+        }
+
+        auto writer_qos = publisher_->default_datawriter_qos();
+        detail::apply_rti_qos(writer_qos, qos);
+        if (qos.get_reliability() != QoS::ReliabilityPolicy::BEST_EFFORT)
+          writer_qos << rti::core::policy::PublishMode::Asynchronous();
+        if (!qos.get_lifespan().is_infinite())
+          writer_qos << dds::core::policy::Lifespan(detail::rti_duration(qos.get_lifespan()));
+
+        writer_ = std::make_shared<dds::pub::DataWriter<T>>(
+            *publisher_, *topic_, writer_qos);
+      } catch (const dds::core::Exception &e) {
+        cleanup();
+        throw std::runtime_error("Failed to create publisher: " + std::string(e.what()));
+      }
+    }
+
     friend class LoanedMessage<T>;
 
     using NativeLoanTag = std::integral_constant<
@@ -311,85 +366,6 @@ namespace lwrcl
     Publisher<T> *get_publisher() const { return publisher_; }
 
   private:
-    Publisher(
-        dds::domain::DomainParticipant *participant,
-        const std::string &topic_name,
-        const QoS &qos,
-        std::shared_ptr<dds::domain::DomainParticipant> participant_owner)
-        : IPublisher(),
-          std::enable_shared_from_this<Publisher<T>>(),
-          participant_owner_(std::move(participant_owner)),
-          participant_(participant),
-          topic_(nullptr),
-          publisher_(nullptr),
-          writer_(nullptr),
-          topic_owned_(false)
-    {
-      if (participant_ == nullptr) {
-        throw std::invalid_argument("DomainParticipant pointer must not be null");
-      }
-      try {
-        publisher_ = std::make_shared<dds::pub::Publisher>(*participant_);
-        auto existing_topic =
-            dds::topic::find<dds::topic::Topic<T>>(*participant_, topic_name);
-        if (existing_topic != dds::core::null) {
-          topic_ = std::make_shared<dds::topic::Topic<T>>(existing_topic);
-        } else {
-          auto topic_qos = participant_->default_topic_qos();
-          topic_ = std::make_shared<dds::topic::Topic<T>>(
-              *participant_, topic_name, topic_qos);
-          topic_owned_ = true;
-        }
-
-        auto writer_qos = publisher_->default_datawriter_qos();
-        if (qos.get_history() == QoS::HistoryPolicy::KEEP_ALL) {
-          writer_qos << dds::core::policy::History::KeepAll();
-        } else {
-          writer_qos << dds::core::policy::History::KeepLast(static_cast<int32_t>(qos.get_depth()));
-        }
-
-        if (qos.get_reliability() == QoS::ReliabilityPolicy::BEST_EFFORT) {
-          writer_qos << dds::core::policy::Reliability::BestEffort();
-        } else {
-          writer_qos << dds::core::policy::Reliability::Reliable();
-          writer_qos << rti::core::policy::PublishMode::Asynchronous();
-        }
-
-        if (qos.get_durability() == QoS::DurabilityPolicy::VOLATILE) {
-          writer_qos << dds::core::policy::Durability::Volatile();
-        } else {
-          writer_qos << dds::core::policy::Durability::TransientLocal();
-        }
-
-        const auto deadline = qos.get_deadline();
-        if (!deadline.is_infinite()) {
-          writer_qos << dds::core::policy::Deadline(
-              dds::core::Duration(static_cast<int32_t>(deadline.sec), deadline.nsec));
-        }
-        const auto lifespan = qos.get_lifespan();
-        if (!lifespan.is_infinite()) {
-          writer_qos << dds::core::policy::Lifespan(
-              dds::core::Duration(static_cast<int32_t>(lifespan.sec), lifespan.nsec));
-        }
-        const auto lease = qos.get_liveliness_lease_duration();
-        const dds::core::Duration lease_dur =
-            lease.is_infinite()
-                ? dds::core::Duration::infinite()
-                : dds::core::Duration(static_cast<int32_t>(lease.sec), lease.nsec);
-        if (qos.get_liveliness() == QoS::LivelinessPolicy::MANUAL_BY_TOPIC) {
-          writer_qos << dds::core::policy::Liveliness::ManualByTopic(lease_dur);
-        } else {
-          writer_qos << dds::core::policy::Liveliness::Automatic(lease_dur);
-        }
-
-        writer_ = std::make_shared<dds::pub::DataWriter<T>>(
-            *publisher_, *topic_, writer_qos);
-      } catch (const dds::core::Exception &e) {
-        cleanup();
-        throw std::runtime_error("Failed to create publisher: " + std::string(e.what()));
-      }
-    }
-
     using NativeLoanTag = std::integral_constant<
         bool, rti::zcopy::topic::is_zcopy_type_only<T>::value>;
 
@@ -460,7 +436,8 @@ namespace lwrcl
     {
       try
       {
-        writer_->write(*msg);
+        if (native_loan) writer_->write(*msg);
+        else publish(*msg);
       }
       catch (...)
       {

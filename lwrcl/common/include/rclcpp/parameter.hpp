@@ -1,6 +1,8 @@
-#ifndef RCLCPP_PARAMETER_HPP_
-#define RCLCPP_PARAMETER_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/parameter_value.hpp"
 
-#endif // RCLCPP_PARAMETER_HPP_
+namespace rclcpp
+{
+  using Parameter = lwrcl::Parameter;
+} // namespace rclcpp

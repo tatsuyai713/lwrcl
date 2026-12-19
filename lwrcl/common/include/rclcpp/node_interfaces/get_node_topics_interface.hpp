@@ -1,3 +1,8 @@
-// rclcpp/node_interfaces/get_node_topics_interface.hpp: LWRCL provides it through rclcpp/rclcpp.hpp (core/node_interfaces.hpp).
 #pragma once
-#include "rclcpp/rclcpp.hpp"
+
+#include "rclcpp/node_interfaces/node_topics_interface.hpp"
+
+namespace rclcpp::node_interfaces
+{
+  using lwrcl::node_interfaces::get_node_topics_interface;
+} // namespace rclcpp::node_interfaces

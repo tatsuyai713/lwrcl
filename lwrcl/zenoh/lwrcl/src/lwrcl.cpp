@@ -1,11 +1,6 @@
 #include "core/executor.hpp"
 #include "lwrcl.hpp"
-#if LWRCL_HAS_PARAMETER_SERVICES
-#include "core/parameter_msg.hpp"
-#endif
-#if LWRCL_HAS_SIM_TIME
-#include "sim_time_support.hpp"
-#endif
+#include "runtime_features.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -455,60 +450,6 @@ namespace lwrcl
 
 #include "../../../common/src/node_accessors.inc"
 
-  size_t Node::count_graph_entities(const char *kind, const std::string &name) const
-  {
-    auto participant = participant_;
-    if (!participant) return 0;
-    size_t count = 0;
-    for (const auto &e : participant->graph()->entities())
-    {
-      if (e.kind == kind && e.topic == name) ++count;
-    }
-    return count;
-  }
-
-  namespace
-  {
-    std::map<std::string, std::vector<std::string>> names_and_types(
-        const std::shared_ptr<ZenohParticipant> &participant, const char *kind_a, const char *kind_b)
-    {
-      std::map<std::string, std::set<std::string>> found;
-      if (participant)
-      {
-        for (const auto &e : participant->graph()->entities())
-        {
-          if ((e.kind == kind_a || e.kind == kind_b) && !e.topic.empty()) found[e.topic].insert(e.type);
-        }
-      }
-      std::map<std::string, std::vector<std::string>> result;
-      for (const auto &kv : found) result[kv.first].assign(kv.second.begin(), kv.second.end());
-      return result;
-    }
-  } // namespace
-
-  std::map<std::string, std::vector<std::string>> Node::get_topic_names_and_types() const
-  {
-    return names_and_types(participant_, "MP", "MS");
-  }
-
-  std::map<std::string, std::vector<std::string>> Node::get_service_names_and_types() const
-  {
-    return names_and_types(participant_, "SS", "SC");
-  }
-
-  std::vector<std::string> Node::get_node_names() const
-  {
-    std::set<std::string> names;
-    if (participant_)
-    {
-      for (const auto &e : participant_->graph()->entities())
-      {
-        if (e.kind == "NN") names.insert(e.node);
-      }
-    }
-    return std::vector<std::string>(names.begin(), names.end());
-  }
-#include "node_clock.inc"
 
   void Node::wake_for_clock_update()
   {

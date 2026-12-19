@@ -1,6 +1,11 @@
-#ifndef RCLCPP_CLIENT_HPP_
-#define RCLCPP_CLIENT_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/detail/entity_bases.hpp"
+#include "rclcpp/callback_group.hpp"
+#include "rclcpp/future_return_code.hpp"
 
-#endif // RCLCPP_CLIENT_HPP_
+namespace rclcpp
+{
+  template <typename T>
+  using Client = ::lwrcl::Client<T>;
+} // namespace rclcpp

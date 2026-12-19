@@ -29,4 +29,6 @@ install(FILES
   include/subscription.hpp
   DESTINATION include)
 
+lwrcl_install_discovery_header(zenoh_graph_cache.inc)
+
 lwrcl_configure_runtime(${PROJECT_NAME})

@@ -11,7 +11,6 @@
           participant_->session(), participant_->domain_id(), resolved, topic_type);
       auto publisher = std::make_shared<Publisher<SerializedMessage>>(
           participant_, resolved, qos, node_id_, namespace_, name_, &type);
-      register_generic_endpoint(true, resolved, topic_type, publisher);
       std::lock_guard<decltype(entity_list_mutex_)> lock(entity_list_mutex_);
       publisher_list_.push_front(publisher);
       return publisher;
@@ -38,7 +37,6 @@
           callback_mutex_, node_id_, namespace_, name_, &type);
       subscription->lwrcl_set_callback_group(group, group ? group->lwrcl_callback_mutex() : callback_mutex_);
       subscription->attach_to_node(node_cv_, node_cv_mutex_, node_data_pending_);
-      register_generic_endpoint(false, resolved, topic_type, subscription);
       {
         std::lock_guard<decltype(entity_list_mutex_)> lock(entity_list_mutex_);
         subscription_list_.push_front(subscription);
@@ -47,27 +45,3 @@
       notify_spin_wakeup();
       return subscription;
     }
-
-  private:
-    template <typename Endpoint>
-    void register_generic_endpoint(bool is_publisher, const std::string &topic, const std::string &topic_type,
-                                   const std::shared_ptr<Endpoint> &endpoint)
-    {
-      core::LocalGraph::Endpoint e;
-      e.kind = is_publisher ? core::EndpointKind::Publisher : core::EndpointKind::Subscription;
-      e.node = std::string(get_fully_qualified_name());
-      e.topic = topic;
-      e.type = topic_type;
-      for (size_t pos = e.type.find("::"); pos != std::string::npos; pos = e.type.find("::"))
-      {
-        e.type.replace(pos, 2, "/");
-      }
-      e.alive = std::static_pointer_cast<const void>(endpoint);
-      if constexpr (std::is_convertible<std::shared_ptr<Endpoint>, std::shared_ptr<IPublisher>>::value)
-      {
-        e.publisher = std::static_pointer_cast<IPublisher>(endpoint);
-      }
-      core::LocalGraph::instance().add_endpoint(std::move(e));
-    }
-
-  public:

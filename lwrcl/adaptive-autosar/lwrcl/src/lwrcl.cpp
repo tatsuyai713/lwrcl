@@ -1,12 +1,7 @@
 #include "core/names.hpp"
 #include "core/executor.hpp"
 #include "lwrcl.hpp"
-#if LWRCL_HAS_PARAMETER_SERVICES
-#include "core/parameter_msg.hpp"
-#endif
-#if LWRCL_HAS_SIM_TIME
-#include "sim_time_support.hpp"
-#endif
+#include "runtime_features.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -218,9 +213,7 @@ namespace lwrcl
       });
     }
 
-#if LWRCL_HAS_MULTI_EXECUTOR
 #include "multi_executor.inc"
-#endif
   } // namespace executors
 
   Node::Node(int domain_id)
@@ -247,7 +240,7 @@ namespace lwrcl
         participant_owned_(true),
         parameters_()
   {
-    graph_node_.start(core::LocalGraph::open("adaptive-autosar", participant_->domain_id()), get_fully_qualified_name());
+    start_graph("adaptive-autosar", participant_->domain_id());
     init_parameter_overrides();
     init_sim_time();
     start_parameter_infrastructure();
@@ -288,7 +281,7 @@ namespace lwrcl
     {
       throw std::runtime_error("Domain participant pointer is null");
     }
-    graph_node_.start(core::LocalGraph::open("adaptive-autosar", participant_->domain_id()), get_fully_qualified_name());
+    start_graph("adaptive-autosar", participant_->domain_id());
     init_parameter_overrides();
     init_sim_time();
     start_parameter_infrastructure();
@@ -538,7 +531,6 @@ namespace lwrcl
   // -------------------------------------------------------------------------
   // Simulation time (use_sim_time)
   // -------------------------------------------------------------------------
-#include "node_clock.inc"
 
   void Node::wake_for_clock_update()
   {
@@ -559,7 +551,7 @@ namespace lwrcl
     {
       return;
     }
-    graph_node_.stop();
+    stop_graph();
     stop_parameter_infrastructure();
     clock_->set_ros_time_update_callback(nullptr);
     {

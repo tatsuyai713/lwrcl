@@ -1,3 +1,10 @@
-// rclcpp/event.hpp: LWRCL provides it through rclcpp/rclcpp.hpp.
 #pragma once
-#include "rclcpp/rclcpp.hpp"
+
+#include "core/graph_event.hpp"
+
+namespace rclcpp
+{
+  using Event = lwrcl::Event;
+  using TopicEndpointInfo = lwrcl::TopicEndpointInfo;
+  using EndpointType = lwrcl::EndpointType;
+} // namespace rclcpp

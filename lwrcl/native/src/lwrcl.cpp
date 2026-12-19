@@ -1,11 +1,6 @@
 #include "core/executor.hpp"
 #include "lwrcl.hpp"
-#if LWRCL_HAS_PARAMETER_SERVICES
-#include "core/parameter_msg.hpp"
-#endif
-#if LWRCL_HAS_SIM_TIME
-#include "sim_time_support.hpp"
-#endif
+#include "runtime_features.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -115,8 +110,7 @@ namespace lwrcl
   {
     if (options.lwrcl_context_graph().own && !options.lwrcl_context_graph().valid)
       throw std::runtime_error("The context of node '" + name + "' is not initialized");
-    const auto *ipc = context(domain_, enclave_)->domain();
-    graph_node_.start(core::LocalGraph::open("native", domain_, ipc ? ipc->directory() : ""), fully_qualified_name_);
+    start_discovery();
     init_parameter_overrides();
     init_sim_time();
     register_active_node(this);
@@ -138,42 +132,6 @@ namespace lwrcl
 
 #include "../../common/src/node_accessors.inc"
 
-  size_t Node::count_endpoints(core::EndpointKind kind, const std::string &topic) const
-  {
-    size_t count = 0;
-    std::vector<std::string> channels;
-    graph_node_.graph().for_each_endpoint([&](const core::LocalGraph::Endpoint &e) {
-      if (e.topic != topic) return;
-      if (e.kind == kind) ++count;
-      if (!e.channel.empty() && std::find(channels.begin(), channels.end(), e.channel) == channels.end())
-        channels.push_back(e.channel);
-    });
-    // Other processes: their sockets in the IPC directory, for the types used here. The scan is
-    // cached per key until the directory changes, at most native::peer_count_ttl.
-    try
-    {
-      if (const auto *domain = context(domain_, enclave_)->domain())
-      {
-        for (const auto &channel : channels)
-        {
-          const auto key = kind == core::EndpointKind::Publisher ? "writer:" + channel : channel;
-          native::PeerCountCache *cache = nullptr;
-          {
-            std::lock_guard<std::mutex> lock(peer_counts_mutex_);
-            auto &slot = peer_counts_[key];
-            if (!slot) slot = std::make_unique<native::PeerCountCache>();
-            cache = slot.get();
-          }
-          count += domain->live_peer_count(key, *cache);
-        }
-      }
-    }
-    catch (const std::exception &)
-    {
-    }
-    return std::max(count, graph_node_.graph().count(kind, topic));
-  }
-#include "node_clock.inc"
 
   void Node::notify_spin_wakeup() { interrupt_wait(); }
   void Node::wake_for_clock_update() { interrupt_wait(); }
@@ -181,7 +139,7 @@ namespace lwrcl
   void Node::shutdown()
   {
     if (closed_.exchange(true, std::memory_order_acq_rel)) return;
-    graph_node_.stop();
+    stop_graph();
     stop_parameter_infrastructure();
     clock_->set_ros_time_update_callback(nullptr);
     {

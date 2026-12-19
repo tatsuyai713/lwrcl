@@ -26,7 +26,8 @@
 #include <utility>
 #include <vector>
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/executors.hpp"
+#include "rclcpp/logging.hpp"
 #include "rclcpp_components/register_node_macro.hpp"
 
 namespace rclcpp_components

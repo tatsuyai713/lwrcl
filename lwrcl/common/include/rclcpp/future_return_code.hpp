@@ -1,6 +1,11 @@
-#ifndef RCLCPP_FUTURE_RETURN_CODE_HPP_
-#define RCLCPP_FUTURE_RETURN_CODE_HPP_
+#pragma once
 
-#include "rclcpp/rclcpp.hpp"
+#include "core/future.hpp"
 
-#endif // RCLCPP_FUTURE_RETURN_CODE_HPP_
+namespace rclcpp
+{
+  using FutureBase = lwrcl::FutureBase;
+  template <typename T>
+  using TypedFuture = ::lwrcl::TypedFuture<T>;
+  using FutureReturnCode = lwrcl::FutureReturnCode;
+} // namespace rclcpp
