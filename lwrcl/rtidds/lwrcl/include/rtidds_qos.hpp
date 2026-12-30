@@ -16,7 +16,7 @@ namespace lwrcl::detail
   {
     using namespace dds::core::policy;
     endpoint << (qos.get_history() == QoS::HistoryPolicy::KEEP_ALL
-                     ? History::KeepAll() : History::KeepLast(static_cast<int32_t>(qos.get_depth())));
+                     ? History::KeepAll() : History::KeepLast(::lwrcl::detail::dds_history_depth(qos)));
     endpoint << (qos.get_reliability() == QoS::ReliabilityPolicy::BEST_EFFORT
                      ? Reliability::BestEffort() : Reliability::Reliable());
     endpoint << (qos.get_durability() == QoS::DurabilityPolicy::VOLATILE

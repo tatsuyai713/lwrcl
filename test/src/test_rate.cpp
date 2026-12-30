@@ -7,7 +7,7 @@
 #include <gtest/gtest.h>
 #include <chrono>
 
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/rate.hpp"
 
 TEST(RateTest, WallRateSleep) {
   rclcpp::WallRate rate(rclcpp::Duration(std::chrono::milliseconds(100)));
@@ -77,4 +77,13 @@ TEST(RateTest, RejectInvalidRates) {
   EXPECT_THROW(rclcpp::Rate(0.0), std::invalid_argument);
   EXPECT_THROW(rclcpp::WallRate(-1.0), std::invalid_argument);
   EXPECT_THROW(rclcpp::Rate(rclcpp::Duration(std::chrono::nanoseconds(0))), std::invalid_argument);
+}
+
+TEST(RateTest, GenericRateChecksBeforeConversion) {
+  using Rate = rclcpp::GenericRate<std::chrono::steady_clock>;
+  EXPECT_THROW((void)Rate(0.0), std::invalid_argument);
+  EXPECT_THROW((void)Rate(std::numeric_limits<double>::quiet_NaN()), std::invalid_argument);
+  EXPECT_THROW((void)Rate(std::chrono::nanoseconds(-1)), std::invalid_argument);
+  EXPECT_THROW((void)Rate(1e-20), std::overflow_error);
+  EXPECT_EQ(Rate(10.0).period(), std::chrono::milliseconds(100));
 }

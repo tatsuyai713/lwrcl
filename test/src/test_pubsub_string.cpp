@@ -9,6 +9,8 @@
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <future>
 #include <vector>
@@ -106,6 +108,60 @@ TEST_F(PubSubStringTest, SubscriberAndPublisherCount) {
   EXPECT_GE(sub->get_publisher_count(), 1);
 }
 
+#if defined(LWRCL_BACKEND_CYCLONEDDS) || defined(LWRCL_BACKEND_FASTDDS)
+TEST_F(PubSubStringTest, CallbackCanCreatePublisherDuringSpinHandoff) {
+  using Message = std_msgs::msg::String;
+  std::promise<void> entered, release;
+  auto started = entered.get_future();
+  auto proceed = release.get_future().share();
+  std::promise<bool> created;
+  auto result = created.get_future();
+  auto node = rclcpp::Node::make_shared("test_spin_handoff");
+  auto pub = node->create_publisher<Message>("handoff_input", 10);
+  auto sub = node->create_subscription<Message>("handoff_input", 10,
+      [&, weak = std::weak_ptr<rclcpp::Node>(node)](Message::SharedPtr) {
+        entered.set_value();
+        proceed.wait();
+        try {
+          auto owner = weak.lock();
+          created.set_value(owner && owner->create_publisher<Message>("handoff_output", 10));
+        } catch (...) {
+          created.set_exception(std::current_exception());
+        }
+      });
+  // Subscriptions are prepended. The idle reader is attached first, so its
+  // extra reference signals that spin has started syncing the subscription list.
+  auto marker = node->create_subscription<Message>("handoff_marker", 10, [](Message::SharedPtr) {});
+  const auto owners = marker.use_count();
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (pub->get_subscriber_count() == 0 && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(10ms);
+  ASSERT_GT(pub->get_subscriber_count(), 0);
+  pub->publish(Message{});
+  if (started.wait_for(5s) != std::future_status::ready) {
+    release.set_value();
+    FAIL() << "DDS background callback did not start";
+  }
+
+  // spin joins the background reader before switching to the unified WaitSet.
+  // If it holds the entity list mutex, the callback can never register its writer.
+  std::thread spinner([&] { rclcpp::spin(node); });
+  const auto attach_deadline = std::chrono::steady_clock::now() + 5s;
+  while (marker.use_count() == owners && std::chrono::steady_clock::now() < attach_deadline)
+    std::this_thread::sleep_for(1ms);
+  EXPECT_GT(marker.use_count(), owners);
+  release.set_value();
+  if (result.wait_for(5s) != std::future_status::ready) {
+    std::fputs("Callback blocked creating publisher during DDS spin handoff\n", stderr);
+    // Neither thread can be joined on regression. Bound the failure time.
+    std::_Exit(1);
+  }
+  rclcpp::shutdown();
+  spinner.join();
+  EXPECT_TRUE(result.get());
+}
+#endif
+
 #ifdef LWRCL_NATIVE_RUNTIME
 TEST_F(PubSubStringTest, NativeBurstsStayOrderedOnTheExecutorThread) {
   using Message = std_msgs::msg::String;
@@ -142,5 +198,42 @@ TEST_F(PubSubStringTest, NativeBurstsStayOrderedOnTheExecutorThread) {
   ASSERT_EQ(status, std::future_status::ready);
   ASSERT_EQ(seen.size(), count);
   for (int i = 0; i < count; ++i) ASSERT_EQ(seen[i], i);
+}
+#endif
+
+#if defined(LWRCL_BACKEND_CYCLONEDDS) || defined(LWRCL_BACKEND_FASTDDS)
+TEST_F(PubSubStringTest, RecursiveSpinDefersOtherReadersOnTheSameNode) {
+  using Message = std_msgs::msg::String;
+  auto node = rclcpp::Node::make_shared("recursive_spin_readers");
+  auto input = node->create_publisher<Message>("recursive_input", 10);
+  auto output = node->create_publisher<Message>("recursive_output", 10);
+  std::atomic<bool> returned{false};
+  std::promise<bool> done;
+  auto result = done.get_future();
+  auto first = node->create_subscription<Message>("recursive_input", 10, [&](Message::SharedPtr) {
+    output->publish(Message{});
+    rclcpp::spin_some(node);
+    returned.store(true);
+  });
+  auto second = node->create_subscription<Message>("recursive_output", 10, [&](Message::SharedPtr) {
+    done.set_value(returned.load());
+  });
+  const auto deadline = std::chrono::steady_clock::now() + 3s;
+  while ((!input->get_subscriber_count() || !output->get_subscriber_count()) &&
+         std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(10ms);
+  ASSERT_GT(input->get_subscriber_count(), 0);
+  ASSERT_GT(output->get_subscriber_count(), 0);
+  // A timer publishes after spin has handed both readers to the unified wait set.
+  auto timer = node->create_wall_timer(100ms, [&] {
+    if (!returned.load()) input->publish(Message{});
+  });
+  std::thread spinner([&] { rclcpp::spin(node); });
+  if (result.wait_for(3s) != std::future_status::ready) {
+    std::fputs("Recursive spin blocked another DDS reader\n", stderr);
+    std::_Exit(1);
+  }
+  rclcpp::shutdown();
+  spinner.join();
+  EXPECT_TRUE(result.get());
 }
 #endif

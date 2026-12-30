@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/future.hpp"
 #include "core/subscription_types.hpp"
 #include "timer.hpp"
 
@@ -113,12 +114,13 @@ namespace lwrcl
     }
 
     // LWRCL internals for WaitSetTemplate.
-    bool lwrcl_triggered() const { return triggered_.load(std::memory_order_acquire); }
-    void lwrcl_clear()
+    bool lwrcl_take_trigger()
     {
+      if (!triggered_.load(std::memory_order_acquire)) return false;
       std::lock_guard<std::mutex> lock(mutex_);
-      triggered_.store(false, std::memory_order_release);
+      if (!triggered_.exchange(false, std::memory_order_acq_rel)) return false;
       unread_count_ = 0;
+      return true;
     }
 
   private:
@@ -180,6 +182,31 @@ namespace lwrcl
       std::function<bool()> ready;  // nullptr: never ready
     };
 
+    // One live wait set may claim each guard, timer or waitable. The registration
+    // releases its flag on removal, destruction and failed list construction.
+    template <class Entity, class Ready>
+    WaitEntry exclusive_entry(const std::shared_ptr<Entity> &entity, Ready ready)
+    {
+      struct Registration
+      {
+        std::weak_ptr<Entity> weak;
+        explicit Registration(const std::shared_ptr<Entity> &value) : weak(value)
+        {
+          if (value->exchange_in_use_by_wait_set_state(true))
+            throw std::runtime_error("entity already associated with a wait set");
+        }
+        ~Registration()
+        {
+          if (auto value = weak.lock()) value->exchange_in_use_by_wait_set_state(false);
+        }
+      };
+      auto registration = std::make_shared<Registration>(entity);
+      return {entity.get(), entity, [registration, ready]() {
+        auto value = registration->weak.lock();
+        return value && (value.get()->*ready)();
+      }};
+    }
+
     template <class S>
     WaitEntry subscription_entry(const std::shared_ptr<S> &sub)
     {
@@ -215,7 +242,7 @@ namespace lwrcl
     }
     inline void remove_entry(std::vector<WaitEntry> &entries, const void *id, const char *what)
     {
-      auto it = std::find_if(entries.begin(), entries.end(), [&](const WaitEntry &e) { return e.id == id; });
+      auto it = std::find_if(entries.begin(), entries.end(), [&](const WaitEntry &e) { return e.id == id && !e.alive.expired(); });
       if (it == entries.end()) throw std::runtime_error(std::string(what) + " not in wait set");
       entries.erase(it);
     }
@@ -301,36 +328,19 @@ namespace lwrcl
     {
       if (!guard_condition) throw std::invalid_argument("guard_condition is nullptr");
       std::lock_guard<Mutex> lock(mutex_);
-      for (const auto &g : guard_conditions_)
-      {
-        if (g.lock() == guard_condition) throw std::runtime_error("guard condition already in use by another wait set");
-      }
-      guard_condition->exchange_in_use_by_wait_set_state(true);
-      guard_conditions_.push_back(guard_condition);
+      guard_conditions_.push_back(detail::exclusive_entry(guard_condition, &GuardCondition::lwrcl_take_trigger));
     }
     void remove_guard_condition(std::shared_ptr<GuardCondition> guard_condition)
     {
       std::lock_guard<Mutex> lock(mutex_);
-      auto it = std::find_if(guard_conditions_.begin(), guard_conditions_.end(),
-                             [&](const std::weak_ptr<GuardCondition> &g) { return g.lock() == guard_condition; });
-      if (it == guard_conditions_.end()) throw std::runtime_error("guard condition not in wait set");
-      guard_conditions_.erase(it);
-      if (guard_condition) guard_condition->exchange_in_use_by_wait_set_state(false);
+      detail::remove_entry(guard_conditions_, guard_condition.get(), "guard condition");
     }
 
     void add_timer(std::shared_ptr<TimerBase> timer)
     {
       if (!timer) throw std::invalid_argument("timer is nullptr");
-      detail::WaitEntry entry;
-      entry.id = timer.get();
-      entry.alive = timer;
-      std::weak_ptr<TimerBase> weak = timer;
-      entry.ready = [weak]() {
-        auto locked = weak.lock();
-        return locked && locked->is_ready();
-      };
       std::lock_guard<Mutex> lock(mutex_);
-      detail::add_entry(timers_, std::move(entry), "timer");
+      timers_.push_back(detail::exclusive_entry(timer, &TimerBase::is_ready));
     }
     void remove_timer(std::shared_ptr<TimerBase> timer)
     {
@@ -369,16 +379,8 @@ namespace lwrcl
     void add_waitable(std::shared_ptr<Waitable> waitable, std::shared_ptr<void> /*associated_entity*/ = nullptr)
     {
       if (!waitable) throw std::invalid_argument("waitable is nullptr");
-      detail::WaitEntry entry;
-      entry.id = waitable.get();
-      entry.alive = waitable;
-      std::weak_ptr<Waitable> weak = waitable;
-      entry.ready = [weak]() {
-        auto locked = weak.lock();
-        return locked && locked->is_ready();
-      };
       std::lock_guard<Mutex> lock(mutex_);
-      detail::add_entry(waitables_, std::move(entry), "waitable");
+      waitables_.push_back(detail::exclusive_entry(waitable, &Waitable::is_ready));
     }
     void remove_waitable(std::shared_ptr<Waitable> waitable)
     {
@@ -394,9 +396,7 @@ namespace lwrcl
       detail::prune(clients_);
       detail::prune(services_);
       detail::prune(waitables_);
-      guard_conditions_.erase(std::remove_if(guard_conditions_.begin(), guard_conditions_.end(),
-                                             [](const std::weak_ptr<GuardCondition> &g) { return g.expired(); }),
-                              guard_conditions_.end());
+      detail::prune(guard_conditions_);
     }
 
     // Waits until an entity is ready (Ready), the timeout runs out (Timeout; negative: no
@@ -406,9 +406,8 @@ namespace lwrcl
     WaitResultTemplate<WaitSetTemplate> wait(std::chrono::duration<Rep, Period> time_to_wait = std::chrono::duration<Rep, Period>(-1))
     {
       using clock = std::chrono::steady_clock;
-      const auto timeout = std::chrono::duration_cast<std::chrono::nanoseconds>(time_to_wait);
-      const bool unlimited = timeout.count() < 0 || timeout > std::chrono::hours(24 * 365);
-      const auto deadline = clock::now() + (unlimited ? std::chrono::nanoseconds(0) : timeout);
+      const auto timeout = detail::spin_timeout(time_to_wait);
+      const auto start = clock::now();
       auto &signal = detail::WaitSetSignal::instance();
       while (true)
       {
@@ -424,58 +423,67 @@ namespace lwrcl
         }
         if (!lwrcl::ok()) return WaitResultTemplate<WaitSetTemplate>(WaitResultKind::Timeout, nullptr);
         auto slice = std::chrono::nanoseconds(std::chrono::milliseconds(1));
-        if (!unlimited)
+        if (timeout.count() >= 0)
         {
-          const auto now = clock::now();
-          if (now >= deadline) return WaitResultTemplate<WaitSetTemplate>(WaitResultKind::Timeout, nullptr);
-          slice = std::min<std::chrono::nanoseconds>(slice, deadline - now);
+          const auto elapsed = clock::now() - start;
+          if (elapsed >= timeout) return WaitResultTemplate<WaitSetTemplate>(WaitResultKind::Timeout, nullptr);
+          slice = std::min<std::chrono::nanoseconds>(slice, timeout - elapsed);
         }
         std::unique_lock<std::mutex> lock(signal.mutex);
         signal.cv.wait_for(lock, slice, [&] { return signal.generation != seen; });
       }
     }
 
-    size_t size_of_subscriptions() const { return subscriptions_.size(); }
-    size_t size_of_guard_conditions() const { return guard_conditions_.size(); }
-    size_t size_of_timers() const { return timers_.size(); }
-    size_t size_of_clients() const { return clients_.size(); }
-    size_t size_of_services() const { return services_.size(); }
-    size_t size_of_waitables() const { return waitables_.size(); }
+    size_t size_of_subscriptions() const { std::lock_guard<Mutex> lock(mutex_); return subscriptions_.size(); }
+    size_t size_of_guard_conditions() const { std::lock_guard<Mutex> lock(mutex_); return guard_conditions_.size(); }
+    size_t size_of_timers() const { std::lock_guard<Mutex> lock(mutex_); return timers_.size(); }
+    size_t size_of_clients() const { std::lock_guard<Mutex> lock(mutex_); return clients_.size(); }
+    size_t size_of_services() const { std::lock_guard<Mutex> lock(mutex_); return services_.size(); }
+    size_t size_of_waitables() const { std::lock_guard<Mutex> lock(mutex_); return waitables_.size(); }
 
   private:
     using Mutex = std::conditional_t<ThreadSafe, std::recursive_mutex, detail::NoLock>;
 
     bool empty_locked() const
     {
-      return subscriptions_.empty() && guard_conditions_.empty() && timers_.empty() && clients_.empty() &&
-             services_.empty() && waitables_.empty();
+      for (const auto *list : {&subscriptions_, &guard_conditions_, &timers_, &clients_, &services_, &waitables_})
+        for (const auto &entry : *list)
+          if (!entry.alive.expired()) return false;
+      return true;
     }
     bool poll_locked()
     {
       bool ready = false;
-      for (const auto &weak : guard_conditions_)
-      {
-        auto g = weak.lock();
-        if (g && g->lwrcl_triggered())
-        {
-          g->lwrcl_clear();
-          ready = true;
-        }
-      }
+      for (const auto &entry : guard_conditions_)
+        if (entry.ready()) ready = true;
       if (ready) return true;
-      for (auto *list : {&subscriptions_, &timers_, &waitables_})
+      for (auto *list : {&subscriptions_, &timers_})
       {
         for (const auto &e : *list)
         {
           if (e.ready && e.ready()) return true;
         }
       }
+      // A user-defined is_ready() may remove itself or add other waitables.
+      // Keep the current registration alive across the call, without holding
+      // an iterator into a vector that the callback can invalidate.
+      if (waitables_.size() == 1)
+      {
+        auto waitable = std::static_pointer_cast<Waitable>(waitables_.front().alive.lock());
+        return waitable && waitable->is_ready();
+      }
+      if (!waitables_.empty())
+      {
+        const auto snapshot = waitables_;
+        for (const auto &entry : snapshot)
+          if (entry.ready()) return true;
+      }
       return false;
     }
 
-    Mutex mutex_;
+    mutable Mutex mutex_;
     std::vector<detail::WaitEntry> subscriptions_;
-    std::vector<std::weak_ptr<GuardCondition>> guard_conditions_;
+    std::vector<detail::WaitEntry> guard_conditions_;
     std::vector<detail::WaitEntry> timers_;
     std::vector<detail::WaitEntry> clients_;
     std::vector<detail::WaitEntry> services_;

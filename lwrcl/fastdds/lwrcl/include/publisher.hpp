@@ -171,6 +171,8 @@ namespace lwrcl
           writer_(nullptr),
           topic_owned_(false)
     {
+      const auto history_depth = ::lwrcl::detail::dds_history_depth(qos);
+      ::lwrcl::detail::validate_dds_durations(qos, true);
       if (participant_ == nullptr)
       {
         throw std::invalid_argument("DomainParticipant pointer must not be null");
@@ -222,7 +224,7 @@ namespace lwrcl
       dds::DataWriterQos writer_qos = publisher_->get_default_datawriter_qos();
       writer_qos.endpoint().history_memory_policy = rtps::PREALLOCATED_WITH_REALLOC_MEMORY_MODE;
 
-      writer_qos.history().depth = static_cast<int32_t>(qos.get_depth());
+      writer_qos.history().depth = history_depth;
       if (qos.get_history() == QoS::HistoryPolicy::KEEP_ALL)
       {
         writer_qos.history().kind = eprosima::fastdds::dds::KEEP_ALL_HISTORY_QOS;

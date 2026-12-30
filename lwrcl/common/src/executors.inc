@@ -74,6 +74,7 @@
       {
         it->whole_node = true;
       }
+      dispatch_cache_.reset();
       generation_.fetch_add(1, std::memory_order_acq_rel);
       if (notify && spinning_.load(std::memory_order_acquire)) wake = entries_;
     }
@@ -99,6 +100,7 @@
       {
         wake.push_back(*it);
       }
+      dispatch_cache_.reset();
       generation_.fetch_add(1, std::memory_order_acq_rel);
     }
     for (const auto &weak : node_ptr->lwrcl_callback_groups())
@@ -131,6 +133,7 @@
       {
         it->groups.push_back(group_ptr);
       }
+      dispatch_cache_.reset();
       generation_.fetch_add(1, std::memory_order_acq_rel);
       if (notify && spinning_.load(std::memory_order_acquire)) wake = entries_;
     }
@@ -140,6 +143,9 @@
   void Executor::remove_callback_group(CallbackGroup::SharedPtr group_ptr, bool notify)
   {
     if (!group_ptr) throw std::invalid_argument("Error: callback group pointer is null.");
+    // The last group can own the last reference indirectly through this
+    // entry. A node destructor may call back into the executor.
+    Node::SharedPtr removed;
     std::vector<Entry> wake;
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -152,10 +158,15 @@
         it->groups.erase(g);
         found = true;
         if (notify && spinning_.load(std::memory_order_acquire)) wake.push_back(*it);
-        if (!it->whole_node && it->groups.empty()) entries_.erase(it);
+        if (!it->whole_node && it->groups.empty())
+        {
+          removed = std::move(it->node);
+          entries_.erase(it);
+        }
         break;
       }
       if (!found) throw std::runtime_error("Callback group needs to be associated with this executor.");
+      dispatch_cache_.reset();
       generation_.fetch_add(1, std::memory_order_acq_rel);
     }
     group_ptr->lwrcl_set_owner(nullptr);
@@ -212,8 +223,10 @@
     {
       std::lock_guard<std::mutex> lock(mutex_);
       entries.swap(entries_);
+      dispatch_cache_.reset();
       generation_.fetch_add(1, std::memory_order_acq_rel);
     }
+    if (spinning_.load(std::memory_order_acquire)) wake_nodes(entries);
     for (const auto &entry : entries)
     {
       for (const auto &weak : entry.groups)
@@ -237,13 +250,14 @@
     }
   }
 
-  bool Executor::dispatch_once(const std::vector<Entry> &entries, bool try_lock)
+  bool Executor::dispatch_once(const std::vector<Entry> &entries, uint64_t synced)
   {
     bool work = false;
     for (const auto &entry : entries)
     {
+      if (generation() != synced || cancel_requested_.load(std::memory_order_acquire) || !lwrcl::ok()) break;
       if (!node_usable(entry.node)) continue;
-      detail::DispatchScope scope(this, entry.whole_node, try_lock);
+      detail::DispatchScope scope(this, entry.whole_node, false);
       if (entry.node->try_spin_some()) work = true;
     }
     return work;
@@ -254,32 +268,30 @@
     if (max_duration.count() < 0) throw std::invalid_argument("max_duration must be greater than or equal to 0");
     SpinningScope spinning(*this, "spin_some() called while already spinning");
     if (cancel_requested_.exchange(false, std::memory_order_acq_rel)) return;
-    Entry only;
-    std::vector<Entry> several;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (entries_.empty()) return;
-      // One node: no copy of the list (spin_some() may be called at a high rate).
-      if (entries_.size() == 1) only = entries_.front();
-      else several = entries_;
-    }
-    if (only.node)
-    {
-      if (!node_usable(only.node)) return;
-      detail::DispatchScope scope(this, only.whole_node, false);
-      only.node->try_spin_some();
-      return;
-    }
-    const auto start = std::chrono::steady_clock::now();
-    for (const auto &entry : several)
-    {
-      if (!node_usable(entry.node)) continue;
-      {
+    const uint64_t synced = generation();
+    // Group ownership is checked by DispatchScope. The registration
+    // vectors can stay in entries_, even for manually added groups.
+    const bool timed = max_duration.count() > 0;
+    const auto start = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    core::visit_nodes(mutex_, entries_, dispatch_cache_,
+      [](const Entry &entry) { return Target{entry.node, entry.whole_node}; },
+      [&](const Target &entry) {
+        if (cancel_requested_.load(std::memory_order_acquire) || !lwrcl::ok()) return false;
+        if (!node_usable(entry.node)) return true;
+        // A callback may add/remove an unrelated node on every pass.
+        // Skip removed targets without starving the rest of the snapshot.
+        if (generation() != synced)
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (entries_.empty()) return false;
+          if (std::none_of(entries_.begin(), entries_.end(), [&](const Entry &current) {
+                return current.node == entry.node && current.whole_node == entry.whole_node;
+              })) return true;
+        }
         detail::DispatchScope scope(this, entry.whole_node, false);
         entry.node->try_spin_some();
-      }
-      if (max_duration.count() > 0 && std::chrono::steady_clock::now() - start >= max_duration) return;
-    }
+        return !timed || std::chrono::steady_clock::now() - start < max_duration;
+      });
   }
 
   void Executor::spin_all(std::chrono::nanoseconds max_duration)
@@ -288,13 +300,18 @@
     SpinningScope spinning(*this, "spin_all() called while already spinning");
     if (cancel_requested_.exchange(false, std::memory_order_acq_rel)) return;
     const auto start = std::chrono::steady_clock::now();
-    const auto entries = snapshot();
+    uint64_t synced = generation();
+    auto entries = snapshot();
     while (lwrcl::ok() && !cancel_requested_.load(std::memory_order_acquire))
     {
-      if (!dispatch_once(entries, false)) return;
+      if (generation() != synced)
+      {
+        synced = generation();
+        entries = snapshot();
+      }
+      if (!dispatch_once(entries, synced)) return;
       if (max_duration.count() > 0 && std::chrono::steady_clock::now() - start >= max_duration) return;
     }
-    cancel_requested_.store(false, std::memory_order_release);
   }
 
   void Executor::spin_once(std::chrono::nanoseconds timeout)
@@ -310,19 +327,34 @@
   void Executor::spin_once_impl(std::chrono::nanoseconds timeout)
   {
     using clock = std::chrono::steady_clock;
-    // Negative or longer than a day: no limit (and no time_point overflow).
-    const bool unlimited = timeout.count() < 0 || timeout > std::chrono::hours(24);
-    const auto deadline = unlimited ? clock::time_point::max() : clock::now() + timeout;
-    auto entries = snapshot();
+    const auto start = clock::now();
     uint64_t synced = generation();
+    auto entries = snapshot();
     while (true)
     {
-      if (dispatch_once(entries, false)) return;
       if (!lwrcl::ok() || cancel_requested_.load(std::memory_order_acquire)) return;
-      const auto now = clock::now();
-      if (now >= deadline) return;
-      std::chrono::nanoseconds remaining =
-          unlimited ? std::chrono::nanoseconds(std::chrono::milliseconds(100)) : deadline - now;
+      const bool ran = core::dispatch_one(next_node_, entries.size(), [&](size_t index) {
+        if (generation() != synced || cancel_requested_.load(std::memory_order_acquire) || !lwrcl::ok()) return false;
+        const auto &entry = entries[index];
+        if (!node_usable(entry.node)) return false;
+        detail::DispatchScope scope(this, entry.whole_node, false);
+        return entry.node->try_spin_one();
+      });
+      if (ran) return;
+      if (generation() != synced)
+      {
+        synced = generation();
+        entries = snapshot();
+      }
+      if (!lwrcl::ok() || cancel_requested_.load(std::memory_order_acquire)) return;
+      // Bound the wait even for finite timeouts if cancel races with entering the wait.
+      auto remaining = std::chrono::nanoseconds(std::chrono::milliseconds(100));
+      if (timeout.count() >= 0)
+      {
+        const auto elapsed = clock::now() - start;
+        if (elapsed >= timeout) return;
+        remaining = std::min<std::chrono::nanoseconds>(remaining, timeout - elapsed);
+      }
       const Entry *first = nullptr;
       for (const auto &entry : entries)
       {
@@ -370,19 +402,13 @@
         const uint64_t synced = generation();
         const auto entries = snapshot();
         if (entries.empty()) break;
-        if (entries.size() == 1)
-        {
-          // The node's own event-driven loop. It returns on cancel(), shutdown, or when nodes or
-          // groups are added or removed (notify), and then the list is read again.
-          const auto &entry = entries.front();
-          if (!node_usable(entry.node)) break;
-          detail::DispatchScope scope(this, entry.whole_node, false);
-          lwrcl::spin(entry.node);
-          continue;
-        }
+        // Node::spin resets its stop flag on entry and can lose a concurrent cancel()
+        // or change of membership. Keep the executor in control, even with one node.
+        const auto wait = std::chrono::milliseconds(entries.size() == 1 ? 100 : 1);
         while (!stopped() && generation() == synced)
         {
-          if (dispatch_once(entries, false)) continue;
+          if (dispatch_once(entries, synced)) continue;
+          if (stopped() || generation() != synced) break;
           const Entry *first = nullptr;
           for (const auto &entry : entries)
           {
@@ -392,12 +418,11 @@
               break;
             }
           }
-          if (!first) break;
+          if (!first) return;
           detail::DispatchScope scope(this, first->whole_node, false);
-          first->node->wait_for_work(std::chrono::milliseconds(1));
+          first->node->wait_for_work(wait);
         }
       }
-      cancel_requested_.store(false, std::memory_order_release);
     }
 
 #include "group_multi_executor.inc"

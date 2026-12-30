@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <forward_list>
+#include "core/entity_snapshot.hpp"
 #include <functional>
 #include <future>
 #include <iostream>
@@ -209,7 +210,7 @@ namespace lwrcl
     std::atomic<uint64_t> entity_generation_{0};
     std::forward_list<std::shared_ptr<IPublisher>> publisher_list_;
     std::forward_list<std::shared_ptr<ISubscription>> subscription_list_;
-    std::forward_list<std::shared_ptr<ITimerBase>> timer_list_;
+    core::EntityList<ITimerBase> timer_list_;
     mutable std::mutex timer_list_mutex_;
     std::forward_list<std::shared_ptr<IService>> service_list_;
     std::forward_list<std::shared_ptr<IClient>> client_list_;
@@ -327,15 +328,7 @@ namespace lwrcl
     {
       if (!state_->alive.load(std::memory_order_acquire)) return;
 
-      SerializedMessage serialized_response;
-      Serialization<typename T::Response>::serialize_message(&response, &serialized_response);
-
-      auto response_payload = vsomeip::runtime::get()->create_payload();
-      const auto &raw = serialized_response.get_rcl_serialized_message();
-      response_payload->set_data(
-          reinterpret_cast<const vsomeip::byte_t *>(raw.buffer),
-          static_cast<vsomeip::length_t>(raw.length));
-
+      auto response_payload = someip_detail::make_payload(response);
       auto response_message = vsomeip::runtime::get()->create_response(message);
       response_message->set_payload(response_payload);
       app_->send(response_message);
@@ -349,20 +342,16 @@ namespace lwrcl
 
     void handle_request(const std::shared_ptr<vsomeip::message> &message)
     {
-      if (!message || !message->get_payload() || !app_ || (!callback_function_ && !deferred_)) return;
+      if (!message || !app_ || (!callback_function_ && !deferred_)) return;
       if (message->get_message_type() != vsomeip::message_type_e::MT_REQUEST) return;
 
       try
       {
         auto payload = message->get_payload();
-        SerializedMessage serialized_request;
-        serialized_request.set_buffer(
-            reinterpret_cast<char *>(const_cast<vsomeip::byte_t *>(payload->get_data())),
-            payload->get_length());
-
+        if (!payload) return;
         auto request = std::make_shared<typename T::Request>();
-        Serialization<typename T::Request>::deserialize_message(&serialized_request, request.get());
-
+        Serialization<typename T::Request>::deserialize_from_buffer(
+            payload->get_data(), payload->get_length(), request.get());
         if (deferred_)
         {
           // Keep the original SOME/IP client and session for create_response().
@@ -481,7 +470,8 @@ namespace lwrcl
       std::shared_ptr<PendingResponse> promise = pop_pending_by_session(session_id);
       if (!promise) return;
 
-      if (!message->get_payload())
+      auto payload = message->get_payload();
+      if (!payload)
       {
         set_promise_exception(promise, "vsomeip service response payload is missing");
         return;
@@ -490,12 +480,8 @@ namespace lwrcl
       auto response = std::make_shared<typename T::Response>();
       try
       {
-        auto payload = message->get_payload();
-        SerializedMessage serialized;
-        serialized.set_buffer(
-            reinterpret_cast<char *>(const_cast<vsomeip::byte_t *>(payload->get_data())),
-            payload->get_length());
-        Serialization<typename T::Response>::deserialize_message(&serialized, response.get());
+        Serialization<typename T::Response>::deserialize_from_buffer(
+            payload->get_data(), payload->get_length(), response.get());
       }
       catch (const std::exception &e)
       {
@@ -557,15 +543,7 @@ namespace lwrcl
         return future;
       }
 
-      SerializedMessage serialized;
-      Serialization<typename T::Request>::serialize_message(request.get(), &serialized);
-
-      auto payload = vsomeip::runtime::get()->create_payload();
-      const auto &raw = serialized.get_rcl_serialized_message();
-      payload->set_data(
-          reinterpret_cast<const vsomeip::byte_t *>(raw.buffer),
-          static_cast<vsomeip::length_t>(raw.length));
-
+      auto payload = someip_detail::make_payload(*request);
       auto message = vsomeip::runtime::get()->create_request();
       message->set_service(service_id_);
       message->set_instance(instance_id_);
@@ -609,23 +587,23 @@ namespace lwrcl
     template <typename DurationT = std::chrono::nanoseconds>
     bool wait_for_service(const DurationT &timeout = std::chrono::nanoseconds(-1))
     {
-      const auto timeout_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(timeout);
-      const bool infinite = timeout_ns.count() < 0;
-      const auto end_time = infinite
-                                ? std::chrono::steady_clock::time_point::max()
-                                : (std::chrono::steady_clock::now() + timeout_ns);
+      const auto timeout_ns = detail::spin_timeout(timeout);
+      if (timeout_ns.count() == 0) return service_is_ready();
+      using Clock = std::chrono::steady_clock;
+      const auto start = timeout_ns.count() > 0 ? Clock::now() : Clock::time_point{};
       std::unique_lock<std::mutex> lock(mutex_);
       while (ok() && state_->alive.load(std::memory_order_acquire))
       {
-        if (service_is_ready()) return true;
-        if (!infinite && std::chrono::steady_clock::now() >= end_time) break;
-        const auto wait_slice = std::chrono::milliseconds(50);
-        const auto wake_at = infinite
-                                 ? (std::chrono::steady_clock::now() + wait_slice)
-                                 : std::min(end_time, std::chrono::steady_clock::now() + wait_slice);
-        cv_.wait_until(lock, wake_at, [this]() {
+        std::chrono::nanoseconds slice = std::chrono::milliseconds(50);
+        if (timeout_ns.count() > 0)
+        {
+          const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
+          if (elapsed >= timeout_ns) break;
+          slice = std::min(slice, timeout_ns - elapsed);
+        }
+        if (cv_.wait_for(lock, slice, [this]() {
           return !ok() || !state_->alive.load(std::memory_order_acquire) || service_is_ready();
-        });
+        })) break;
       }
       return service_is_ready();
     }
@@ -700,123 +678,7 @@ namespace lwrcl
 
 #include "core/spin_future.inc"
 
-  namespace cdr_compat
-  {
-    template <typename Fn>
-    struct second_arg;
-
-    template <typename C, typename A1, typename A2>
-    struct second_arg<void (C::*)(A1, A2)>
-    {
-      using type = A2;
-    };
-
-    template <typename Stream>
-    constexpr auto not_key_arg()
-    {
-      using key_arg_t = typename second_arg<decltype(&Stream::set_mode)>::type;
-      if constexpr (std::is_same<key_arg_t, bool>::value)
-      {
-        return false;
-      }
-      else
-      {
-        return key_arg_t::not_key;
-      }
-    }
-  } // namespace cdr_compat
-
-  template <typename T>
-  class Serialization
-  {
-  public:
-    static void serialize_message(const T *message, SerializedMessage *serialized_message)
-    {
-      if (message == nullptr || serialized_message == nullptr)
-      {
-        throw std::invalid_argument("message and serialized_message must not be null");
-      }
-
-      using namespace org::eclipse::cyclonedds::core::cdr;
-      const auto not_key = cdr_compat::not_key_arg<cdr_stream>();
-
-      basic_cdr_stream sizer(native_endian());
-      if (!move(sizer, *message, not_key))
-      {
-        throw std::runtime_error("Failed to compute CDR serialized size");
-      }
-      const size_t payload_size = sizer.position();
-
-      serialized_message->reserve(payload_size + 4);
-      auto &raw = serialized_message->get_rcl_serialized_message();
-      write_cdr_header(raw.buffer);
-
-      basic_cdr_stream writer(native_endian());
-      writer.set_buffer(raw.buffer + 4, payload_size);
-      if (!write(writer, *message, not_key))
-      {
-        throw std::runtime_error("Failed to serialize message to CDR");
-      }
-      raw.length = payload_size + 4;
-    }
-
-    static void deserialize_message(const SerializedMessage *serialized_message, T *message)
-    {
-      if (serialized_message == nullptr || message == nullptr)
-      {
-        throw std::invalid_argument("serialized_message and message must not be null");
-      }
-
-      using namespace org::eclipse::cyclonedds::core::cdr;
-      const auto not_key = cdr_compat::not_key_arg<cdr_stream>();
-
-      const auto &raw = serialized_message->get_rcl_serialized_message();
-      if (raw.buffer == nullptr || raw.length < 4)
-      {
-        throw std::runtime_error("SerializedMessage buffer is empty or truncated");
-      }
-      if (raw.length == 4)
-      {
-        *message = T{};
-        return;
-      }
-
-      const endianness stream_endian =
-          (static_cast<unsigned char>(raw.buffer[1]) & 0x01u)
-              ? endianness::little_endian
-              : endianness::big_endian;
-
-      basic_cdr_stream reader(stream_endian);
-      reader.set_buffer(raw.buffer + 4, raw.length - 4);
-      if (!read(reader, *message, not_key))
-      {
-        throw std::runtime_error("Failed to deserialize CDR message");
-      }
-    }
-
-  private:
-    static org::eclipse::cyclonedds::core::cdr::endianness native_endian()
-    {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-      return org::eclipse::cyclonedds::core::cdr::endianness::big_endian;
-#else
-      return org::eclipse::cyclonedds::core::cdr::endianness::little_endian;
-#endif
-    }
-
-    static void write_cdr_header(char *buffer)
-    {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-      buffer[0] = 0x00;
-      buffer[1] = 0x00;
-#else
-      buffer[0] = 0x00;
-      buffer[1] = 0x01;
-#endif
-      buffer[2] = 0x00;
-      buffer[3] = 0x00;
-    }
-  };
+#include "core/cdr_serialization.inc"
 } // namespace lwrcl
 
 #define LWRCL_DEBUG(logger, ...) (logger).log(lwrcl::DEBUG, __VA_ARGS__)

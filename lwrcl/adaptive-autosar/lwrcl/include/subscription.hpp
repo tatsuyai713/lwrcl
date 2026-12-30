@@ -1,11 +1,11 @@
 #ifndef LWRCL_SUBSCRIBER_HPP_
 #define LWRCL_SUBSCRIBER_HPP_
 
-#include "core/subscription_types.hpp"
+#include "core/message_queue.hpp"
+#include "core/polling_wait_set.hpp"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <deque>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -167,7 +167,6 @@ namespace lwrcl
           data_cv_mutex_(),
           data_cv_(),
           data_pending_(false),
-          lwrcl_subscriber_mutex_(std::make_shared<std::mutex>()),
           buffer_(),
           buffer_bound_(buffer_bound > 0 ? buffer_bound : 1),
           count_(0)
@@ -323,66 +322,43 @@ namespace lwrcl
 
     int32_t get_publisher_count() const
     {
-      return count_.load();
+      return count_.load(std::memory_order_relaxed);
     }
 
     bool take(std::shared_ptr<T> &out_msg, lwrcl::MessageInfo &info)
     {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-      if (buffer_.empty())
-      {
-        return false;
-      }
-      auto front = std::move(buffer_.front());
-      buffer_.pop_front();
-      out_msg = std::move(front.message);
-      info = front.info;
+      auto sample = pop_buffered(&info);
+      if (!sample) return false;
+      out_msg = std::make_shared<T>(*sample);
       return true;
     }
 
     bool take(T &out_msg, lwrcl::MessageInfo &info)
     {
-      std::shared_ptr<T> msg_ptr;
-      if (!take(msg_ptr, info))
-      {
-        return false;
-      }
-      if (!msg_ptr)
-      {
-        return false;
-      }
-      // Copy rather than move out of shared_ptr in case callback also holds a reference.
-      out_msg = *msg_ptr;
+      auto sample = pop_buffered(&info);
+      if (!sample) return false;
+      // Read the original sample, independent of any callback mutations.
+      out_msg = *sample;
       return true;
     }
 
     bool has_message() const
     {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-      return !buffer_.empty();
+      return buffered_count() != 0;
     }
 
     size_t buffered_count() const
     {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-      return buffer_.size();
+      return buffered_size_.load(std::memory_order_relaxed);
     }
 
     bool take_loaned(LoanedSubscriptionMessage<T> &out_loaned)
     {
       auto try_pop = [&]() -> bool {
-        std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-        while (!buffer_.empty())
-        {
-          auto entry = std::move(buffer_.front());
-          buffer_.pop_front();
-          if (entry.loaned_sample)
-          {
-            out_loaned = LoanedSubscriptionMessage<T>(std::move(entry.loaned_sample));
-            return out_loaned.is_valid();
-          }
-        }
-        return false;
+        auto sample = pop_buffered();
+        if (!sample) return false;
+        out_loaned = LoanedSubscriptionMessage<T>(std::move(sample));
+        return out_loaned.is_valid();
       };
 
       if (try_pop())
@@ -401,34 +377,30 @@ namespace lwrcl
     }
 
   private:
-    struct BufferedEntry
+    ara::com::SamplePtr<T> pop_buffered(lwrcl::MessageInfo *info = nullptr)
     {
-      std::shared_ptr<T> message;
-      lwrcl::MessageInfo info;
-      ara::com::SamplePtr<T> loaned_sample;
-    };
+      if (!has_message()) return {};
+      std::lock_guard<std::mutex> lock(buffer_mutex_);
+      if (buffer_.empty()) return {};
+      auto sample = info ? buffer_.pop(*info) : buffer_.pop().message;
+      buffered_size_.store(buffer_.size(), std::memory_order_relaxed);
+      return sample;
+    }
 
-    void invoke_callbacks(const std::vector<std::shared_ptr<T>> &messages)
+    void invoke_callback(const std::shared_ptr<T> &message)
     {
-      if (!callback_function_ || messages.empty())
+      std::lock_guard<std::mutex> lock(*node_mutex_);
+      try
       {
-        return;
+        callback_function_(message);
       }
-      for (const auto &message : messages)
+      catch (const std::exception &e)
       {
-        std::lock_guard<std::mutex> lock(*node_mutex_);
-        try
-        {
-          callback_function_(message);
-        }
-        catch (const std::exception &e)
-        {
-          std::cerr << "Exception in subscription callback: " << e.what() << std::endl;
-        }
-        catch (...)
-        {
-          std::cerr << "Unknown exception in subscription callback." << std::endl;
-        }
+        std::cerr << "Exception in subscription callback: " << e.what() << std::endl;
+      }
+      catch (...)
+      {
+        std::cerr << "Unknown exception in subscription callback." << std::endl;
       }
     }
 
@@ -436,7 +408,9 @@ namespace lwrcl
     // release proxy_mutex_ BEFORE invoking callbacks (prevents AB-BA deadlock).
     bool run_once(bool dispatch_callbacks)
     {
-      std::vector<std::shared_ptr<T>> to_dispatch;
+      // The common single-sample batch needs no callback vector allocation.
+      std::shared_ptr<T> first;
+      std::vector<std::shared_ptr<T>> remaining;
       bool got_data = false;
 
       {
@@ -447,50 +421,54 @@ namespace lwrcl
         }
 
         const auto state = proxy_->Event.GetSubscriptionState();
-        count_.store(state == ara::com::SubscriptionState::kSubscribed ? 1 : 0);
+        count_.store(state == ara::com::SubscriptionState::kSubscribed ? 1 : 0, std::memory_order_relaxed);
 
         // Use max size_t so CycloneDDS reader.take() does not silently drop excess samples.
         (void)proxy_->Event.GetNewSamples(
-            [this, &got_data, &to_dispatch, dispatch_callbacks](ara::com::SamplePtr<T> payload_sample) {
+            [this, &got_data, &first, &remaining, dispatch_callbacks](ara::com::SamplePtr<T> payload_sample) {
               if (!payload_sample)
               {
                 return;
               }
 
               got_data = true;
-              auto message = std::make_shared<T>(*payload_sample);
+              // A loaned take consumes the transport sample itself. Only
+              // materialize an owned copy when a callback will receive it.
+              std::shared_ptr<T> message;
+              if (dispatch_callbacks && callback_function_)
+              {
+                message = std::make_shared<T>(*payload_sample);
+              }
 
               // Once the node's spin() owns this subscription the callback is
               // the only consumer: skip the poll buffer so the transport sample
               // (an iceoryx/DDS loan) is released right away.
               const bool buffer_for_poll =
-                  !dispatch_callbacks || !callback_function_ ||
-                  use_poll_buffer_.load(std::memory_order_relaxed);
+                  !message || use_poll_buffer_.load(std::memory_order_relaxed);
               if (buffer_for_poll)
               {
                 lwrcl::MessageInfo new_info;
                 new_info.source_timestamp = std::chrono::system_clock::now();
                 new_info.from_intra_process = false;
-                std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-                buffer_.push_back(BufferedEntry{message, new_info, std::move(payload_sample)});
-                while (buffer_.size() > buffer_bound_)
+                ara::com::SamplePtr<T> evicted;
                 {
-                  buffer_.pop_front();
+                  std::lock_guard<std::mutex> lock(buffer_mutex_);
+                  evicted = buffer_.push(std::move(payload_sample), new_info, buffer_bound_);
+                  buffered_size_.store(buffer_.size(), std::memory_order_relaxed);
                 }
               }
 
-              if (dispatch_callbacks)
+              if (message)
               {
-                to_dispatch.push_back(std::move(message));
+                if (!first) first = std::move(message);
+                else remaining.push_back(std::move(message));
               }
             },
             std::numeric_limits<std::size_t>::max());
       }
 
-      if (dispatch_callbacks)
-      {
-        invoke_callbacks(to_dispatch);
-      }
+      if (first) invoke_callback(first);
+      for (const auto &message : remaining) invoke_callback(message);
       return got_data;
     }
 
@@ -534,8 +512,11 @@ namespace lwrcl
     std::condition_variable data_cv_;
     bool data_pending_{false};
 
-    std::shared_ptr<std::mutex> lwrcl_subscriber_mutex_;
-    std::deque<BufferedEntry> buffer_;
+    std::mutex buffer_mutex_;
+    // Pollers only need a size snapshot. Publish it under buffer_mutex_;
+    // accessing the queue itself still requires the lock.
+    std::atomic<size_t> buffered_size_{0};
+    core::MessageQueue<T, ara::com::SamplePtr<T>> buffer_;
     size_t buffer_bound_;
     std::atomic<bool> use_poll_buffer_{true};
     std::atomic<int32_t> count_{0};
@@ -708,40 +689,18 @@ namespace lwrcl
     template <typename Rep, typename Period>
     WaitResult wait(std::chrono::duration<Rep, Period> timeout)
     {
-      auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(timeout);
-      return wait_for(ns);
+      return wait_for(detail::spin_timeout(timeout));
+    }
+
+    template <typename Rep, typename Period>
+    WaitResult wait_for(std::chrono::duration<Rep, Period> timeout)
+    {
+      return wait_for(detail::spin_timeout(timeout));
     }
 
     WaitResult wait_for(std::chrono::nanoseconds timeout)
     {
-      auto start = std::chrono::steady_clock::now();
-
-      while (true)
-      {
-        for (auto &holder : subs_)
-        {
-          if (holder.has_message())
-          {
-            return WaitResult(WaitResultKind::Ready);
-          }
-        }
-
-        if (!ok())
-        {
-          return WaitResult(WaitResultKind::Error);
-        }
-
-        if (timeout.count() >= 0)
-        {
-          auto now = std::chrono::steady_clock::now();
-          if (now - start >= timeout)
-          {
-            return WaitResult(WaitResultKind::Timeout);
-          }
-        }
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      }
+      return core::poll_subscriptions(subs_, timeout, ok);
     }
 
     const std::vector<SubscriptionHolder> &get_subscriptions() const

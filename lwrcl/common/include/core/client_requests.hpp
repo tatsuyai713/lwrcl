@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -30,7 +31,11 @@ namespace lwrcl::detail
     FutureAndRequestId(FutureT impl, int64_t req_id) : future(std::move(impl)), request_id(req_id) {}
 
     // Deprecated in rclcpp: use .future.
-    operator FutureT() { return this->future; }
+    operator FutureT()
+    {
+      if constexpr (std::is_copy_constructible_v<FutureT>) return future;
+      else return std::move(future);
+    }
 
     decltype(auto) get() { return this->future.get(); }
     bool valid() const noexcept { return this->future.valid(); }
@@ -63,9 +68,10 @@ namespace lwrcl::detail
     using SharedResponse = std::shared_ptr<Response>;
     using Complete = std::function<void(SharedResponse, std::exception_ptr)>;
 
-    void add(int64_t id, Complete complete)
+    void add(int64_t id, Complete complete, size_t limit = 0)
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      if (limit && entries_.size() >= limit) throw std::runtime_error("Too many outstanding requests");
       entries_[id] = Entry{std::move(complete), std::chrono::system_clock::now()};
     }
     // Delivers a response (or an error) to a pending request; false if it is not pending.

@@ -70,7 +70,7 @@
       {
         throw std::invalid_argument("serialized_message and message must not be null");
       }
-      const auto &raw = serialized_message->get_rcl_serialized_message();
+      const auto &raw = serialized_message->checked_buffer();
       deserialize_from_buffer(reinterpret_cast<const uint8_t *>(raw.buffer), raw.length, message);
     }
 
@@ -93,8 +93,12 @@
       {
         throw std::runtime_error("CDR buffer is empty or truncated");
       }
+      if (data[0] != 0 || data[1] > 1)
+        throw std::runtime_error("Unsupported CDR encapsulation");
       if (length == 4)
       {
+        // Only an empty IDL type can be represented by the header alone.
+        if (serialized_size(T{}) != 4) throw std::runtime_error("CDR payload is missing");
         *message = T{};
         return;
       }

@@ -1,128 +1,74 @@
-    MultiThreadedExecutor::MultiThreadedExecutor(size_t number_of_threads)
-        : stop_flag_(true), configured_threads_(number_of_threads) {}
-
-    MultiThreadedExecutor::~MultiThreadedExecutor()
-    {
-      cancel();
-      std::vector<std::thread> to_join;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        to_join.swap(threads_);
-      }
-      for (auto &t : to_join)
-      {
-        if (t.joinable())
-        {
-          if (t.get_id() == std::this_thread::get_id()) t.detach();
-          else t.join();
-        }
-      }
-      clear();
-    }
-
-    void MultiThreadedExecutor::add_node(Node::SharedPtr node)
-    {
-      if (node == nullptr)
-      {
-        throw std::runtime_error("Error: Node pointer is null, cannot add to executor.");
-      }
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (std::find(nodes_.begin(), nodes_.end(), node) == nodes_.end())
-      {
-        nodes_.emplace_back(std::move(node));
-      }
-    }
-
-    void MultiThreadedExecutor::remove_node(Node::SharedPtr node)
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (node != nullptr)
-      {
-        nodes_.erase(std::remove(nodes_.begin(), nodes_.end(), node), nodes_.end());
-      }
-    }
-
-    void MultiThreadedExecutor::cancel()
-    {
-      cancel_requested_.store(true, std::memory_order_release);
-      stop_flag_.store(true, std::memory_order_release);
-      std::vector<Node::SharedPtr> snapshot;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        snapshot = nodes_;
-      }
-      for (const auto &node : snapshot)
-      {
-        if (node != nullptr && !node->closed_.load(std::memory_order_acquire))
-        {
-          node->stop_spin();
-        }
-      }
-    }
-
-    void MultiThreadedExecutor::clear()
-    {
-      cancel();
-      std::vector<std::thread> to_join;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        to_join.swap(threads_);
-        nodes_.clear();
-      }
-      for (auto &t : to_join)
-      {
-        if (t.joinable())
-        {
-          if (t.get_id() == std::this_thread::get_id()) t.detach();
-          else t.join();
-        }
-      }
-    }
-
     void MultiThreadedExecutor::spin()
     {
-      if (cancel_requested_.exchange(false, std::memory_order_acq_rel)) return;
-
-      std::vector<Node::SharedPtr> nodes_snapshot;
+      SpinScope guard(*this);
+      while (!stopped())
       {
-        std::lock_guard<std::mutex> lock(mutex_);
-        stop_flag_.store(false, std::memory_order_release);
-        nodes_snapshot = nodes_;
-      }
-      if (nodes_snapshot.empty()) return;
+        size_t generation;
+        auto nodes = snapshot(generation);
+        nodes.erase(std::remove_if(nodes.begin(), nodes.end(), [](const auto &node) {
+          return node->closed_.load(std::memory_order_acquire);
+        }), nodes.end());
+        if (nodes.empty()) return;
+        const size_t count = configured_threads_ ? std::min(configured_threads_, nodes.size()) : nodes.size();
 
-      active_threads_.store(nodes_snapshot.size(), std::memory_order_release);
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto &node : nodes_snapshot)
+        // Only spin() owns and joins workers. cancel(), remove_node() and
+        // clear() can safely be called from a callback on any worker.
+        std::vector<std::thread> workers;
+        workers.reserve(count);
+        std::exception_ptr failure;
+        size_t running = 0;
+        std::unique_lock<std::mutex> lock(mutex_);
+        active_threads_.store(count, std::memory_order_release);
+        try
         {
-          threads_.emplace_back([this, node]() {
-            if (node != nullptr && !node->closed_.load(std::memory_order_acquire) &&
-                !stop_flag_.load(std::memory_order_acquire))
-            {
-              lwrcl::spin(node);
-            }
-          });
+          for (size_t i = 0; i < count && !stopped() && !changed(generation); ++i)
+          {
+            workers.emplace_back([&, i] {
+              std::exception_ptr error;
+              try
+              {
+                // Keep the transport wait set when a worker has a dedicated node.
+                if (i + count < nodes.size()) poll(nodes, generation, i, count);
+                else if (!stopped() && !changed(generation)) lwrcl::spin(nodes[i]);
+              }
+              catch (...)
+              {
+                error = std::current_exception();
+              }
+              std::lock_guard<std::mutex> done(mutex_);
+              if (error && !failure) failure = error;
+              if (--running == 0 || error) changed_cv_.notify_all();
+            });
+            ++running;
+          }
         }
-      }
+        catch (...)
+        {
+          // A thread constructor failed. Join all workers that did start.
+          failure = std::current_exception();
+        }
 
-      std::vector<std::thread> local_threads;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        local_threads.swap(threads_);
+        while (running != 0)
+        {
+          if (failure) cancel_requested_.store(true, std::memory_order_release);
+          if (!stopped() && !changed(generation))
+          {
+            changed_cv_.wait_for(lock, std::chrono::milliseconds(100));
+            continue;
+          }
+          // A node may reset its stop flag on entry after the first wakeup.
+          // Retry until all workers confirm their exit, outside the list lock.
+          lock.unlock();
+          for (const auto &node : nodes) node->stop_spin();
+          lock.lock();
+          changed_cv_.wait_for(lock, std::chrono::milliseconds(10), [&] { return running == 0; });
+        }
+        lock.unlock();
+        for (auto &worker : workers) worker.join();
+        active_threads_.store(0, std::memory_order_release);
+        if (failure) std::rethrow_exception(failure);
+        if (!changed(generation)) return;
       }
-      for (auto &t : local_threads)
-      {
-        if (t.joinable()) t.join();
-      }
-      active_threads_.store(0, std::memory_order_release);
-    }
-
-    void MultiThreadedExecutor::spin_some()
-    {
-      core::dispatch_nodes(mutex_, nodes_, [](const Node::SharedPtr &node) {
-        if (node && !node->closed_.load(std::memory_order_acquire)) lwrcl::spin_some(node);
-      });
     }
 
     int MultiThreadedExecutor::get_number_of_threads() const

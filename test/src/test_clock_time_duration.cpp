@@ -8,7 +8,11 @@
 #include <gtest/gtest.h>
 #include <chrono>
 
+#ifdef LWRCL_TEST_CORE_ONLY
+#include "rclcpp/clock.hpp"
+#else
 #include "rclcpp/rclcpp.hpp"
+#endif
 
 TEST(ClockTest, SystemClockNow) {
   lwrcl::Clock clock(lwrcl::Clock::ClockType::SYSTEM_TIME);
@@ -96,20 +100,14 @@ TEST(TimeTest, DifferenceTwoTimes) {
 // whose nanosec is an unsigned 32-bit integer, as public fields (idlcxx for Zenoh, Native and Cyclone
 // DDS) or as T &sec() / T sec() const accessors (fastddsgen, rtiddsgen).
 //
-// Differences from rclcpp::Time that remain on purpose:
-//  - Negative times convert in both directions: a message {sec: -2, nanosec: 5e8} is -1.5 s and
-//    Time(-1.5 s) becomes {sec: -2, nanosec: 5e8} (sec floored, nanosec in [0, 1e9)). rclcpp throws
-//    std::runtime_error for a negative stamp.
-//  - A Time outside the int32 sec range (e.g. Time::max()) saturates to {INT32_MAX, 999999999} or
-//    {INT32_MIN, 0}; rclcpp throws std::overflow_error there.
-//  - Time(msg, clock_type) accepts the clock type but lwrcl::Time does not store one, so
-//    get_clock_type() is not available on Time and comparisons never check clock types.
+// LWRCL allows negative raw nanoseconds and saturates out-of-range output stamps.
+// Incoming stamps reject negative seconds, and comparisons require matching clock types.
 #include <cstdint>
 #include <limits>
 #include <string>
 #include <type_traits>
 
-#if __has_include("builtin_interfaces/msg/duration.hpp")
+#if !defined(LWRCL_TEST_CORE_ONLY) && __has_include("builtin_interfaces/msg/duration.hpp")
 #include "builtin_interfaces/msg/duration.hpp"
 #else
 namespace builtin_interfaces
@@ -297,7 +295,7 @@ TEST(TimeTest, StampSaturates) {
             static_cast<int64_t>(std::numeric_limits<int32_t>::max()) * 1000000000LL + 999999999LL);
 }
 
-#if __has_include("builtin_interfaces/msg/time.hpp") && __has_include("std_msgs/msg/header.hpp")
+#if !defined(LWRCL_TEST_CORE_ONLY) && __has_include("builtin_interfaces/msg/time.hpp") && __has_include("std_msgs/msg/header.hpp")
 #include "builtin_interfaces/msg/time.hpp"
 #include "std_msgs/msg/header.hpp"
 

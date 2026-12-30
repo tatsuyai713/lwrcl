@@ -106,6 +106,7 @@ The [same source](src/delivery.cpp) drives every mode. The `native` executable u
 - **Payload** — A 64-byte String at 1,000 Hz or a 640 × 480 mono8 Image at 30 Hz. Both include an eight-digit sequence in their data. Sizes exclude metadata and wire overhead. The producer passes a unique pointer and the callback reads a const shared pointer. Native callbacks additionally check MessageInfo for local, UDS or SHM. The variable-length Image uses serialization for Native IPC, including when a memfd carries the bytes. This does not measure a fixed IDL loan.
 - **Timing** — Linux monotonic timestamps immediately before publish and at callback entry are joined by sequence after the trial. This includes scheduling and callback dispatch. Allocation and preparation affect CPU and missed slots but precede the timestamp. No echo or clock synchronization across hosts is involved.
 - **Load** — A fixed schedule starts after discovery. Discard the first second, measure four seconds, then allow 250 ms to drain. Count fully expired send slots as missed instead of sending catch-up bursts. Lost means published without a matching callback by shutdown. Late means received at or after the next scheduled slot. Late samples remain in latency statistics. Delivered Hz is unique deliveries divided by four seconds at this offered load. Saturation throughput requires a separate test.
+- **Transmit schedule** — The Linux sender waits on absolute monotonic deadlines and skips fully expired slots. The p99 transmit delay measures time from scheduled slot start to the publish call for all sent samples, including those subsequently lost. This includes preparation even in the fixed-image test. Each missed slot is classified when first observed. Busy means the slot had expired on entering the loop, Wake means it expired during the wait, and Prepare means it expired during allocation or filling. A single overrun can account for several slots. These phases do not identify the cause of a scheduling delay. Older binaries provide no phase information, so their misses appear as Unknown. Older fixed-image logs lack publish timestamps, so their transmit delay is unavailable.
 - **Statistics** — Each of five blocks runs the selected cases serially in shuffled order (Python seed 42). Use nearest-rank percentiles of unique deliveries per trial, then the median of each statistic across trials without trimming. Counts are summed. Each image trial has at most 120 observations, so p99 is sensitive to individual frames. The report shows trial p50 ranges. Individual p99s and minima are in the CSV. A failed trial aborts the run. The report checks all four conditions and run numbers per mode. Use matching `--runs` if changed.
 - **Resources** — Count process CPU time over the timed window across all threads and both endpoints, with 100% equal to one logical CPU. Take the median of three snapshots at 25%, 50% and 75% of the window, summing processes first. PSS apportions shared pages, summed RSS can count them twice and VmSize includes reservations. Endpoint tables exclude the driver and external services.
 - **Footprint** — Direct dependencies come from ELF DT_NEEDED. At the end of each timed window collect the union of mapped shared objects from both endpoints, including runtime plugins, the loader and system libraries. Count each resolved path once per mode across all trials. Report file bytes before and after GNU strip --strip-unneeded on temporary copies. Totals include the executable once. They describe observed files, excluding headers, tools, unused plugins and other installation files.
@@ -237,3 +238,39 @@ source /opt/ros/humble/setup.bash
 RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
   ./benchmarks/latency/bin/lat_ros2
 ```
+
+### Local dispatch microbenchmark
+
+From the repository root, build the standalone C++17 test with the same compiler and flags for both revisions.
+
+```bash
+c++ -std=c++17 -O3 -DNDEBUG -pthread -Ilwrcl/common/include \
+  test/src/benchmark_inprocess.cpp -o /tmp/lwrcl-inprocess
+/tmp/lwrcl-inprocess
+```
+
+Each cycle publishes a shared integer to a depth-one queue per reader and dispatches callbacks on the same thread. The idle case polls empty queues. After 2,000 warm-up cycles the test checks callback totals and reports median elapsed and process CPU time across seven batches of 30,000 cycles, plus average scalar `operator new` calls per cycle. The measurements cover local dispatch only. They exclude payload construction, serialization and interprocess transport. Compare runs on the same host under similar load.
+
+On Linux the default benchmark polls synchronously. To include eventfd notifications, compile a second binary with `-DLWRCL_BENCHMARK_EVENTFD`. It obtains the wait descriptor before the first publish. This measures the notification cost after a wait set becomes active, without blocking the benchmark thread.
+
+### Executor snapshot benchmark
+
+```bash
+c++ -std=c++17 -O3 -DNDEBUG -pthread -Ilwrcl/common/include \
+  test/src/benchmark_executor_snapshot.cpp -o /tmp/lwrcl-executor-snapshot
+/tmp/lwrcl-executor-snapshot
+```
+
+The test scans a stable list of 1 to 256 mock nodes. Each pass sums one integer per node and the test checks the final total. It reports process CPU time and scalar allocations per pass over 100,000 passes after one warm-up pass. For more than eight nodes the first pass builds a shared snapshot. Membership changes invalidate it, so graphs that add or remove nodes frequently also pay the rebuild cost.
+
+The `entities` rows measure a separate scan of a node's subscriptions or timers. Each scan holds a reference to an immutable list and visits the most recently registered entity first. The first registration after a scan copies the existing list. Subsequent registrations before the next scan append directly. Registration costs are excluded from these rows.
+
+### Native Unix datagram benchmark (Linux)
+
+```bash
+c++ -std=c++17 -O3 -DNDEBUG -pthread -Ilwrcl/common/include \
+  test/src/benchmark_native_datagram.cpp -o /tmp/lwrcl-datagram
+/tmp/lwrcl-datagram
+```
+
+Two contexts in one process exchange a scalar, a 4,096-byte string and a 20,000-byte byte vector over Unix datagram sockets. Each cycle publishes one prebuilt sample, polls once and verifies the callback payload. The benchmark warms up for 500 cycles and reports median process CPU time over seven batches of 5,000 cycles plus mean scalar allocations for publishing alone and for the complete cycle. It excludes cross-process scheduling and network latency.

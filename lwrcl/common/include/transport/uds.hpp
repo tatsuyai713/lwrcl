@@ -145,7 +145,7 @@ namespace lwrcl::native
     }
     ~Receiver() { unlink(path_.c_str()); }
 
-    bool receive(Packet &packet, bool share_inline = false)
+    bool receive(Packet &packet, bool share_inline = false, bool allow_unaligned = false)
     {
       if (scratch_.use_count() != 1) scratch_.reset(new uint8_t[packet_limit], std::default_delete<uint8_t[]>());
       iovec data{scratch_.get(), packet_limit};
@@ -207,13 +207,13 @@ namespace lwrcl::native
           end -= size;
           if (share_inline)
           {
-            // Alias the receive storage for IDL decoding. An outstanding
+            // Alias the receive storage for immediate decoding. An outstanding
             // reference prevents reuse even if the decoder retains a handle.
             auto *bytes = scratch_.get() + end;
             // CDR reads 16/32-bit fields through typed pointers. The wire key
             // has variable length, so realign only packets that need it.
             packet.metadata.assign(scratch_.get() + header_size, bytes);
-            if (end % alignof(uint32_t))
+            if (!allow_unaligned && end % alignof(uint32_t))
             {
               std::memmove(scratch_.get(), bytes, size);
               bytes = scratch_.get();

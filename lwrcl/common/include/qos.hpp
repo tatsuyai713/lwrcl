@@ -4,48 +4,65 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <stdexcept>
 #include <string>
 
 #include "clock_time_duration.hpp"
 
-// Custom QoS history policy enumeration
+#if !defined(RMW__EVENTS_STATUSES__EVENTS_STATUSES_H_) && !defined(LWRCL_RMW_EVENT_STATUSES_DEFINED)
+typedef enum rmw_qos_policy_kind_e
+{
+  RMW_QOS_POLICY_INVALID = 1 << 0,
+  RMW_QOS_POLICY_DURABILITY = 1 << 1,
+  RMW_QOS_POLICY_DEADLINE = 1 << 2,
+  RMW_QOS_POLICY_LIVELINESS = 1 << 3,
+  RMW_QOS_POLICY_RELIABILITY = 1 << 4,
+  RMW_QOS_POLICY_HISTORY = 1 << 5,
+  RMW_QOS_POLICY_LIFESPAN = 1 << 6,
+  RMW_QOS_POLICY_DEPTH = 1 << 7,
+  RMW_QOS_POLICY_LIVELINESS_LEASE_DURATION = 1 << 8,
+  RMW_QOS_POLICY_AVOID_ROS_NAMESPACE_CONVENTIONS = 1 << 9,
+} rmw_qos_policy_kind_t;
+#endif
+
+// Match rmw/types.h. Values cross the API boundary in profiles and QoS events.
 enum class RMWQoSHistoryPolicy
 {
-  KEEP_LAST,
-  KEEP_ALL,
-  SYSTEM_DEFAULT,
-  UNKNOWN
+  SYSTEM_DEFAULT = 0,
+  KEEP_LAST = 1,
+  KEEP_ALL = 2,
+  UNKNOWN = 3
 };
 
 // Custom QoS reliability policy enumeration
 enum class RMWQoSReliabilityPolicy
 {
-  BEST_EFFORT,
-  RELIABLE,
-  SYSTEM_DEFAULT,
-  BEST_AVAILABLE,
-  UNKNOWN
+  SYSTEM_DEFAULT = 0,
+  RELIABLE = 1,
+  BEST_EFFORT = 2,
+  UNKNOWN = 3,
+  BEST_AVAILABLE = 4
 };
 
 // Custom QoS durability policy enumeration
 enum class RMWQoSDurabilityPolicy
 {
-  VOLATILE,
-  TRANSIENT_LOCAL,
-  SYSTEM_DEFAULT,
-  BEST_AVAILABLE,
-  UNKNOWN
+  SYSTEM_DEFAULT = 0,
+  TRANSIENT_LOCAL = 1,
+  VOLATILE = 2,
+  UNKNOWN = 3,
+  BEST_AVAILABLE = 4
 };
 
 // Custom QoS liveliness policy enumeration
 enum class RMWQoSLivelinessPolicy
 {
-  AUTOMATIC,
-  MANUAL_BY_TOPIC,
-  SYSTEM_DEFAULT,
-  BEST_AVAILABLE,
-  UNKNOWN
+  SYSTEM_DEFAULT = 0,
+  AUTOMATIC = 1,
+  MANUAL_BY_TOPIC = 3,
+  UNKNOWN = 4,
+  BEST_AVAILABLE = 5
 };
 
 // Duration structure for QoS settings (deadline, lifespan, liveliness_lease_duration)
@@ -54,27 +71,15 @@ struct RMWDuration
   int64_t sec = 0;
   uint32_t nsec = 0;
 
-  static constexpr int64_t INFINITE_SEC = 0x7FFFFFFF;
-  static constexpr uint32_t INFINITE_NSEC = 0xFFFFFFFF;
+  static constexpr int64_t INFINITE_SEC = INT64_MAX / 1000000000LL;
+  static constexpr uint32_t INFINITE_NSEC = INT64_MAX % 1000000000LL;
 
   RMWDuration() = default;
   RMWDuration(int64_t s, uint32_t ns) : sec(s), nsec(ns) {}
 
   template <typename Rep, typename Period>
   explicit RMWDuration(const std::chrono::duration<Rep, Period> &duration)
-  {
-    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count();
-    if (ns <= 0)
-    {
-      sec = 0;
-      nsec = 0;
-    }
-    else
-    {
-      sec = ns / 1000000000LL;
-      nsec = static_cast<uint32_t>(ns % 1000000000LL);
-    }
-  }
+      : RMWDuration(lwrcl::Duration(duration)) {}
 
   explicit RMWDuration(const lwrcl::Duration &duration)
   {
@@ -111,12 +116,24 @@ struct RMWDuration
     return !(*this == other);
   }
 
-  // As rclcpp::Duration (rclcpp's QoS getters return one): an infinite duration is
-  // Duration::max(), like rclcpp::Duration::from_rmw_time(RMW_DURATION_INFINITE).
+  // rmw defines infinity as the largest signed nanosecond count.
   int64_t nanoseconds() const
   {
-    if (is_infinite() || sec >= 9223372036LL) return INT64_MAX;
-    return sec * 1000000000LL + static_cast<int64_t>(nsec);
+    if (is_infinite()) return INT64_MAX;
+    constexpr int64_t scale = 1000000000LL;
+    // Normalize first, including non-canonical nsec values, without overflowing sec.
+    if (sec > INT64_MAX / scale) return INT64_MAX;
+    const int64_t seconds = sec + nsec / scale;
+    const int64_t remainder = nsec % scale;
+    if (seconds > INT64_MAX / scale) return INT64_MAX;
+    if (seconds < INT64_MIN / scale)
+    {
+      if (seconds < INT64_MIN / scale - 1) return INT64_MIN;
+      const int64_t offset = remainder - (scale + INT64_MIN % scale);
+      return offset < 0 ? INT64_MIN : INT64_MIN + offset;
+    }
+    if (seconds == INT64_MAX / scale && remainder > INT64_MAX % scale) return INT64_MAX;
+    return seconds * scale + remainder;
   }
   double seconds() const { return static_cast<double>(nanoseconds()) * 1e-9; }
   operator lwrcl::Duration() const { return lwrcl::Duration(nanoseconds()); } // NOLINT implicit
@@ -151,10 +168,10 @@ struct RMWQoSProfile
         history(RMWQoSHistoryPolicy::KEEP_LAST),
         reliability(RMWQoSReliabilityPolicy::RELIABLE),
         durability(RMWQoSDurabilityPolicy::VOLATILE),
-        liveliness(RMWQoSLivelinessPolicy::AUTOMATIC),
-        deadline(RMWDuration::infinite()),
-        lifespan(RMWDuration::infinite()),
-        liveliness_lease_duration(RMWDuration::infinite()),
+        liveliness(RMWQoSLivelinessPolicy::SYSTEM_DEFAULT),
+        deadline(),
+        lifespan(),
+        liveliness_lease_duration(),
         avoid_ros_namespace_conventions(false)
   {
   }
@@ -168,10 +185,10 @@ struct RMWQoSProfile
         history(history),
         reliability(reliability),
         durability(durability),
-        liveliness(RMWQoSLivelinessPolicy::AUTOMATIC),
-        deadline(RMWDuration::infinite()),
-        lifespan(RMWDuration::infinite()),
-        liveliness_lease_duration(RMWDuration::infinite()),
+        liveliness(RMWQoSLivelinessPolicy::SYSTEM_DEFAULT),
+        deadline(),
+        lifespan(),
+        liveliness_lease_duration(),
         avoid_ros_namespace_conventions(false)
   {
   }
@@ -195,6 +212,15 @@ struct RMWQoSProfile
         liveliness_lease_duration(liveliness_lease_duration),
         avoid_ros_namespace_conventions(false)
   {
+  }
+
+  // Also accept positional initialization in rmw_qos_profile_t field order.
+  RMWQoSProfile(RMWQoSHistoryPolicy history, size_t depth, RMWQoSReliabilityPolicy reliability,
+                RMWQoSDurabilityPolicy durability, RMWDuration deadline, RMWDuration lifespan,
+                RMWQoSLivelinessPolicy liveliness, RMWDuration lease, bool avoid_namespace)
+      : RMWQoSProfile(depth, history, reliability, durability, liveliness, deadline, lifespan, lease)
+  {
+    avoid_ros_namespace_conventions = avoid_namespace;
   }
 
   RMWQoSProfile(const RMWQoSProfile &) = default;
@@ -233,31 +259,88 @@ struct RMWQoSProfile
   bool avoid_ros_namespace_conventions;
 };
 
+// RMW reserves one nanosecond below infinity for discovery-dependent durations.
+inline const RMWDuration RMW_QOS_DEADLINE_BEST_AVAILABLE(
+    RMWDuration::INFINITE_SEC, RMWDuration::INFINITE_NSEC - 1);
+inline const RMWDuration RMW_QOS_LIVELINESS_LEASE_DURATION_BEST_AVAILABLE = RMW_QOS_DEADLINE_BEST_AVAILABLE;
+inline const RMWQoSProfile rmw_qos_profile_best_available(
+    10, RMWQoSHistoryPolicy::KEEP_LAST, RMWQoSReliabilityPolicy::BEST_AVAILABLE, RMWQoSDurabilityPolicy::BEST_AVAILABLE,
+    RMWQoSLivelinessPolicy::BEST_AVAILABLE, RMW_QOS_DEADLINE_BEST_AVAILABLE, RMWDuration{},
+    RMW_QOS_LIVELINESS_LEASE_DURATION_BEST_AVAILABLE);
+inline const RMWQoSProfile rcl_qos_profile_rosout_default(
+    1000, RMWQoSHistoryPolicy::KEEP_LAST, RMWQoSReliabilityPolicy::RELIABLE, RMWQoSDurabilityPolicy::TRANSIENT_LOCAL,
+    RMWQoSLivelinessPolicy::SYSTEM_DEFAULT, RMWDuration{}, RMWDuration(10, 0), RMWDuration{});
+
 namespace lwrcl
 {
+
+  inline std::string qos_policy_name_from_kind(rmw_qos_policy_kind_t kind)
+  {
+    switch (kind)
+    {
+      case RMW_QOS_POLICY_DURABILITY: return "DURABILITY_QOS_POLICY";
+      case RMW_QOS_POLICY_DEADLINE: return "DEADLINE_QOS_POLICY";
+      case RMW_QOS_POLICY_LIVELINESS: return "LIVELINESS_QOS_POLICY";
+      case RMW_QOS_POLICY_RELIABILITY: return "RELIABILITY_QOS_POLICY";
+      case RMW_QOS_POLICY_HISTORY: return "HISTORY_QOS_POLICY";
+      case RMW_QOS_POLICY_LIFESPAN: return "LIFESPAN_QOS_POLICY";
+      default: return "INVALID_QOS_POLICY";
+    }
+  }
 
   class QoSInitialization
   {
   public:
-    QoSInitialization(RMWQoSHistoryPolicy history, size_t depth)
-        : history_(history), depth_(depth)
+    RMWQoSHistoryPolicy history_policy;
+    size_t depth;
+
+    // Keep the older LWRCL read accessors bound to this instance after a copy.
+    const RMWQoSHistoryPolicy &history_ = history_policy;
+    const size_t &depth_ = depth;
+
+    QoSInitialization(RMWQoSHistoryPolicy history, size_t depth, bool print_depth_warning = true)
+        : history_policy(history), depth(depth)
     {
+      if (print_depth_warning && history == RMWQoSHistoryPolicy::KEEP_LAST && depth == 0)
+        std::fputs("[WARN] KEEP_LAST depth 0 uses the system default queue depth.\n", stderr);
     }
 
-    QoSInitialization(const QoSInitialization &) = default;
-    QoSInitialization &operator=(const QoSInitialization &) = default;
-    QoSInitialization(QoSInitialization &&) = default;
-    QoSInitialization &operator=(QoSInitialization &&) = default;
-
-    ~QoSInitialization() = default;
+    QoSInitialization(const QoSInitialization &other) noexcept
+        : history_policy(other.history_policy), depth(other.depth) {}
+    QoSInitialization &operator=(const QoSInitialization &other) noexcept
+    {
+      history_policy = other.history_policy;
+      depth = other.depth;
+      return *this;
+    }
 
     static QoSInitialization from_rmw(const RMWQoSProfile &rmw_profile)
     {
-      return QoSInitialization(rmw_profile.history, rmw_profile.depth);
+      switch (rmw_profile.history)
+      {
+        case RMWQoSHistoryPolicy::KEEP_ALL:
+          return {RMWQoSHistoryPolicy::KEEP_ALL, 0};
+        case RMWQoSHistoryPolicy::SYSTEM_DEFAULT:
+          return {RMWQoSHistoryPolicy::KEEP_LAST, rmw_profile.depth, false};
+        case RMWQoSHistoryPolicy::UNKNOWN:
+        case RMWQoSHistoryPolicy::KEEP_LAST:
+          return {RMWQoSHistoryPolicy::KEEP_LAST, rmw_profile.depth};
+        default:
+          throw std::invalid_argument("Invalid RMW history policy");
+      }
     }
 
-    RMWQoSHistoryPolicy history_;
-    size_t depth_;
+  };
+
+  struct KeepLast : public QoSInitialization
+  {
+    explicit KeepLast(size_t depth, bool print_depth_warning = true)
+        : QoSInitialization(RMWQoSHistoryPolicy::KEEP_LAST, depth, print_depth_warning) {}
+  };
+
+  struct KeepAll : public QoSInitialization
+  {
+    KeepAll() : QoSInitialization(RMWQoSHistoryPolicy::KEEP_ALL, 0) {}
   };
 
   class QoS
@@ -265,10 +348,10 @@ namespace lwrcl
   public:
     enum class HistoryPolicy
     {
-      KEEP_LAST,
-      KEEP_ALL,
-      SYSTEM_DEFAULT,
-      UNKNOWN,
+      SYSTEM_DEFAULT = static_cast<int>(RMWQoSHistoryPolicy::SYSTEM_DEFAULT),
+      KEEP_LAST = static_cast<int>(RMWQoSHistoryPolicy::KEEP_LAST),
+      KEEP_ALL = static_cast<int>(RMWQoSHistoryPolicy::KEEP_ALL),
+      UNKNOWN = static_cast<int>(RMWQoSHistoryPolicy::UNKNOWN),
       KeepLast = KEEP_LAST,
       KeepAll = KEEP_ALL,
       SystemDefault = SYSTEM_DEFAULT,
@@ -277,11 +360,11 @@ namespace lwrcl
 
     enum class ReliabilityPolicy
     {
-      BEST_EFFORT,
-      RELIABLE,
-      SYSTEM_DEFAULT,
-      BEST_AVAILABLE,
-      UNKNOWN,
+      SYSTEM_DEFAULT = static_cast<int>(RMWQoSReliabilityPolicy::SYSTEM_DEFAULT),
+      RELIABLE = static_cast<int>(RMWQoSReliabilityPolicy::RELIABLE),
+      BEST_EFFORT = static_cast<int>(RMWQoSReliabilityPolicy::BEST_EFFORT),
+      UNKNOWN = static_cast<int>(RMWQoSReliabilityPolicy::UNKNOWN),
+      BEST_AVAILABLE = static_cast<int>(RMWQoSReliabilityPolicy::BEST_AVAILABLE),
       BestEffort = BEST_EFFORT,
       Reliable = RELIABLE,
       SystemDefault = SYSTEM_DEFAULT,
@@ -291,11 +374,11 @@ namespace lwrcl
 
     enum class DurabilityPolicy
     {
-      VOLATILE,
-      TRANSIENT_LOCAL,
-      SYSTEM_DEFAULT,
-      BEST_AVAILABLE,
-      UNKNOWN,
+      SYSTEM_DEFAULT = static_cast<int>(RMWQoSDurabilityPolicy::SYSTEM_DEFAULT),
+      TRANSIENT_LOCAL = static_cast<int>(RMWQoSDurabilityPolicy::TRANSIENT_LOCAL),
+      VOLATILE = static_cast<int>(RMWQoSDurabilityPolicy::VOLATILE),
+      UNKNOWN = static_cast<int>(RMWQoSDurabilityPolicy::UNKNOWN),
+      BEST_AVAILABLE = static_cast<int>(RMWQoSDurabilityPolicy::BEST_AVAILABLE),
       Volatile = VOLATILE,
       TransientLocal = TRANSIENT_LOCAL,
       SystemDefault = SYSTEM_DEFAULT,
@@ -305,11 +388,11 @@ namespace lwrcl
 
     enum class LivelinessPolicy
     {
-      AUTOMATIC,
-      MANUAL_BY_TOPIC,
-      SYSTEM_DEFAULT,
-      BEST_AVAILABLE,
-      UNKNOWN,
+      SYSTEM_DEFAULT = static_cast<int>(RMWQoSLivelinessPolicy::SYSTEM_DEFAULT),
+      AUTOMATIC = static_cast<int>(RMWQoSLivelinessPolicy::AUTOMATIC),
+      MANUAL_BY_TOPIC = static_cast<int>(RMWQoSLivelinessPolicy::MANUAL_BY_TOPIC),
+      UNKNOWN = static_cast<int>(RMWQoSLivelinessPolicy::UNKNOWN),
+      BEST_AVAILABLE = static_cast<int>(RMWQoSLivelinessPolicy::BEST_AVAILABLE),
       Automatic = AUTOMATIC,
       ManualByTopic = MANUAL_BY_TOPIC,
       SystemDefault = SYSTEM_DEFAULT,
@@ -318,58 +401,18 @@ namespace lwrcl
     };
 
     // As rclcpp, QoS(depth) is implicit ("create_publisher<T>(topic, 10)"); QoS() is LWRCL's KeepLast(10).
-    QoS(size_t depth = 10) // NOLINT implicit
-        : depth_(depth),
-          history_(HistoryPolicy::KEEP_LAST),
-          reliability_(ReliabilityPolicy::RELIABLE),
-          durability_(DurabilityPolicy::VOLATILE),
-          liveliness_(LivelinessPolicy::AUTOMATIC),
-          deadline_(RMWDuration::infinite()),
-          lifespan_(RMWDuration::infinite()),
-          liveliness_lease_duration_(RMWDuration::infinite()),
-          avoid_ros_namespace_conventions_(false)
+    QoS(size_t depth = 10) : QoS(KeepLast(depth)) {} // NOLINT implicit
+
+    explicit QoS(const QoSInitialization &init, const RMWQoSProfile &profile = RMWQoSProfile())
+        : profile_(profile)
     {
+      profile_.depth = init.depth;
+      profile_.history = init.history_policy;
     }
 
-    // Constructor from QoSInitialization (rclcpp compatible: QoS(KeepAll{}))
-    QoS(const QoSInitialization &qos_init)
-        : depth_(qos_init.depth_),
-          history_(from_rmw(qos_init.history_)),
-          reliability_(ReliabilityPolicy::RELIABLE),
-          durability_(DurabilityPolicy::VOLATILE),
-          liveliness_(LivelinessPolicy::AUTOMATIC),
-          deadline_(RMWDuration::infinite()),
-          lifespan_(RMWDuration::infinite()),
-          liveliness_lease_duration_(RMWDuration::infinite()),
-          avoid_ros_namespace_conventions_(false)
+    QoS(HistoryPolicy history, const RMWQoSProfile &profile) : profile_(profile)
     {
-    }
-
-    // Constructor with HistoryPolicy and custom profile
-    QoS(HistoryPolicy history, const RMWQoSProfile &custom_profile)
-        : depth_(custom_profile.depth),
-          history_(history),
-          reliability_(from_rmw(custom_profile.reliability)),
-          durability_(from_rmw(custom_profile.durability)),
-          liveliness_(from_rmw(custom_profile.liveliness)),
-          deadline_(custom_profile.deadline),
-          lifespan_(custom_profile.lifespan),
-          liveliness_lease_duration_(custom_profile.liveliness_lease_duration),
-          avoid_ros_namespace_conventions_(custom_profile.avoid_ros_namespace_conventions)
-    {
-    }
-
-    QoS(const QoSInitialization qos, const RMWQoSProfile &custom_profile)
-        : depth_(qos.depth_),
-          history_(from_rmw(qos.history_)),
-          reliability_(from_rmw(custom_profile.reliability)),
-          durability_(from_rmw(custom_profile.durability)),
-          liveliness_(from_rmw(custom_profile.liveliness)),
-          deadline_(custom_profile.deadline),
-          lifespan_(custom_profile.lifespan),
-          liveliness_lease_duration_(custom_profile.liveliness_lease_duration),
-          avoid_ros_namespace_conventions_(custom_profile.avoid_ros_namespace_conventions)
-    {
+      this->history(history);
     }
 
     QoS(const QoS &) = default;
@@ -382,71 +425,73 @@ namespace lwrcl
     // Set HistoryPolicy
     QoS &history(HistoryPolicy policy)
     {
-      history_ = policy;
+      profile_.history = static_cast<RMWQoSHistoryPolicy>(policy);
       return *this;
     }
 
     // Set HistoryPolicy to KEEP_LAST
     QoS &keep_last(size_t depth)
     {
-      history_ = HistoryPolicy::KEEP_LAST;
-      depth_ = depth;
+      const KeepLast init(depth);
+      profile_.history = init.history_policy;
+      profile_.depth = init.depth;
       return *this;
     }
 
     // Set HistoryPolicy to KEEP_ALL
     QoS &keep_all()
     {
-      history_ = HistoryPolicy::KEEP_ALL;
+      profile_.history = RMWQoSHistoryPolicy::KEEP_ALL;
+      profile_.depth = 0;
       return *this;
     }
 
     // Set ReliabilityPolicy
     QoS &reliability(ReliabilityPolicy policy)
     {
-      reliability_ = policy;
+      profile_.reliability = static_cast<RMWQoSReliabilityPolicy>(policy);
       return *this;
     }
 
     // Convenience: set RELIABLE (rclcpp compatible)
     QoS &reliable()
     {
-      reliability_ = ReliabilityPolicy::RELIABLE;
+      profile_.reliability = RMWQoSReliabilityPolicy::RELIABLE;
       return *this;
     }
 
     // Convenience: set BEST_EFFORT (rclcpp compatible)
     QoS &best_effort()
     {
-      reliability_ = ReliabilityPolicy::BEST_EFFORT;
+      profile_.reliability = RMWQoSReliabilityPolicy::BEST_EFFORT;
       return *this;
     }
 
     // Set DurabilityPolicy
     QoS &durability(DurabilityPolicy policy)
     {
-      durability_ = policy;
+      profile_.durability = static_cast<RMWQoSDurabilityPolicy>(policy);
       return *this;
     }
 
     // Convenience: set TRANSIENT_LOCAL (rclcpp compatible)
     QoS &transient_local()
     {
-      durability_ = DurabilityPolicy::TRANSIENT_LOCAL;
+      profile_.durability = RMWQoSDurabilityPolicy::TRANSIENT_LOCAL;
       return *this;
     }
 
     // Convenience: set VOLATILE (rclcpp compatible)
     QoS &durability_volatile()
     {
-      durability_ = DurabilityPolicy::VOLATILE;
+      profile_.durability = RMWQoSDurabilityPolicy::VOLATILE;
       return *this;
     }
 
     // Set LivelinessPolicy
     QoS &liveliness(LivelinessPolicy policy)
     {
-      liveliness_ = policy;
+      profile_.liveliness = static_cast<RMWQoSLivelinessPolicy>(policy);
       return *this;
     }
 
@@ -454,13 +499,13 @@ namespace lwrcl
     template <typename Rep, typename Period>
     QoS &deadline(const std::chrono::duration<Rep, Period> &deadline)
     {
-      deadline_ = RMWDuration(deadline);
+      profile_.deadline = Duration(deadline).to_rmw_time();
       return *this;
     }
 
     QoS &deadline(const Duration &deadline)
     {
-      deadline_ = RMWDuration(deadline);
+      profile_.deadline = deadline.to_rmw_time();
       return *this;
     }
 
@@ -468,13 +513,13 @@ namespace lwrcl
     template <typename Rep, typename Period>
     QoS &lifespan(const std::chrono::duration<Rep, Period> &lifespan)
     {
-      lifespan_ = RMWDuration(lifespan);
+      profile_.lifespan = Duration(lifespan).to_rmw_time();
       return *this;
     }
 
     QoS &lifespan(const Duration &lifespan)
     {
-      lifespan_ = RMWDuration(lifespan);
+      profile_.lifespan = lifespan.to_rmw_time();
       return *this;
     }
 
@@ -482,125 +527,88 @@ namespace lwrcl
     template <typename Rep, typename Period>
     QoS &liveliness_lease_duration(const std::chrono::duration<Rep, Period> &lease_duration)
     {
-      liveliness_lease_duration_ = RMWDuration(lease_duration);
+      profile_.liveliness_lease_duration = Duration(lease_duration).to_rmw_time();
       return *this;
     }
 
     QoS &liveliness_lease_duration(const Duration &lease_duration)
     {
-      liveliness_lease_duration_ = RMWDuration(lease_duration);
+      profile_.liveliness_lease_duration = lease_duration.to_rmw_time();
       return *this;
     }
 
     // rclcpp's overloads taking the rmw policy values and rmw_time_t.
-    QoS &history(RMWQoSHistoryPolicy policy) { history_ = from_rmw(policy); return *this; }
-    QoS &reliability(RMWQoSReliabilityPolicy policy) { reliability_ = from_rmw(policy); return *this; }
-    QoS &durability(RMWQoSDurabilityPolicy policy) { durability_ = from_rmw(policy); return *this; }
-    QoS &liveliness(RMWQoSLivelinessPolicy policy) { liveliness_ = from_rmw(policy); return *this; }
-    QoS &deadline(const RMWDuration &value) { deadline_ = value; return *this; }
-    QoS &lifespan(const RMWDuration &value) { lifespan_ = value; return *this; }
-    QoS &liveliness_lease_duration(const RMWDuration &value) { liveliness_lease_duration_ = value; return *this; }
+    QoS &history(RMWQoSHistoryPolicy policy) { profile_.history = policy; return *this; }
+    QoS &reliability(RMWQoSReliabilityPolicy policy) { profile_.reliability = policy; return *this; }
+    QoS &durability(RMWQoSDurabilityPolicy policy) { profile_.durability = policy; return *this; }
+    QoS &liveliness(RMWQoSLivelinessPolicy policy) { profile_.liveliness = policy; return *this; }
+    QoS &deadline(const RMWDuration &value) { profile_.deadline = value; return *this; }
+    QoS &lifespan(const RMWDuration &value) { profile_.lifespan = value; return *this; }
+    QoS &liveliness_lease_duration(const RMWDuration &value) { profile_.liveliness_lease_duration = value; return *this; }
+    QoS &reliability_best_available() { return reliability(ReliabilityPolicy::BestAvailable); }
+    QoS &durability_best_available() { return durability(DurabilityPolicy::BestAvailable); }
     QoS &reliable_reliability() { return reliable(); }
 
     QoS &avoid_ros_namespace_conventions(bool avoid)
     {
-      avoid_ros_namespace_conventions_ = avoid;
+      profile_.avoid_ros_namespace_conventions = avoid;
       return *this;
     }
 
     // rclcpp-compatible getters
-    size_t depth() const { return depth_; }
-    HistoryPolicy history() const { return history_; }
-    ReliabilityPolicy reliability() const { return reliability_; }
-    DurabilityPolicy durability() const { return durability_; }
-    LivelinessPolicy liveliness() const { return liveliness_; }
-    RMWDuration deadline() const { return deadline_; }
-    RMWDuration lifespan() const { return lifespan_; }
-    RMWDuration liveliness_lease_duration() const { return liveliness_lease_duration_; }
-    bool avoid_ros_namespace_conventions() const { return avoid_ros_namespace_conventions_; }
+    size_t depth() const { return profile_.depth; }
+    HistoryPolicy history() const { return static_cast<HistoryPolicy>(profile_.history); }
+    ReliabilityPolicy reliability() const { return static_cast<ReliabilityPolicy>(profile_.reliability); }
+    DurabilityPolicy durability() const { return static_cast<DurabilityPolicy>(profile_.durability); }
+    LivelinessPolicy liveliness() const { return static_cast<LivelinessPolicy>(profile_.liveliness); }
+    Duration deadline() const { return Duration::from_rmw_time(profile_.deadline); }
+    Duration lifespan() const { return Duration::from_rmw_time(profile_.lifespan); }
+    Duration liveliness_lease_duration() const { return Duration::from_rmw_time(profile_.liveliness_lease_duration); }
+    bool avoid_ros_namespace_conventions() const { return profile_.avoid_ros_namespace_conventions; }
 
-    // Existing lwrcl getters (preserved for backward compatibility)
-    size_t get_depth() const { return depth_; }
-    // These (used by the transports) resolve SYSTEM_DEFAULT / BEST_AVAILABLE / UNKNOWN to the value
-    // LWRCL uses for them: KEEP_LAST, RELIABLE, VOLATILE, AUTOMATIC.
-    HistoryPolicy get_history() const { return history_ == HistoryPolicy::KEEP_ALL ? history_ : HistoryPolicy::KEEP_LAST; }
+    // LWRCL transport getters resolve unspecified policies to usable backend values.
+    size_t get_depth() const
+    {
+      if (depth() || history() == HistoryPolicy::KEEP_ALL) return depth();
+      // SystemDefaultsQoS uses KEEP_LAST and the RMW depth sentinel (0).
+      return 10;
+    }
+    HistoryPolicy get_history() const
+    {
+      return history() == HistoryPolicy::KEEP_ALL ? history() : HistoryPolicy::KEEP_LAST;
+    }
     ReliabilityPolicy get_reliability() const
     {
-      return reliability_ == ReliabilityPolicy::BEST_EFFORT ? reliability_ : ReliabilityPolicy::RELIABLE;
+      return reliability() == ReliabilityPolicy::BEST_EFFORT ? reliability() : ReliabilityPolicy::RELIABLE;
     }
     DurabilityPolicy get_durability() const
     {
-      return durability_ == DurabilityPolicy::TRANSIENT_LOCAL ? durability_ : DurabilityPolicy::VOLATILE;
+      return durability() == DurabilityPolicy::TRANSIENT_LOCAL ? durability() : DurabilityPolicy::VOLATILE;
     }
     LivelinessPolicy get_liveliness() const
     {
-      return liveliness_ == LivelinessPolicy::MANUAL_BY_TOPIC ? liveliness_ : LivelinessPolicy::AUTOMATIC;
+      return liveliness() == LivelinessPolicy::MANUAL_BY_TOPIC ? liveliness() : LivelinessPolicy::AUTOMATIC;
     }
-    RMWDuration get_deadline() const { return deadline_; }
-    RMWDuration get_lifespan() const { return lifespan_; }
-    RMWDuration get_liveliness_lease_duration() const { return liveliness_lease_duration_; }
+    RMWDuration get_deadline() const { return transport_duration(profile_.deadline, true); }
+    RMWDuration get_lifespan() const { return transport_duration(profile_.lifespan); }
+    RMWDuration get_liveliness_lease_duration() const { return transport_duration(profile_.liveliness_lease_duration, true); }
 
-    // Convert to RMWQoSProfile
-    RMWQoSProfile to_rmw_qos_profile() const
-    {
-      RMWQoSProfile profile;
-      profile.depth = depth_;
+    RMWQoSProfile to_rmw_qos_profile() const { return profile_; }
+    RMWQoSProfile &get_rmw_qos_profile() { return profile_; }
+    const RMWQoSProfile &get_rmw_qos_profile() const { return profile_; }
 
-      profile.history = static_cast<RMWQoSHistoryPolicy>(static_cast<int>(history_));
-      profile.reliability = static_cast<RMWQoSReliabilityPolicy>(static_cast<int>(reliability_));
-      profile.durability = static_cast<RMWQoSDurabilityPolicy>(static_cast<int>(durability_));
-      profile.liveliness = static_cast<RMWQoSLivelinessPolicy>(static_cast<int>(liveliness_));
-
-      profile.deadline = deadline_;
-      profile.lifespan = lifespan_;
-      profile.liveliness_lease_duration = liveliness_lease_duration_;
-      profile.avoid_ros_namespace_conventions = avoid_ros_namespace_conventions_;
-
-      return profile;
-    }
-
-    RMWQoSProfile get_rmw_qos_profile() const
-    {
-      return to_rmw_qos_profile();
-    }
-
-    bool operator==(const QoS &other) const
-    {
-      return depth_ == other.depth_ &&
-             history_ == other.history_ &&
-             reliability_ == other.reliability_ &&
-             durability_ == other.durability_ &&
-             liveliness_ == other.liveliness_ &&
-             deadline_ == other.deadline_ &&
-             lifespan_ == other.lifespan_ &&
-             liveliness_lease_duration_ == other.liveliness_lease_duration_ &&
-             avoid_ros_namespace_conventions_ == other.avoid_ros_namespace_conventions_;
-    }
-
-    bool operator!=(const QoS &other) const
-    {
-      return !(*this == other);
-    }
+    bool operator==(const QoS &other) const { return profile_ == other.profile_; }
+    bool operator!=(const QoS &other) const { return !(*this == other); }
 
   private:
-    // The QoS and rmw enums list their values in the same order.
-    static HistoryPolicy from_rmw(RMWQoSHistoryPolicy v) { return static_cast<HistoryPolicy>(static_cast<int>(v)); }
-    static ReliabilityPolicy from_rmw(RMWQoSReliabilityPolicy v)
+    static RMWDuration transport_duration(RMWDuration value, bool supports_best_available = false)
     {
-      return static_cast<ReliabilityPolicy>(static_cast<int>(v));
+      if (value == RMWDuration{} || (supports_best_available && value == RMW_QOS_DEADLINE_BEST_AVAILABLE))
+        return RMWDuration::infinite();
+      return value;
     }
-    static DurabilityPolicy from_rmw(RMWQoSDurabilityPolicy v) { return static_cast<DurabilityPolicy>(static_cast<int>(v)); }
-    static LivelinessPolicy from_rmw(RMWQoSLivelinessPolicy v) { return static_cast<LivelinessPolicy>(static_cast<int>(v)); }
 
-    size_t depth_;
-    HistoryPolicy history_;
-    ReliabilityPolicy reliability_;
-    DurabilityPolicy durability_;
-    LivelinessPolicy liveliness_;
-    RMWDuration deadline_;
-    RMWDuration lifespan_;
-    RMWDuration liveliness_lease_duration_;
-    bool avoid_ros_namespace_conventions_;
+    RMWQoSProfile profile_;
   };
 
   using HistoryPolicy = QoS::HistoryPolicy;
@@ -627,15 +635,11 @@ namespace lwrcl
   class SystemDefaultsQoS : public QoS
   {
   public:
-    SystemDefaultsQoS() : QoS(10)
-    {
-      reliability(ReliabilityPolicy::RELIABLE);
-      durability(DurabilityPolicy::VOLATILE);
-    }
+    SystemDefaultsQoS() : SystemDefaultsQoS(KeepLast(0, false)) {}
     explicit SystemDefaultsQoS(const QoSInitialization &qos_init) : QoS(qos_init)
     {
-      reliability(ReliabilityPolicy::RELIABLE);
-      durability(DurabilityPolicy::VOLATILE);
+      reliability(ReliabilityPolicy::SYSTEM_DEFAULT);
+      durability(DurabilityPolicy::SYSTEM_DEFAULT);
     }
   };
 
@@ -730,18 +734,8 @@ namespace lwrcl
   class RosoutQoS : public QoS
   {
   public:
-    RosoutQoS() : QoS(1000)
-    {
-      reliability(ReliabilityPolicy::RELIABLE);
-      durability(DurabilityPolicy::TRANSIENT_LOCAL);
-      lifespan(std::chrono::seconds(10));
-    }
-    explicit RosoutQoS(const QoSInitialization &qos_init) : QoS(qos_init)
-    {
-      reliability(ReliabilityPolicy::RELIABLE);
-      durability(DurabilityPolicy::TRANSIENT_LOCAL);
-      lifespan(std::chrono::seconds(10));
-    }
+    explicit RosoutQoS(const QoSInitialization &init = QoSInitialization::from_rmw(rcl_qos_profile_rosout_default))
+        : QoS(init, rcl_qos_profile_rosout_default) {}
   };
 
   // rclcpp::BestAvailableQoS: keep last 10 and BEST_AVAILABLE reliability, durability and liveliness.
@@ -749,19 +743,35 @@ namespace lwrcl
   class BestAvailableQoS : public QoS
   {
   public:
-    BestAvailableQoS() : QoS(10)
-    {
-      reliability(ReliabilityPolicy::BEST_AVAILABLE);
-      durability(DurabilityPolicy::BEST_AVAILABLE);
-      liveliness(LivelinessPolicy::BEST_AVAILABLE);
-    }
-    explicit BestAvailableQoS(const QoSInitialization &qos_init) : QoS(qos_init)
-    {
-      reliability(ReliabilityPolicy::BEST_AVAILABLE);
-      durability(DurabilityPolicy::BEST_AVAILABLE);
-      liveliness(LivelinessPolicy::BEST_AVAILABLE);
-    }
+    explicit BestAvailableQoS(const QoSInitialization &init = QoSInitialization::from_rmw(rmw_qos_profile_best_available))
+        : QoS(init, rmw_qos_profile_best_available) {}
   };
+
+  namespace detail
+  {
+    // These DDS backends store finite seconds in int32_t. Check before
+    // registering a topic or creating a reader/writer, especially on Fast DDS.
+    inline void validate_dds_durations(const QoS &qos, bool publisher)
+    {
+      const auto check = [](RMWDuration duration, const char *policy) {
+        if (!duration.is_infinite() &&
+            (duration.sec < 0 || duration.sec > INT32_MAX || duration.nsec >= 1000000000u))
+          throw std::invalid_argument(std::string("Invalid DDS duration for ") + policy);
+      };
+      check(qos.get_deadline(), "deadline");
+      check(qos.get_liveliness_lease_duration(), "liveliness lease");
+      if (publisher) check(qos.get_lifespan(), "lifespan");
+    }
+
+    // DDS history depth is signed 32-bit. Validate before acquiring DDS entities.
+    inline int32_t dds_history_depth(const QoS &qos)
+    {
+      if (qos.get_history() == QoS::HistoryPolicy::KEEP_ALL) return 1;
+      const auto depth = qos.get_depth();
+      if (depth > INT32_MAX) throw std::invalid_argument("DDS history depth exceeds INT32_MAX");
+      return static_cast<int32_t>(depth);
+    }
+  } // namespace detail
 
   // rclcpp::qos_check_compatible() (rmw_qos_profile_check_compatible's rules).
   enum class QoSCompatibility
@@ -797,23 +807,26 @@ namespace lwrcl
       return v == E::SYSTEM_DEFAULT || v == E::UNKNOWN || v == E::BEST_AVAILABLE;
     };
     if (pr == R::BEST_EFFORT && sr == R::RELIABLE) error("Best effort publisher and reliable subscription");
+    else if (unknown(pr) && unknown(sr)) warn("Publisher and subscription reliability are unknown");
     else if (unknown(pr) && sr == R::RELIABLE) warn("Publisher reliability is unknown and subscription is reliable");
     else if (pr == R::BEST_EFFORT && unknown(sr)) warn("Subscription reliability is unknown and publisher is best effort");
     if (pd == D::VOLATILE && sd == D::TRANSIENT_LOCAL) error("Volatile publisher and transient local subscription");
+    else if (unknown(pd) && unknown(sd)) warn("Publisher and subscription durability are unknown");
     else if (unknown(pd) && sd == D::TRANSIENT_LOCAL)
       warn("Publisher durability is unknown and subscription is transient local");
     else if (pd == D::VOLATILE && unknown(sd)) warn("Subscription durability is unknown and publisher is volatile");
     auto finite = [](const RMWDuration &d) { return !d.is_infinite() && !(d.sec == 0 && d.nsec == 0); };
-    const auto pdl = publisher_qos.deadline(), sdl = subscription_qos.deadline();
+    const auto pdl = publisher_qos.get_deadline(), sdl = subscription_qos.get_deadline();
     if (finite(sdl) && !finite(pdl)) error("Subscription has a deadline, but publisher does not");
     else if (finite(sdl) && finite(pdl) && pdl.nanoseconds() > sdl.nanoseconds())
       error("Subscription deadline is less than publisher deadline");
     if (pl == L::AUTOMATIC && sl == L::MANUAL_BY_TOPIC)
       error("Publisher's liveliness is automatic and subscription's is manual by topic");
+    else if (unknown(pl) && unknown(sl)) warn("Publisher and subscription liveliness are unknown");
     else if (unknown(pl) && sl == L::MANUAL_BY_TOPIC)
       warn("Publisher's liveliness is unknown and subscription's is manual by topic");
     else if (pl == L::AUTOMATIC && unknown(sl)) warn("Subscription's liveliness is unknown and publisher's is automatic");
-    const auto plf = publisher_qos.liveliness_lease_duration(), slf = subscription_qos.liveliness_lease_duration();
+    const auto plf = publisher_qos.get_liveliness_lease_duration(), slf = subscription_qos.get_liveliness_lease_duration();
     if (finite(slf) && !finite(plf)) error("Subscription has a liveliness lease duration, but publisher does not");
     else if (finite(slf) && finite(plf) && plf.nanoseconds() > slf.nanoseconds())
       error("Subscription liveliness lease duration is less than publisher");
@@ -825,28 +838,6 @@ namespace lwrcl
   extern const RMWQoSProfile rmw_qos_profile_parameters;
   extern const RMWQoSProfile rmw_qos_profile_services_default;
   extern const RMWQoSProfile rmw_qos_profile_parameter_events;
-
-  // rclcpp-compatible KeepLast / KeepAll --------------------------------
-  // These are structs so that both QoS(KeepAll{}) and QoS(KeepAll()) work,
-  // matching rclcpp's API.
-  struct KeepLast
-  {
-    explicit KeepLast(size_t depth) : depth_(depth) {}
-    operator QoSInitialization() const // NOLINT implicit
-    {
-      return QoSInitialization(RMWQoSHistoryPolicy::KEEP_LAST, depth_);
-    }
-    size_t depth_;
-  };
-
-  struct KeepAll
-  {
-    KeepAll() = default;
-    operator QoSInitialization() const // NOLINT implicit
-    {
-      return QoSInitialization(RMWQoSHistoryPolicy::KEEP_ALL, 0);
-    }
-  };
 
 } // namespace lwrcl
 
@@ -892,9 +883,6 @@ inline const RMWQoSProfile rmw_qos_profile_system_default(
     RMW_QOS_POLICY_DEPTH_SYSTEM_DEFAULT, RMWQoSHistoryPolicy::SYSTEM_DEFAULT, RMWQoSReliabilityPolicy::SYSTEM_DEFAULT,
     RMWQoSDurabilityPolicy::SYSTEM_DEFAULT, RMWQoSLivelinessPolicy::SYSTEM_DEFAULT, RMWDuration(0, 0), RMWDuration(0, 0),
     RMWDuration(0, 0));
-inline const RMWQoSProfile rmw_qos_profile_best_available(
-    10, RMWQoSHistoryPolicy::KEEP_LAST, RMWQoSReliabilityPolicy::BEST_AVAILABLE, RMWQoSDurabilityPolicy::BEST_AVAILABLE,
-    RMWQoSLivelinessPolicy::BEST_AVAILABLE, RMWDuration(0, 0), RMWDuration(0, 0), RMWDuration(0, 0));
 inline const RMWQoSProfile rmw_qos_profile_unknown(
     0, RMWQoSHistoryPolicy::UNKNOWN, RMWQoSReliabilityPolicy::UNKNOWN, RMWQoSDurabilityPolicy::UNKNOWN,
     RMWQoSLivelinessPolicy::UNKNOWN, RMWDuration(0, 0), RMWDuration(0, 0), RMWDuration(0, 0));

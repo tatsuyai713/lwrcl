@@ -1,98 +1,129 @@
-    SingleThreadedExecutor::SingleThreadedExecutor() : stop_flag_(true) {}
-
-    SingleThreadedExecutor::~SingleThreadedExecutor()
+    MiddlewareExecutor::SpinScope::SpinScope(MiddlewareExecutor &owner) : executor(owner)
     {
-      cancel();
-      clear();
+      std::lock_guard<std::mutex> lock(executor.mutex_);
+      if (executor.spinning_) throw std::runtime_error("Executor is already spinning");
+      executor.spinning_ = true;
     }
 
-    void SingleThreadedExecutor::add_node(Node::SharedPtr node)
+    MiddlewareExecutor::SpinScope::~SpinScope()
     {
-      if (node == nullptr)
-      {
-        throw std::runtime_error("Error: Node pointer is null, cannot add to executor.");
-      }
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (std::find(nodes_.begin(), nodes_.end(), node) == nodes_.end())
-      {
-        nodes_.emplace_back(std::move(node));
-      }
+      // Consume cancellation once, even on exceptions. A request that races
+      // with startup is never overwritten by a separate stop-flag reset.
+      std::lock_guard<std::mutex> lock(executor.mutex_);
+      executor.cancel_requested_.store(false, std::memory_order_release);
+      executor.spinning_ = false;
     }
 
-    void SingleThreadedExecutor::remove_node(Node::SharedPtr node)
+    bool MiddlewareExecutor::is_spinning() const
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (node != nullptr)
-      {
-        nodes_.erase(std::remove(nodes_.begin(), nodes_.end(), node), nodes_.end());
-      }
+      return spinning_;
     }
 
-    void SingleThreadedExecutor::clear()
+    void MiddlewareExecutor::add_node(Node::SharedPtr node)
+    {
+      if (!node) throw std::runtime_error("Cannot add a null node to the executor");
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (std::find(nodes_.begin(), nodes_.end(), node) != nodes_.end()) return;
+      nodes_.push_back(std::move(node));
+      dispatch_cache_.reset();
+      generation_.fetch_add(1, std::memory_order_release);
+      changed_cv_.notify_all();
+    }
+
+    void MiddlewareExecutor::remove_node(Node::SharedPtr node)
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      for (auto &node : nodes_)
-      {
-        if (node != nullptr)
-        {
-          node->stop_spin();
-        }
-      }
-      nodes_.clear();
-      stop_flag_.store(true, std::memory_order_release);
+      auto it = std::find(nodes_.begin(), nodes_.end(), node);
+      if (it == nodes_.end()) return;
+      nodes_.erase(it);
+      dispatch_cache_.reset();
+      generation_.fetch_add(1, std::memory_order_release);
+      changed_cv_.notify_all();
     }
 
-    void SingleThreadedExecutor::cancel()
+    void MiddlewareExecutor::clear()
     {
-      cancel_requested_.store(true, std::memory_order_release);
-      stop_flag_.store(true, std::memory_order_release);
-      std::vector<Node::SharedPtr> snapshot;
+      Nodes removed;
       {
         std::lock_guard<std::mutex> lock(mutex_);
-        snapshot = nodes_;
+        removed.swap(nodes_);
+        dispatch_cache_.reset();
+        if (spinning_) cancel_requested_.store(true, std::memory_order_release);
+        generation_.fetch_add(1, std::memory_order_release);
       }
-      for (const auto &node : snapshot)
-      {
-        if (node != nullptr)
+      // A node destructor can wait for callbacks that also use this executor.
+      changed_cv_.notify_all();
+    }
+
+    void MiddlewareExecutor::cancel()
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      cancel_requested_.store(true, std::memory_order_release);
+      changed_cv_.notify_all();
+    }
+
+    MiddlewareExecutor::Nodes MiddlewareExecutor::snapshot(size_t &generation) const
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      generation = generation_.load(std::memory_order_acquire);
+      return nodes_;
+    }
+
+    bool MiddlewareExecutor::stopped() const
+    {
+      return global_stop_flag.load(std::memory_order_acquire) || cancel_requested_.load(std::memory_order_acquire);
+    }
+
+    bool MiddlewareExecutor::changed(size_t generation) const
+    {
+      return generation_.load(std::memory_order_acquire) != generation;
+    }
+
+    void MiddlewareExecutor::spin_some()
+    {
+      SpinScope guard(*this);
+      const auto generation = generation_.load(std::memory_order_acquire);
+      core::dispatch_nodes(mutex_, nodes_, dispatch_cache_, [&](const Node::SharedPtr &node) {
+        if (stopped() || node->closed_.load(std::memory_order_acquire)) return;
+        if (changed(generation))
         {
-          node->stop_spin();
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (std::find(nodes_.begin(), nodes_.end(), node) == nodes_.end()) return;
+        }
+        lwrcl::spin_some(node);
+      });
+    }
+
+    void MiddlewareExecutor::poll(const Nodes &nodes, size_t generation, size_t index, size_t stride)
+    {
+      while (!stopped() && !changed(generation))
+      {
+        bool open = false, did_work = false;
+        for (size_t i = index; i < nodes.size(); i += stride)
+        {
+          if (stopped() || changed(generation)) return;
+          if (nodes[i]->closed_.load(std::memory_order_acquire)) continue;
+          open = true;
+          if (nodes[i]->try_spin_some()) did_work = true;
+        }
+        if (!open) return;
+        if (!did_work)
+        {
+          std::unique_lock<std::mutex> lock(mutex_);
+          changed_cv_.wait_for(lock, std::chrono::milliseconds(1), [&] { return stopped() || changed(generation); });
         }
       }
     }
 
     void SingleThreadedExecutor::spin()
     {
-      if (cancel_requested_.exchange(false, std::memory_order_acq_rel))
+      SpinScope guard(*this);
+      while (!stopped())
       {
-        return;
+        size_t generation;
+        const auto nodes = snapshot(generation);
+        poll(nodes, generation, 0, 1);
+        if (!changed(generation)) return;
       }
-      stop_flag_.store(false, std::memory_order_release);
-      while (!global_stop_flag.load(std::memory_order_acquire) &&
-             !stop_flag_.load(std::memory_order_acquire))
-      {
-        bool did_work = false;
-        std::vector<Node::SharedPtr> nodes_snapshot;
-        {
-          std::lock_guard<std::mutex> lock(mutex_);
-          nodes_snapshot = nodes_;
-        }
-        for (const auto &node : nodes_snapshot)
-        {
-          if (node != nullptr && !node->closed_.load(std::memory_order_acquire))
-          {
-            if (node->try_spin_some()) did_work = true;
-          }
-        }
-        if (!did_work)
-        {
-          std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-      }
-    }
-
-    void SingleThreadedExecutor::spin_some()
-    {
-      core::dispatch_nodes(mutex_, nodes_, [](const Node::SharedPtr &node) {
-        if (node && !node->closed_.load(std::memory_order_acquire)) lwrcl::spin_some(node);
-      });
     }

@@ -202,7 +202,16 @@ Key methods:
 
 ## 4.6 WaitSet
 
-Type: `class WaitSet`
+The Native and Zenoh `rclcpp::WaitSet` variants accept subscriptions, guard conditions,
+timers and waitables. A guard condition, timer or waitable may be registered in only one
+wait set at a time. Removing it or destroying the wait set releases the registration.
+An empty wait set returns `WaitResultKind::Empty` immediately.
+
+The polling `lwrcl::WaitSet` in Fast DDS, Cyclone DDS, RTI and Native holds weak
+references to subscriptions. Keep a subscription
+handle alive while waiting. A wait set with no live subscriptions returns
+`WaitResultKind::Empty`. Registering the same subscription twice in one wait set or
+removing an unregistered subscription throws `std::runtime_error`.
 
 Key methods:
 
@@ -210,12 +219,14 @@ Key methods:
 - `wait()`
 - `wait(duration)`
 - `wait_for(std::chrono::nanoseconds)`
-- `get_subscriptions()`
+- `remove_subscription(sub)`, `prune_deleted_entities()`
+- `size_of_subscriptions()` counts registrations, including expired ones until pruned.
+- `get_subscriptions()` returns a snapshot by value.
 
 Related types:
 
 - `WaitResult`
-- `WaitResultKind` (`Ready`, `Timeout`, `Error`)
+- `WaitResultKind` (`Ready`, `Timeout`, `Empty`, `Error`)
 - `MessageInfo`
 
 ## 4.7 Service
@@ -228,14 +239,24 @@ Key behavior:
 - Receives request and publishes response
 - `stop()` terminates request subscription
 
+Keep the service handle returned by a Native `rclcpp::Node` alive while serving requests.
+Dropping the last handle removes its request reader. A callback already selected for
+dispatch can finish. The lower-level `lwrcl::native::Node` retains its own endpoints.
+
 ## 4.8 Client
 
 Type: `template <typename T> class Client`
 
 Key methods:
 
-- `SharedFuture async_send_request(SharedRequest request)` (a `std::shared_future`, so `get()` may
-  be called repeatedly; rclcpp's `FutureAndRequestId` allows one `get()`)
+- On Native and Zenoh, `async_send_request(request)` returns `FutureAndRequestId`.
+  Call `get()` once or use `share()` to obtain a shared future. Both support
+  `remove_pending_request` and `prune_pending_requests`. Native allows up to 32
+  outstanding requests per client. DDS and vSomeIP return a shared future.
+- Native clients and services created through the rclcpp facade use their assigned
+  callback group for reply and request dispatch. Keeping a handle after the transport
+  node dies does not keep the service discoverable. A pending future becomes ready with
+  a broken promise when the last reply reader releases its request state.
 - `async_send_request(request, callback)`; the callback gets the ready future. Native runs it on the
   node's spin thread; Zenoh runs it on the reply thread.
 - `wait_for_service(timeout)`, `service_is_ready()`
@@ -246,20 +267,33 @@ Key methods:
 `lwrcl::executors::SingleThreadedExecutor`:
 
 - `add_node`, `remove_node`, `spin`, `spin_some`, `cancel`, `clear`
-- Zenoh/Native also: constructor with `ExecutorOptions`, `spin_once`, `spin_all`,
-  `spin_until_future_complete(future, timeout)`; `spin_once(timeout)` and `spin_all(max_duration)`
-  ignore their argument and run one `spin_some()` (rclcpp waits up to the timeout)
+- Both executor types accept `ExecutorOptions` and expose a typed `SharedPtr` on desktop
+  backends. DDS, vSomeIP and Adaptive AUTOSAR accept the options for source compatibility
+  and use the process-wide context.
+- Zenoh and Native support `spin_until_future_complete(future, timeout)`,
+  `spin_once(timeout)` and `spin_all(max_duration)`. A zero timeout polls once. A negative
+  timeout waits indefinitely. `spin_once` runs at most one callback and rotates among
+  ready nodes, subscriptions and timers. `spin_all` repeats until idle or the time budget
+  expires. A zero budget allows unlimited time and a negative budget raises
+  `std::invalid_argument`. Neither call interrupts a running callback.
 
 `lwrcl::executors::MultiThreadedExecutor`:
 
-- `add_node`, `remove_node`, `spin`, `spin_some`, `cancel`, `clear`
-- `get_number_of_threads()`
-- Zenoh/Native also: `MultiThreadedExecutor(ExecutorOptions, threads)` and the members above
+- `add_node`, `remove_node`, `spin`, `spin_some`, `cancel`, `clear`, `get_number_of_threads()`
+- Zenoh and Native support `MultiThreadedExecutor(options, threads, yield_before_execute, timeout)`.
+  The thread count limits simultaneous workers across nodes. Idle waits are capped at 100 ms
+  to check for shutdown and changes to the executor.
 
-Callback groups (`CallbackGroupType::MutuallyExclusive` / `Reentrant`) are accepted by every
-factory and by `SubscriptionOptions::callback_group`. Each node's callbacks run one at a time, so a
-MutuallyExclusive group never runs two callbacks at once; a Reentrant group is also serialized
-(rclcpp may run it in parallel). Executors take nodes, not groups (`add_callback_group` is absent).
+On Fast DDS, Cyclone DDS, RTI and vSomeIP, `cancel()` ends a running spin without
+discarding the next one. Concurrent or recursive calls to spin the same executor throw
+`std::runtime_error`. The multithreaded executor uses one worker per node by default.
+An explicit smaller limit makes workers poll multiple nodes. This limit applies to
+executor workers. Middleware receive threads can run independently.
+
+Zenoh and Native support `add_callback_group` and `remove_callback_group`.
+The multithreaded executor can run Reentrant callbacks concurrently. Callbacks in the
+same MutuallyExclusive group run one at a time. Other backends may serialize callbacks
+across the whole node.
 
 ## 4.10 Timer and Time API
 
@@ -276,7 +310,10 @@ Time primitives:
   clock = RCL_ROS_TIME)`, `get_clock_type()`; `RCL_ROS_TIME`, `RCL_SYSTEM_TIME`, `RCL_STEADY_TIME`
 - `Duration` (`from_seconds`, `from_nanoseconds`, `to_chrono`, arithmetic, conversion to and from
   `builtin_interfaces::msg::Duration`), `Clock(rcl_clock_type_t)`
-- `Rate`, `WallRate`
+- `RateBase` exposes `sleep()`, `reset()`, `get_type()` and `is_steady()`. `Rate` uses a
+  system clock by default. `WallRate` derives from `Rate` and uses a steady clock.
+  `GenericRate<ChronoClock>` also implements `RateBase`. Rebuild applications and libraries
+  together when upgrading from the earlier class layout.
 
 ## 4.11 Parameter Types
 
@@ -301,10 +338,24 @@ Typed conversion API (as rclcpp, a wrong type throws `ParameterTypeException`):
 
 Core classes and types:
 
-- `QoSInitialization`
+- `QoSInitialization` exposes `history_policy` and `depth`. The legacy names `history_`
+  and `depth_` remain available for reading. QoS policy numbers now follow ROS 2 Jazzy.
+  Rebuild all consumers and migrate persisted numeric policy values using their old symbolic names.
 - `QoS`
 - `RMWQoSProfile`, `RMWDuration`
-- `KeepLast`, `KeepAll`
+- `KeepLast`, `KeepAll`. Integer queue depths use `size_t`. Fast DDS, Cyclone DDS and RTI
+  reject `KeepLast` depths above `INT32_MAX` before converting to DDS history settings.
+
+For applications that stored numeric policy values from the previous LWRCL enums,
+use the old value as the column and the policy type as the row. The cell gives the new
+Jazzy-compatible number. Symbolic settings need no conversion.
+
+| Policy | Old 0 | Old 1 | Old 2 | Old 3 | Old 4 |
+|---|---|---|---|---|---|
+| History | 1 | 2 | 0 | 3 | Unused |
+| Reliability | 2 | 1 | 0 | 4 | 3 |
+| Durability | 2 | 1 | 0 | 4 | 3 |
+| Liveliness | 1 | 3 | 0 | 5 | 4 |
 
 Preset QoS classes:
 
@@ -400,9 +451,21 @@ a publisher on the first change. Service clients do not need either setting.
 
 In `all` the lifecycle, component and action headers use the same
 node API. Fast DDS, Cyclone DDS and vsomeip have integration tests for these
-features and remote parameters between LWRCL nodes. The DDS request/reply
-transport uses FIFO order, without per-client wire correlation. Use one client
-per service. On vsomeip use separate nodes for client and server. Adaptive
+features and remote parameters between LWRCL nodes. Fast DDS pairs a reply with its request using the writer GUID and sequence
+number in DDS sample metadata. A deferred callback can answer requests in any
+order, including requests from different clients. A thrown callback leaves
+that request unanswered. Its header is retired and later requests can complete.
+Call `client->prune_pending_requests()` to abandon all outstanding Fast DDS
+requests after a timeout. Their futures report a broken promise. Late replies
+and replies without a matching identity are ignored. Update Fast DDS servers
+before clients because older servers do not supply the related identity.
+
+Cyclone DDS, RTI and the shared Adaptive AUTOSAR service implementation use FIFO
+order without per-client wire correlation. Use one client per service on those
+backends. A deferred callback must call `send_response()` for every request,
+including when the application encounters an error. A missing reply blocks later
+deferred responses because the transport preserves request order.
+On vsomeip use separate nodes for client and server. Adaptive
 AUTOSAR requires manifest entries for all endpoints. RTI DDS 7.7.0 passed individual tests for these features. The combined parameter service and event test exceeded the [evaluation license limits](../README.md#tests). The ROS 2 interop column below applies only to Zenoh.
 
 ### Zenoh and Native coverage
@@ -426,7 +489,7 @@ AUTOSAR requires manifest entries for all endpoints. RTI DDS 7.7.0 passed indivi
 | `rclcpp::exceptions::*` | yes | yes | n/a | |
 | Executors: callback groups on executors, parallel Reentrant groups, real `spin_once/spin_some/spin_all` timeouts, Static/Events executor names | yes | yes | n/a | Static and Events executors are aliases of SingleThreadedExecutor |
 | `rclcpp::WaitSet` family, GuardCondition | yes | yes | n/a | subscriptions polled every 1 ms; clients/services never ready |
-| Client `FutureAndRequestId` and variants, `remove_pending_request`, `prune_*`, deferred service responses | yes | yes | yes | services ignore callback groups |
+| Client `FutureAndRequestId` and variants, `remove_pending_request`, `prune_*`, deferred service responses | yes | yes | yes | Native dispatches requests and replies in their assigned callback groups. Zenoh services ignore callback groups. |
 | Generic publishers/subscriptions, SerializedMessage callbacks, `publish(SerializedMessage)` | yes | typed SerializedMessage only; generic throws | `ros2 topic echo/pub` | |
 | `wait_for_message` | yes | yes | n/a | polls `take()` every 1 ms |
 | QoS event callbacks, topic statistics, qos overriding options | accepted, never fire | same | n/a | |

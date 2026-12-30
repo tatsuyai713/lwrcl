@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -70,6 +71,24 @@ TEST_F(ExecutorFeaturesTest, MutuallyExclusiveGroupNeverOverlaps)
   EXPECT_EQ(max_overlap(rclcpp::CallbackGroupType::MutuallyExclusive), 1);
 }
 
+TEST_F(ExecutorFeaturesTest, SpinOnceRotatesAcrossAlwaysReadyTimers)
+{
+  auto node = rclcpp::Node::make_shared("spin_one_timer");
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  int a = 0, b = 0;
+  auto first = node->create_wall_timer(0ns, [&] { ++a; });
+  auto second = node->create_wall_timer(0ns, [&] { ++b; });
+  executor.spin_once(0ns);
+  EXPECT_EQ(a + b, 1);
+  executor.spin_once(0ns);
+  EXPECT_EQ(a, 1);
+  EXPECT_EQ(b, 1);
+  executor.spin_some();
+  EXPECT_EQ(a, 2);
+  EXPECT_EQ(b, 2);
+}
+
 TEST_F(ExecutorFeaturesTest, SpinOnceHonoursTimeout)
 {
   auto node = rclcpp::Node::make_shared("spin_once_node");
@@ -82,6 +101,106 @@ TEST_F(ExecutorFeaturesTest, SpinOnceHonoursTimeout)
   EXPECT_GE(elapsed, 80ms);
   EXPECT_LT(elapsed, 2s);
   EXPECT_FALSE(executor.is_spinning());
+}
+
+TEST_F(ExecutorFeaturesTest, ZeroTimeoutDispatchesReadyWork)
+{
+  struct DerivedNode : rclcpp::Node
+  {
+    DerivedNode() : Node("future_poll") {}
+  };
+  auto node = std::make_shared<DerivedNode>();
+  std::promise<void> first, second;
+  int calls = 0;
+  auto callback = [&] {
+    if (++calls == 1) first.set_value();
+    else if (calls == 2) second.set_value();
+  };
+  auto timer = node->create_wall_timer(0ns, callback);
+  auto other = node->create_wall_timer(0ns, callback);
+  EXPECT_EQ(rclcpp::spin_until_future_complete(node, first.get_future(), 0ns), rclcpp::FutureReturnCode::SUCCESS);
+  EXPECT_EQ(calls, 1);
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  EXPECT_EQ(executor.spin_until_future_complete(second.get_future(), 0ns), rclcpp::FutureReturnCode::SUCCESS);
+  EXPECT_EQ(calls, 2);
+  executor.remove_node(node);
+  rclcpp::Node::SharedPtr base = node;
+  std::promise<void> pending;
+  EXPECT_EQ(rclcpp::spin_until_future_complete(base, pending.get_future(), 0ns), rclcpp::FutureReturnCode::TIMEOUT);
+  EXPECT_EQ(calls, 3);
+}
+
+TEST_F(ExecutorFeaturesTest, CancelDuringSpinOnceDoesNotSkipNextSpin)
+{
+  auto node = rclcpp::Node::make_shared("cancel_once");
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  int calls = 0;
+  auto timer = node->create_wall_timer(0ns, [&] {
+    if (++calls == 1) executor.cancel();
+  });
+  executor.spin_once(0ns);
+  executor.spin_some();
+  EXPECT_EQ(calls, 2);
+}
+
+TEST_F(ExecutorFeaturesTest, ClearWhileSpinningSingleNode)
+{
+  auto node = rclcpp::Node::make_shared("clear_single");
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  int calls = 0;
+  auto timer = node->create_wall_timer(1ms, [&] {
+    ++calls;
+    executor.clear();
+  });
+  auto done = std::async(std::launch::async, [&] { executor.spin(); });
+  if (done.wait_for(2s) != std::future_status::ready)
+  {
+    node->shutdown();
+    ADD_FAILURE() << "spin() did not return after removing its last node";
+  }
+  done.get();
+  EXPECT_EQ(calls, 1);
+}
+
+TEST_F(ExecutorFeaturesTest, ClosedNodesDoNotRestartSpinLoops)
+{
+  auto a = rclcpp::Node::make_shared("closed_a");
+  auto b = rclcpp::Node::make_shared("closed_b");
+  rclcpp::executors::SingleThreadedExecutor single;
+  rclcpp::executors::MultiThreadedExecutor multi(rclcpp::ExecutorOptions(), 2);
+  single.add_node(a);
+  single.add_node(b);
+  a->shutdown();
+  b->shutdown();
+  auto check = [](auto &executor) {
+    auto done = std::async(std::launch::async, [&] { executor.spin(); });
+    EXPECT_EQ(done.wait_for(2s), std::future_status::ready);
+    executor.cancel();
+    done.get();
+  };
+  check(single);
+  single.clear();
+  multi.add_node(a);
+  check(multi);
+}
+
+TEST_F(ExecutorFeaturesTest, FreeTimerUsesManualCallbackGroup)
+{
+  auto node = rclcpp::Node::make_shared("manual_timer");
+  auto base = node->get_node_base_interface();
+  auto timers = node->get_node_timers_interface();
+  auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
+  int calls = 0;
+  auto timer = rclcpp::create_wall_timer(0ns, [&] { ++calls; }, group, base.get(), timers.get());
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.spin_node_some(base);
+  EXPECT_EQ(calls, 0);
+  executor.add_callback_group(group, base);
+  executor.spin_some();
+  EXPECT_EQ(calls, 1);
 }
 
 TEST_F(ExecutorFeaturesTest, WaitSetGuardCondition)
@@ -118,6 +237,8 @@ TEST_F(ExecutorFeaturesTest, ClientFutureAndRequestId)
   EXPECT_EQ(client->prune_pending_requests(), 0u);
 }
 
+// Native supports typed topics only.
+#ifndef LWRCL_NATIVE_RUNTIME
 TEST_F(ExecutorFeaturesTest, GenericTopics)
 {
   auto node = rclcpp::Node::make_shared("generic_node");
@@ -161,3 +282,27 @@ TEST_F(ExecutorFeaturesTest, GenericTopics)
   }
   EXPECT_TRUE(received);
 }
+#endif
+
+#ifdef LWRCL_NATIVE_RUNTIME
+TEST_F(ExecutorFeaturesTest, NativeServiceLifetimeAndShutdown)
+{
+  using SetBool = std_srvs::srv::SetBool;
+  auto node = rclcpp::Node::make_shared("rpc_lifetime");
+  auto client = node->create_client<SetBool>("controlled");
+  auto server = node->create_service<SetBool>("controlled",
+      [](std::shared_ptr<SetBool::Request>, std::shared_ptr<SetBool::Response>) {
+        ADD_FAILURE() << "callback ran after service removal";
+      });
+  ASSERT_TRUE(client->service_is_ready());
+  auto pending = client->async_send_request(std::make_shared<SetBool::Request>());
+  server.reset();
+  EXPECT_FALSE(client->service_is_ready());
+  rclcpp::spin_some(node);
+  EXPECT_TRUE(client->remove_pending_request(pending));
+  auto done = std::async(std::launch::async, [client] { return client->wait_for_service(5s); });
+  rclcpp::shutdown();
+  EXPECT_EQ(done.wait_for(1s), std::future_status::ready);
+  EXPECT_FALSE(done.get());
+}
+#endif

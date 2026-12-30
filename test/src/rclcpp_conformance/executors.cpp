@@ -20,17 +20,6 @@
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
-// add_callback_group() takes the node base interface in rclcpp; LWRCL takes the node.
-template <typename NodePtr>
-auto node_handle(const NodePtr &node)
-{
-#ifdef CONFORMANCE_REAL_RCLCPP
-  return node->get_node_base_interface();
-#else
-  return node;
-#endif
-}
-
 static bool contains(const std::vector<rclcpp::CallbackGroup::WeakPtr> &groups, const rclcpp::CallbackGroup::SharedPtr &g)
 {
   return std::any_of(groups.begin(), groups.end(), [&](const rclcpp::CallbackGroup::WeakPtr &w) { return w.lock() == g; });
@@ -81,8 +70,8 @@ int main(int argc, char **argv)
     rclcpp::executors::SingleThreadedExecutor other;
     CHECK_THROWS(other.add_node(node), std::runtime_error);
     auto all = executor->get_all_callback_groups();
-    CHECK(contains(all, node_handle(node)->get_default_callback_group()));
-    CHECK(contains(executor->get_automatically_added_callback_groups_from_nodes(), node_handle(node)->get_default_callback_group()));
+    CHECK(contains(all, node->get_node_base_interface()->get_default_callback_group()));
+    CHECK(contains(executor->get_automatically_added_callback_groups_from_nodes(), node->get_node_base_interface()->get_default_callback_group()));
     CHECK(executor->get_manually_added_callback_groups().empty());
     executor->remove_node(node);
     CHECK_THROWS(executor->remove_node(node), std::runtime_error);
@@ -201,10 +190,10 @@ int main(int argc, char **argv)
     CHECK(manual_ticks.load() == 0);  // never added to an executor: never runs
 
     rclcpp::executors::SingleThreadedExecutor group_executor;
-    group_executor.add_callback_group(manual, node_handle(node));
+    group_executor.add_callback_group(manual, node->get_node_base_interface());
     CHECK(contains(group_executor.get_manually_added_callback_groups(), manual));
     CHECK(manual->get_associated_with_executor_atomic().load());
-    CHECK_THROWS(node_executor.add_callback_group(manual, node_handle(node)), std::runtime_error);
+    CHECK_THROWS(node_executor.add_callback_group(manual, node->get_node_base_interface()), std::runtime_error);
     const int automatic_before = automatic_ticks.load();
     deadline = Clock::now() + 300ms;
     while (Clock::now() < deadline) group_executor.spin_once(20ms);
@@ -230,7 +219,7 @@ int main(int argc, char **argv)
     deadline = Clock::now() + 300ms;
     while (Clock::now() < deadline) node_executor.spin_once(20ms);
     CHECK(received.load() == 0);
-    group_executor.add_callback_group(sub_group, node_handle(node));
+    group_executor.add_callback_group(sub_group, node->get_node_base_interface());
     deadline = Clock::now() + 3s;
     while (received.load() == 0 && Clock::now() < deadline) group_executor.spin_once(20ms);
     CHECK(received.load() == 1);

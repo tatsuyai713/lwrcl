@@ -226,7 +226,7 @@ namespace lwrcl
     template <typename U = T, std::enable_if_t<!std::is_same<U, SerializedMessage>::value, int> = 0>
     void publish(const SerializedMessage &serialized) const
     {
-      const auto &raw = serialized.get_rcl_serialized_message();
+      const auto &raw = serialized.checked_buffer();
       if (native_)
       {
         auto message = std::make_unique<T>();
@@ -284,7 +284,9 @@ namespace lwrcl
         zenoh::ext::SessionExt::AdvancedPublisherOptions adv_opts;
         adv_opts.publisher_options = std::move(pub_opts);
         zenoh::ext::SessionExt::AdvancedPublisherOptions::CacheOptions cache;
-        cache.max_samples = qos.get_depth() > 0 ? qos.get_depth() : 1;
+        // KEEP_ALL has depth zero. Bound late-joiner storage like the in-process transport.
+        constexpr size_t keep_all_cache_limit = 100;
+        cache.max_samples = keep_all ? keep_all_cache_limit : (qos.get_depth() ? qos.get_depth() : 1);
         adv_opts.cache = cache;
         adv_opts.publisher_detection = true;
         zenoh::ZResult err = Z_OK;
@@ -318,32 +320,36 @@ namespace lwrcl
       else native_->publish(std::make_unique<T>(message));
     }
 
-    std::optional<zenoh_shm::Buffer> reserve_shm() const
+    static size_t wire_size(const T &message)
     {
-      if constexpr (zenoh_shm::fixed_size<T> && zenoh_shm::available)
+      if constexpr (zenoh_shm::fixed_size<T>)
       {
-        if (!fixed_cdr_size_)
-        {
-          // Fixed-size samples can be large (camera frames): keep the probe off the stack.
-          auto probe = std::make_unique<T>();
-          fixed_cdr_size_ = Serialization<T>::serialized_size(*probe);
-        }
-        return zenoh_shm::allocate(participant_->session(), fixed_cdr_size_);
+        // Only IDL types explicitly marked constant-size by TopicTraits.
+        // Function-local initialization also covers concurrent loan requests.
+        static const size_t size = Serialization<T>::serialized_size(message);
+        return size;
       }
+      else return Serialization<T>::serialized_size(message);
+    }
+
+    std::optional<zenoh_shm::Buffer> reserve_shm(const T &message) const
+    {
+      if constexpr (zenoh_shm::fixed_size<T> && zenoh_shm::available && zenoh_shm::sized<T>)
+        return zenoh_shm::allocate(participant_->session(), wire_size(message));
       return std::nullopt;
     }
 
     // Every sample whose size is known up front is serialized straight into
     // the session's shared memory, so peers on the same host map it instead of
     // receiving a copy. Remote peers still get it over the network as CDR.
-    void publish_impl(const T &message, std::optional<zenoh_shm::Buffer> shm = std::nullopt) const
+    void publish_impl(const T &message, [[maybe_unused]] std::optional<zenoh_shm::Buffer> shm = std::nullopt) const
     {
-      if constexpr (zenoh_shm::sized<T> && zenoh_shm::available)
+      if constexpr (zenoh_shm::sized<T> && (zenoh_shm::available || zenoh_shm::fixed_size<T>))
       {
-        const size_t size = Serialization<T>::serialized_size(message);
+        const size_t size = wire_size(message);
+#if defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API)
         if (shm && shm->len() != size) shm.reset();
         if (!shm) shm = zenoh_shm::allocate(participant_->session(), size);
-#if defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API)
         if (shm)
         {
           Serialization<T>::serialize_into(message, reinterpret_cast<char *>(shm->data()), size);
@@ -351,8 +357,12 @@ namespace lwrcl
           return;
         }
 #endif
+        // Reuse the sizing pass when a pool is disabled, unavailable or full.
+        std::vector<uint8_t> bytes(size);
+        if (size) Serialization<T>::serialize_into(message, reinterpret_cast<char *>(bytes.data()), size);
+        put(zenoh::Bytes(std::move(bytes)));
       }
-      put(zenoh::Bytes(Serialization<T>::serialize_to_vector(message)));
+      else put(zenoh::Bytes(Serialization<T>::serialize_to_vector(message)));
     }
 
     void put(zenoh::Bytes &&payload) const
@@ -485,7 +495,6 @@ namespace lwrcl
     uint32_t entity_id_;
     std::array<uint8_t, zenoh_compat::RMW_GID_SIZE> gid_{};
     mutable std::atomic<int64_t> seq_{0};
-    mutable size_t fixed_cdr_size_ = 0;
     std::shared_ptr<std::atomic<bool>> alive_;
     std::optional<zenoh::Publisher> pub_;
 #if defined(Z_FEATURE_UNSTABLE_API)
@@ -507,10 +516,15 @@ namespace lwrcl
         : publisher_(&publisher),
           publisher_weak_(publisher.weak_from_this()),
           native_(publisher.native_ ? publisher.native_->borrow() : nullptr),
-          message_(native_ ? &native_->get() : new T()),
-          is_valid_(true),
-          shm_(native_ ? std::nullopt : publisher.reserve_shm())
+          message_(native_ ? &native_->get() : nullptr),
+          is_valid_(true)
     {
+      if (!native_)
+      {
+        auto owned = std::make_unique<T>();
+        shm_ = publisher.reserve_shm(*owned);
+        message_ = owned.release();
+      }
     }
 
     LoanedMessage(LoanedMessage &&other) noexcept

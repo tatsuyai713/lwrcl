@@ -11,6 +11,7 @@
 #include <cstring>
 #include <deque>
 #include <forward_list>
+#include "core/entity_snapshot.hpp"
 #include <functional>
 #include <future>
 #include <iostream>
@@ -241,30 +242,45 @@ namespace lwrcl
     std::shared_ptr<Endpoint> lwrcl_registered_endpoint(core::EndpointKind kind, const std::string &name,
                                                         std::shared_ptr<Endpoint> endpoint)
     {
-      lwrcl_entity_owner().record_endpoint<T>(kind, name, endpoint);
+      auto &owner = lwrcl_entity_owner();
+      endpoint->bind_transport(owner.transport_, &lwrcl::ok);
+      owner.record_endpoint<T>(kind, name, endpoint);
       return endpoint;
     }
+    native::rpc::CallbackOptions lwrcl_rpc_options(CallbackGroup::SharedPtr group)
+    {
+      auto &owner = lwrcl_entity_owner();
+      if (group && !owner.lwrcl_has_callback_group(group))
+        throw std::invalid_argument("Callback group does not belong to this node");
+      group = owner.lwrcl_entity_group(group);
+      return {group, group ? group->lwrcl_callback_mutex() : owner.callback_mutex_};
+    }
+
     template <class T, class Callback, class... Args>
-    auto create_service(const std::string &name, Callback &&cb, Args &&...)
+    auto create_service(const std::string &name, Callback &&cb, Args &&...args)
     {
       using Request = typename T::Request;
       using Response = typename T::Response;
       using Fn = std::decay_t<Callback>;
       auto &owner = lwrcl_entity_owner();
+      const auto resolved = resolve(name, true);
+      const auto options = lwrcl_rpc_options(::lwrcl::detail::group_of(args...));
       if constexpr (std::is_invocable_v<Fn &, std::shared_ptr<Request>, std::shared_ptr<Response>>)
       {
-        return lwrcl_registered_endpoint<T>(core::EndpointKind::Service, resolve(name, true), owner.transport_->create_service<T>(resolve(name, true), std::forward<Callback>(cb)));
+        return lwrcl_registered_endpoint<T>(core::EndpointKind::Service, resolved,
+            owner.transport_->create_service<T>(resolved, std::forward<Callback>(cb), options));
       }
       else if constexpr (std::is_invocable_v<Fn &, std::shared_ptr<rmw_request_id_t>, std::shared_ptr<Request>>)
       {
         // rclcpp's deferred-response form: the response goes out with Service::send_response().
-        return lwrcl_registered_endpoint<T>(core::EndpointKind::Service, resolve(name, true), owner.transport_->create_deferred_service<T>(resolve(name, true),
+        return lwrcl_registered_endpoint<T>(core::EndpointKind::Service, resolved,
+            owner.transport_->create_deferred_service<T>(resolved,
             [fn = Fn(std::forward<Callback>(cb))](int64_t id, std::shared_ptr<Request> request) mutable {
               auto header = std::make_shared<rmw_request_id_t>();
               std::memset(header->writer_guid, 0, sizeof(header->writer_guid));
               header->sequence_number = id;
               fn(std::move(header), std::move(request));
-            }));
+            }, options));
       }
       else
       {
@@ -272,18 +288,22 @@ namespace lwrcl
         static_assert(std::is_invocable_v<Fn &, std::shared_ptr<rmw_request_id_t>, std::shared_ptr<Request>,
                                           std::shared_ptr<Response>>,
                       "Unsupported service callback signature");
-        return lwrcl_registered_endpoint<T>(core::EndpointKind::Service, resolve(name, true), owner.transport_->create_service<T>(resolve(name, true),
+        return lwrcl_registered_endpoint<T>(core::EndpointKind::Service, resolved,
+            owner.transport_->create_service<T>(resolved,
             [fn = Fn(std::forward<Callback>(cb))](std::shared_ptr<Request> request,
                                                   std::shared_ptr<Response> response) mutable {
               fn(std::make_shared<rmw_request_id_t>(), std::move(request), std::move(response));
-            }));
+            }, options));
       }
     }
 
     template <class T, class... Args>
-    auto create_client(const std::string &name, Args &&...)
+    auto create_client(const std::string &name, Args &&...args)
     {
-      return lwrcl_registered_endpoint<T>(core::EndpointKind::Client, resolve(name, true), lwrcl_entity_owner().transport_->create_client<T>(resolve(name, true)));
+      const auto resolved = resolve(name, true);
+      const auto options = lwrcl_rpc_options(::lwrcl::detail::group_of(args...));
+      return lwrcl_registered_endpoint<T>(core::EndpointKind::Client, resolved,
+          lwrcl_entity_owner().transport_->create_client<T>(resolved, options));
     }
     friend void lwrcl::spin(std::shared_ptr<Node> node);
     friend void lwrcl::spin_some(std::shared_ptr<Node> node);
@@ -312,6 +332,7 @@ namespace lwrcl
     std::atomic<bool> closed_{false};
     void stop_spin();
     bool try_spin_some();
+    bool try_spin_one();
     // Blocks up to timeout (no busy wait) until this node may have work: a message, a due timer,
     // a wakeup (stop_spin(), a new timer), shutdown. Used by the executors' spin_once().
     void wait_for_work(std::chrono::nanoseconds timeout);
@@ -338,8 +359,9 @@ namespace lwrcl
     Logger logger_{detail::node_logger_name(namespace_, name_)};
     NodeOptions node_options_;
     std::atomic<bool> stop_flag_{false};
+    std::atomic<size_t> next_entity_{0};
     std::atomic<uint64_t> entity_generation_{0};
-    std::forward_list<std::shared_ptr<ITimerBase>> timer_list_;
+    core::EntityList<ITimerBase> timer_list_;
     mutable std::mutex timer_list_mutex_;
     mutable std::mutex parameters_mutex_;
     Parameters parameters_;

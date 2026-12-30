@@ -1,7 +1,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/image.hpp"
 
-void myCallbackFunction(sensor_msgs::msg::Image::SharedPtr message, rclcpp::Node::SharedPtr node)
+void myCallbackFunction(sensor_msgs::msg::Image::SharedPtr message, rclcpp::Logger logger)
 {
   if (message == nullptr)
   {
@@ -9,12 +9,11 @@ void myCallbackFunction(sensor_msgs::msg::Image::SharedPtr message, rclcpp::Node
     return;
   }
   // Print the received image data
-  RCLCPP_WARN(node->get_logger(), "Received Image data: Width: %d, Height: %d, Encoding: %s", message->width, message->height, message->encoding.c_str());
+  RCLCPP_INFO(logger, "Received Image data: Width: %u, Height: %u, Encoding: %s", message->width, message->height, message->encoding.c_str());
 }
 
-void myTimerFunction(sensor_msgs::msg::Image::SharedPtr my_message, rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_ptr)
+void myTimerFunction(rclcpp::Clock::SharedPtr clock, uint8_t data_value, rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_ptr)
 {
-  static int data_value = 0;
   if (publisher_ptr == nullptr)
   {
     std::cerr << "Error: Invalid publisher pointer." << std::endl;
@@ -22,22 +21,22 @@ void myTimerFunction(sensor_msgs::msg::Image::SharedPtr my_message, rclcpp::Publ
   }
 
   // Simulate sending data periodically
-  my_message->header.stamp.sec = data_value;
-  my_message->header.stamp.nanosec = data_value;
+  auto my_message = std::make_shared<sensor_msgs::msg::Image>();
+  my_message->header.stamp = clock->now();
   my_message->header.frame_id = "TEST";
-  my_message->height = 100;
-  my_message->width = 200;
-  my_message->encoding = "H265";
+  // Keep the serialized image below the 2048-byte zenoh-pico frame limit.
+  my_message->height = 32;
+  my_message->width = 32;
+  my_message->encoding = "mono8";
   my_message->is_bigendian = false;
-  my_message->step = 1;
-  my_message->data = {0, 0, 0, 0, 0, 0};
+  my_message->step = my_message->width;
+  my_message->data.assign(my_message->step * my_message->height, data_value);
 
   std::cout << "Publishing Image data: Sec: " << my_message->header.stamp.sec << ", Nsec: " << my_message->header.stamp.nanosec << std::endl;
   std::cout << "Height: " << my_message->height << ", Width: " << my_message->width << ", Encoding: " << my_message->encoding << std::endl;
 
   // Publish the message
   publisher_ptr->publish(my_message);
-  data_value++;
 }
 
 int main(int argc, char *argv[])
@@ -56,16 +55,17 @@ int main(int argc, char *argv[])
   }
 
   // Create a subscription with default QoS settings
-  auto subscriber_ptr = node->create_subscription<sensor_msgs::msg::Image>("TESTTopic1", 10, std::bind(myCallbackFunction, std::placeholders::_1, node));
+  auto subscriber_ptr = node->create_subscription<sensor_msgs::msg::Image>("TESTTopic1", 10, std::bind(myCallbackFunction, std::placeholders::_1, node->get_logger()));
   if (subscriber_ptr == nullptr)
   {
     std::cerr << "Error: Failed to create a subscription." << std::endl;
     return 1;
   }
 
-  sensor_msgs::msg::Image::SharedPtr pub_message = std::make_shared<sensor_msgs::msg::Image>();
-  auto timer_ptr = node->create_wall_timer(std::chrono::milliseconds(100), [&pub_message, publisher_ptr]()
-                                           { myTimerFunction(pub_message, publisher_ptr); });
+  auto timer_ptr = node->create_wall_timer(std::chrono::milliseconds(100),
+      [clock = node->get_clock(), publisher_ptr, value = uint8_t{0}]() mutable {
+        myTimerFunction(clock, value++, publisher_ptr);
+      });
 
   if (timer_ptr == nullptr)
   {

@@ -65,3 +65,50 @@ TEST_F(SerializationTest, SerializeDeserializeString) {
   lwrcl::Serialization<std_msgs::msg::String>::deserialize_message(&serialized, &deserialized);
   EXPECT_EQ(deserialized.data, "serialize_me");
 }
+
+TEST_F(SerializationTest, RejectsInvalidLengthBeforeDecoding) {
+  lwrcl::SerializedMessage serialized(8);
+  serialized.get_rcl_serialized_message().length = 9;
+  std_msgs::msg::String out;
+  EXPECT_THROW(lwrcl::Serialization<std_msgs::msg::String>::deserialize_message(&serialized, &out),
+               std::invalid_argument);
+}
+
+#if defined(LWRCL_NATIVE_RUNTIME) || defined(LWRCL_BACKEND_CYCLONEDDS) || defined(LWRCL_BACKEND_ZENOH) || \
+    defined(LWRCL_BACKEND_VSOMEIP) || defined(LWRCL_BACKEND_ADAPTIVE_AUTOSAR)
+TEST_F(SerializationTest, RejectsMissingPayloadAndUnsupportedEncapsulation) {
+  using Codec = lwrcl::Serialization<std_msgs::msg::String>;
+  std_msgs::msg::String msg;
+  msg.data = "unchanged";
+  lwrcl::SerializedMessage serialized;
+  Codec::serialize_message(&msg, &serialized);
+  auto &raw = serialized.get_rcl_serialized_message();
+  const auto length = raw.length;
+  raw.length = 4;
+  EXPECT_THROW(Codec::deserialize_message(&serialized, &msg), std::runtime_error);
+  EXPECT_EQ(msg.data, "unchanged");
+  raw.length = length;
+  raw.buffer[0] = 1;
+  EXPECT_THROW(Codec::deserialize_message(&serialized, &msg), std::runtime_error);
+  EXPECT_EQ(msg.data, "unchanged");
+}
+#endif
+
+TEST_F(SerializationTest, RejectsModifiedStorageBeforeEncoding) {
+  using Codec = lwrcl::Serialization<std_msgs::msg::String>;
+  std_msgs::msg::String msg;
+  msg.data = "hello";
+  lwrcl::SerializedMessage serialized(128);
+  auto &raw = serialized.get_rcl_serialized_message();
+  auto *base = raw.buffer;
+  char external[128] = "unchanged";
+  raw.buffer = external;
+  EXPECT_THROW(Codec::serialize_message(&msg, &serialized), std::invalid_argument);
+  EXPECT_STREQ(external, "unchanged");
+  raw.buffer = base;
+  raw.capacity = 256;
+  EXPECT_THROW(Codec::serialize_message(&msg, &serialized), std::invalid_argument);
+  raw.capacity = 128;
+  EXPECT_NO_THROW(Codec::serialize_message(&msg, &serialized));
+  EXPECT_GT(serialized.size(), 0u);
+}

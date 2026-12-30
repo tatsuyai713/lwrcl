@@ -1,14 +1,13 @@
 #include "ROSTypeImagePubSubEdge.hpp"
+#include "../../common/image_filters.hpp"
 #include <iostream>
 #include <chrono>
-#include <yaml-cpp/yaml.h>
 
 ROSTypeImagePubSubEdge::ROSTypeImagePubSubEdge(uint16_t domain_number)
     : Node(domain_number), publish_topic_name_("default_topic"), subscribe_topic_name_("default_topic"), interval_ms_(1000)
 {
   counter_ = 0;
 
-  edge_msg_ = std::make_shared<sensor_msgs::msg::Image>();
   init();
 }
 
@@ -17,7 +16,6 @@ ROSTypeImagePubSubEdge::ROSTypeImagePubSubEdge(const std::string &node_name)
 {
   counter_ = 0;
 
-  edge_msg_ = std::make_shared<sensor_msgs::msg::Image>();
   init();
 }
 
@@ -26,7 +24,6 @@ ROSTypeImagePubSubEdge::ROSTypeImagePubSubEdge(std::shared_ptr<rclcpp::DomainPar
 {
   counter_ = 0;
 
-  edge_msg_ = std::make_shared<sensor_msgs::msg::Image>();
   init();
 }
 
@@ -35,7 +32,6 @@ ROSTypeImagePubSubEdge::ROSTypeImagePubSubEdge(std::shared_ptr<rclcpp::DomainPar
 {
   counter_ = 0;
 
-  edge_msg_ = std::make_shared<sensor_msgs::msg::Image>();
   init();
 }
 
@@ -89,19 +85,12 @@ void ROSTypeImagePubSubEdge::callbackSubscribe(sensor_msgs::msg::Image::SharedPt
     return;
   }
 
-  int width = message->width;
-  int height = message->height;
+  auto output = image_example::filter_image(*message, image_example::Filter::Edge);
+  if (!output)
+  {
+    RCLCPP_WARN_ONCE(this->get_logger(), "Skipping invalid or unsupported image (expected mono8)");
+    return;
+  }
 
-  cv::Mat gray_image(height, width, CV_8UC1, message->data.data());
-
-  cv::Mat edges;
-  cv::Canny(gray_image, edges, 50, 150);
-
-  edge_msg_->width = width;
-  edge_msg_->height = height;
-  edge_msg_->encoding = "mono8";
-  edge_msg_->step = edges.step;
-  edge_msg_->data = std::vector<uint8_t>(edges.data, edges.data + edges.total() * edges.elemSize());
-
-  publisher_ptr_->publish(edge_msg_);
+  publisher_ptr_->publish(output);
 }

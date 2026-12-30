@@ -55,7 +55,7 @@ namespace rclcpp
   inline FutureReturnCode spin_until_future_complete(
       std::shared_ptr<NodeT> node, const FutureT &future, const DurationT &timeout = std::chrono::nanoseconds(-1))
   {
-    return spin_until_future_complete(std::static_pointer_cast<Node>(node), future, timeout);
+    return ::lwrcl::spin_until_future_complete(std::static_pointer_cast<Node>(node), future, timeout);
   }
   namespace executors
   {
@@ -66,8 +66,16 @@ namespace rclcpp
         const DurationT &timeout = std::chrono::nanoseconds(-1))
     {
       executor.add_node(node);
-      const auto result = executor.spin_until_future_complete(
-          future, std::chrono::duration_cast<std::chrono::nanoseconds>(timeout));
+      FutureReturnCode result;
+      try
+      {
+        result = executor.spin_until_future_complete(future, timeout);
+      }
+      catch (...)
+      {
+        try { executor.remove_node(node); } catch (...) {}
+        throw;
+      }
       executor.remove_node(node);
       return result;
     }

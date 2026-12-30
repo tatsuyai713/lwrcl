@@ -1,3 +1,4 @@
+#include "core/entity_snapshot.hpp"
 #include "core/names.hpp"
 #include "core/executor.hpp"
 #include "lwrcl.hpp"
@@ -313,20 +314,8 @@ namespace lwrcl
 
   bool Node::try_spin_some()
   {
-    bool did_work = false;
-    std::vector<std::shared_ptr<ITimerBase>> timers;
-    {
-      std::lock_guard<std::mutex> lock(timer_list_mutex_);
-      for (auto &timer : timer_list_)
-      {
-        if (timer) timers.push_back(timer);
-      }
-    }
-    for (auto &timer : timers)
-    {
-      if (timer->execute_if_ready()) did_work = true;
-    }
-    return did_work;
+    return core::dispatch_entities(timer_list_mutex_, timer_list_,
+        [](ITimerBase &timer) { return timer.execute_if_ready(); });
   }
 
   void Node::spin_some() { try_spin_some(); }

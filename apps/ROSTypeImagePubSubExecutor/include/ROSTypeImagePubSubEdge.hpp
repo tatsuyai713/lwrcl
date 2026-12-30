@@ -1,8 +1,6 @@
 #ifndef ROSTYPEIMAGEPUBLSUBEDGE_H_
 #define ROSTYPEIMAGEPUBLSUBEDGE_H_
 
-#include <opencv2/imgproc.hpp>
-#include <opencv2/highgui.hpp>
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include <functional>
@@ -32,7 +30,6 @@ private:
   Subscription<sensor_msgs::msg::Image>::SharedPtr subscriber_ptr_;
   TimerBase::SharedPtr timer_ptr_;
   int counter_;
-  sensor_msgs::msg::Image::SharedPtr edge_msg_;
 };
 
 #endif /* ROSTYPEIMAGEPUBLSUBEDGE_H_ */

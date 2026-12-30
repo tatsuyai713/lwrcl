@@ -13,6 +13,7 @@ elif [ "$(uname -s)" = "Darwin" ]; then
 else
     JOBS=4
 fi
+JOBS="${CMAKE_BUILD_PARALLEL_LEVEL:-$JOBS}"
 BREW_PREFIX="$(brew --prefix 2>/dev/null || true)"
 # The Cyclone IDL umbrella generator uses GNU sed addresses and in-place edits.
 if [[ -n "$BREW_PREFIX" && -x "$BREW_PREFIX/opt/gnu-sed/libexec/gnubin/sed" ]]; then
@@ -45,6 +46,19 @@ cmake_install() {
         sudo cmake --install "$build_dir" --prefix "$prefix"
     fi
 }
+
+# An idlc installation can provide the C compiler without the C++ plugin.
+# Check the generated header too: some idlc versions report success without one.
+check_idlcxx() (
+    local compiler="$1" work
+    work="$(mktemp -d "${TMPDIR:-/tmp}/lwrcl-idlc.XXXXXXXX")" || exit 1
+    trap 'rm -rf "$work"' EXIT
+    printf '%s\n' 'module lwrcl_probe { @final struct Sample { long value; }; };' > "$work/Probe.idl"
+    if ! (cd "$work" && "$compiler" -l cxx -fcase-sensitive Probe.idl) || [ ! -s "$work/Probe.hpp" ]; then
+        echo "Cannot generate C++ headers with $compiler. Check the Cyclone DDS C++ idlc plugin (libcycloneddsidlcxx) and its library path." >&2
+        exit 1
+    fi
+)
 
 resolve_fastddsgen() {
     local configured="${FASTDDS_GEN_BIN:-${FASTDDS_GEN_PREFIX:-}}"
@@ -292,7 +306,18 @@ if [ "$BACKEND" = "fastdds" ]; then
         echo "Checked: ${FASTDDS_GEN_PREFIX:-/opt/fast-dds-gen}/bin/fastddsgen, /opt/fast-dds-gen/bin/fastddsgen, and PATH."
         exit 1
     fi
-    export PATH="$(dirname "${FASTDDSGEN_EXECUTABLE}"):${PATH}"
+    # The data type subproject runs the literal command fastddsgen from its
+    # binary tree. Resolve relative paths before changing directories and
+    # preserve the executable's original location for its adjacent JAR.
+    FASTDDSGEN_EXECUTABLE="$(cd "$(dirname "$FASTDDSGEN_EXECUTABLE")" && pwd)/$(basename "$FASTDDSGEN_EXECUTABLE")"
+    if [ "$(basename "$FASTDDSGEN_EXECUTABLE")" != fastddsgen ]; then
+        mkdir -p "$BUILD_DIR/bin"
+        printf '#!/bin/bash\nexec %q "$@"\n' "$FASTDDSGEN_EXECUTABLE" > "$BUILD_DIR/bin/fastddsgen"
+        chmod +x "$BUILD_DIR/bin/fastddsgen"
+        export PATH="$BUILD_DIR/bin:$PATH"
+    else
+        export PATH="$(dirname "$FASTDDSGEN_EXECUTABLE"):$PATH"
+    fi
     echo "Using fastddsgen: ${FASTDDSGEN_EXECUTABLE}"
     CMAKE_ARGS+=(
         -DCMAKE_SYSTEM_PREFIX_PATH="$DDS_PREFIX"
@@ -303,10 +328,27 @@ if [ "$BACKEND" = "fastdds" ]; then
         -Dtinyxml2_DIR="${DDS_PREFIX}/lib/cmake/tinyxml2/"
     )
 elif [ "$BACKEND" = "cyclonedds" ]; then
+    case "$ORIGINAL_BACKEND" in
+        native|vsomeip|zenoh) generator_prefix="$IDLC_PREFIX" ;;
+        *) generator_prefix="$DDS_PREFIX" ;;
+    esac
+    generator="$generator_prefix/bin/idlc"
+    if [ ! -x "$generator" ]; then
+        if [ "$ORIGINAL_BACKEND" = native ] || ! generator="$(command -v idlc)"; then
+            echo "Missing IDL generator under $generator_prefix/bin" >&2
+            exit 1
+        fi
+    fi
+    generator_dir="$(cd "$(dirname "$generator")" && pwd)"
+    generator="$generator_dir/idlc"
+    export PATH="$generator_dir:$PATH"
+    export LD_LIBRARY_PATH="$generator_dir/../lib:${LD_LIBRARY_PATH:-}"
+    export DYLD_LIBRARY_PATH="$generator_dir/../lib:${DYLD_LIBRARY_PATH:-}"
+    check_idlcxx "$generator"
+    CMAKE_ARGS+=("-DIDLC_REAL_EXECUTABLE=$generator")
     if [ "${ORIGINAL_BACKEND}" = "vsomeip" ]; then
         # vsomeip: use CDR stub configs for CycloneDDS targets,
         # but still need idlc from CycloneDDS for code generation
-        export PATH="${IDLC_PREFIX}/bin:${PATH}"
         CMAKE_ARGS+=(
             -DCMAKE_PREFIX_PATH="${VSOMEIP_PREFIX}/lib/cmake"
             -DCycloneDDS_DIR="${VSOMEIP_PREFIX}/lib/cmake/CycloneDDS"
@@ -316,23 +358,18 @@ elif [ "$BACKEND" = "cyclonedds" ]; then
         for file in liblwrcl_cdr.a cmake/CycloneDDS/CycloneDDSConfig.cmake cmake/CycloneDDS-CXX/CycloneDDS-CXXConfig.cmake; do
             test -f "$LWRCL_PREFIX/lib/$file" || { echo "Missing standalone CDR file $file" >&2; exit 1; }
         done
-        test -x "$IDLC_PREFIX/bin/idlc" || { echo "Missing IDL generator under $IDLC_PREFIX" >&2; exit 1; }
-        CMAKE_ARGS+=("-DIDLC_REAL_EXECUTABLE=$IDLC_PREFIX/bin/idlc")
-        export PATH="${IDLC_PREFIX}/bin:${PATH}"
         CMAKE_ARGS+=(
             -DCMAKE_PREFIX_PATH="${LWRCL_PREFIX}/lib/cmake"
             -DCycloneDDS_DIR="${LWRCL_PREFIX}/lib/cmake/CycloneDDS"
             -DCycloneDDS-CXX_DIR="${LWRCL_PREFIX}/lib/cmake/CycloneDDS-CXX"
         )
     elif [ "${ORIGINAL_BACKEND}" = "zenoh" ]; then
-        export PATH="${IDLC_PREFIX}/bin:${PATH}"
         CMAKE_ARGS+=(
             -DCMAKE_PREFIX_PATH="${ZENOH_PREFIX}/lib/cmake"
             -DCycloneDDS_DIR="${ZENOH_PREFIX}/lib/cmake/CycloneDDS"
             -DCycloneDDS-CXX_DIR="${ZENOH_PREFIX}/lib/cmake/CycloneDDS-CXX"
         )
     else
-        export PATH="${DDS_PREFIX}/bin:${PATH}"
         # Include iceoryx cmake configs if present (CycloneDDS depends on it)
         ICEORYX_CMAKE="${ICEORYX_PREFIX_RT}/lib/cmake"
         if [ -d "${ICEORYX_CMAKE}" ]; then

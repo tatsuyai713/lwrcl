@@ -16,7 +16,7 @@ cmake_minimum_required(VERSION 3.16.3)
 
 project(ROSTypeImagePubSubMono VERSION 1 LANGUAGES CXX)
 
-find_package(OpenCV REQUIRED)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc)
 
 # Auto-convert any ROS 2 .msg files in msg/ into matching .idl files
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/RosMsgToIdl.cmake)

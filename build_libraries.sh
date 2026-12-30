@@ -12,6 +12,7 @@ elif [ "$(uname -s)" = "Darwin" ]; then
 else
     JOBS=4
 fi
+JOBS="${CMAKE_BUILD_PARALLEL_LEVEL:-$JOBS}"
 if [ "$BACKEND" = native ]; then
     if [ "$ACTION" = clean ]; then exit 0; fi
     LWRCL_PREFIX="${LWRCL_PREFIX:-/opt/native-libs}"
@@ -22,7 +23,7 @@ if [ "$BACKEND" = native ]; then
         echo "Set LWRCL_PREFIX to a writable Native installation directory" >&2
         exit 1
     fi
-    exec "$SCRIPT_DIR/scripts/install_lwrcl_cdr.sh" --prefix "$LWRCL_PREFIX"
+    exec "$SCRIPT_DIR/scripts/install_lwrcl_cdr.sh" --prefix "$LWRCL_PREFIX" --jobs "$JOBS"
 fi
 CMAKE_DDS_BACKEND="$BACKEND"
 BREW_PREFIX="$(brew --prefix 2>/dev/null || true)"

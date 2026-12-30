@@ -1,3 +1,4 @@
+#include "core/entity_snapshot.hpp"
 #include "core/names.hpp"
 #include "core/executor.hpp"
 #include "lwrcl.hpp"
@@ -135,6 +136,7 @@ namespace lwrcl
       if (std::find(nodes_.begin(), nodes_.end(), node) == nodes_.end())
       {
         nodes_.emplace_back(std::move(node));
+        dispatch_cache_.reset();
       }
     }
 
@@ -144,6 +146,7 @@ namespace lwrcl
       if (node != nullptr)
       {
         nodes_.erase(std::remove(nodes_.begin(), nodes_.end(), node), nodes_.end());
+        dispatch_cache_.reset();
       }
     }
 
@@ -153,6 +156,7 @@ namespace lwrcl
       {
         std::lock_guard<std::mutex> lock(mutex_);
         nodes_to_clear.swap(nodes_);
+        dispatch_cache_.reset();
         stop_flag_.store(true);
       }
       for (auto &node : nodes_to_clear)
@@ -208,7 +212,7 @@ namespace lwrcl
 
     void SingleThreadedExecutor::spin_some()
     {
-      core::dispatch_nodes(mutex_, nodes_, [](const Node::SharedPtr &node) {
+      core::dispatch_nodes(mutex_, nodes_, dispatch_cache_, [](const Node::SharedPtr &node) {
         if (node && !node->closed_.load(std::memory_order_acquire)) lwrcl::spin_some(node);
       });
     }
@@ -489,38 +493,12 @@ namespace lwrcl
 
   bool Node::try_spin_some()
   {
-    bool did_work = false;
-    std::vector<std::shared_ptr<ISubscription>> subs;
-    {
-      std::lock_guard<std::mutex> lock(entity_list_mutex_);
-      for (const auto &sub : subscription_list_)
-      {
-        subs.push_back(sub);
-      }
-    }
-    for (const auto &sub : subs)
-    {
-      if (sub->invoke_if_data())
-      {
-        did_work = true;
-      }
-    }
-    std::vector<std::shared_ptr<ITimerBase>> timers;
-    {
-      std::lock_guard<std::mutex> lock(timer_list_mutex_);
-      for (const auto &timer : timer_list_)
-      {
-        timers.push_back(timer);
-      }
-    }
-    for (const auto &timer : timers)
-    {
-      if (timer->execute_if_ready())
-      {
-        did_work = true;
-      }
-    }
-    return did_work;
+    const bool received = core::dispatch_entities(entity_list_mutex_, subscription_list_,
+        [](ISubscription &sub) { return sub.invoke_if_data(); });
+    // Subscription callbacks may have registered new timers.
+    const bool fired = core::dispatch_entities(timer_list_mutex_, timer_list_,
+        [](ITimerBase &timer) { return timer.execute_if_ready(); });
+    return received || fired;
   }
 
   void Node::spin_some()
@@ -564,7 +542,7 @@ namespace lwrcl
     stop_spin();
 
     std::forward_list<std::shared_ptr<IPublisher>> pubs;
-    std::forward_list<std::shared_ptr<ISubscription>> subs;
+    core::EntityList<ISubscription> subs;
     std::forward_list<std::shared_ptr<IService>> srvs;
     std::forward_list<std::shared_ptr<IClient>> clis;
     {

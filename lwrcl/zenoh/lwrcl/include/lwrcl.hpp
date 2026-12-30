@@ -7,6 +7,7 @@
 #include <cstring>
 #include <deque>
 #include <forward_list>
+#include "core/entity_snapshot.hpp"
 #include <cstdio>
 #include <functional>
 #include <future>
@@ -253,6 +254,7 @@ namespace lwrcl
     std::atomic<bool> closed_{false};
     void stop_spin();
     bool try_spin_some();
+    bool try_spin_one();
     // Blocks up to timeout (no busy wait) until this node may have work: a message, a due timer,
     // a wakeup (stop_spin(), a new timer), shutdown. Used by the executors' spin_once().
     void wait_for_work(std::chrono::nanoseconds timeout);
@@ -289,6 +291,7 @@ namespace lwrcl
     Logger logger_{detail::node_logger_name(namespace_, name_)};
     NodeOptions node_options_;
     std::atomic<bool> stop_flag_{false};
+    std::atomic<size_t> next_entity_{0};
     bool participant_owned_{true};
 
     mutable std::mutex entity_list_mutex_;
@@ -297,8 +300,8 @@ namespace lwrcl
 
     std::atomic<uint64_t> entity_generation_{0};
     std::forward_list<std::shared_ptr<IPublisher>> publisher_list_;
-    std::forward_list<std::shared_ptr<ISubscription>> subscription_list_;
-    std::forward_list<std::shared_ptr<ITimerBase>> timer_list_;
+    core::EntityList<ISubscription> subscription_list_;
+    core::EntityList<ITimerBase> timer_list_;
     mutable std::mutex timer_list_mutex_;
     std::forward_list<std::shared_ptr<IService>> service_list_;
     std::forward_list<std::shared_ptr<IClient>> client_list_;
@@ -504,11 +507,8 @@ namespace lwrcl
       {
         auto payload_opt = query.get_payload();
         if (!payload_opt) return;
-        const std::vector<uint8_t> payload = payload_opt->get().as_vector();
-        if (payload.size() < 4) return;
-
-        auto request = std::make_shared<typename T::Request>();
-        Serialization<typename T::Request>::deserialize_from_buffer(payload.data(), payload.size(), request.get());
+        auto request = zenoh_compat::decode_payload<typename T::Request>(payload_opt->get());
+        if (!request) return;
 
         if (st.deferred_callback)
         {
@@ -662,8 +662,9 @@ namespace lwrcl
 
     void stop() override
     {
-      state_->alive.store(false, std::memory_order_release);
-      zenoh_compat::release(srv_counter_);
+      if (!state_->alive.exchange(false, std::memory_order_acq_rel)) return;
+      // Keep the counter object stable for concurrent wait_for_service().
+      if (srv_counter_) srv_counter_->stop();
       zenoh_compat::release(lv_token_);
     }
 
@@ -731,15 +732,12 @@ namespace lwrcl
               if (!reply.is_ok()) return;
               try
               {
-                const std::vector<uint8_t> resp_bytes = reply.get_ok().get_payload().as_vector();
-                if (resp_bytes.size() < 4)
+                auto resp = zenoh_compat::decode_payload<typename T::Response>(reply.get_ok().get_payload());
+                if (!resp)
                 {
                   pending->complete(seq, nullptr, client_error("Zenoh service response payload too short"));
                   return;
                 }
-                auto resp = std::make_shared<typename T::Response>();
-                Serialization<typename T::Response>::deserialize_from_buffer(
-                    resp_bytes.data(), resp_bytes.size(), resp.get());
                 pending->complete(seq, std::move(resp));
               }
               catch (const std::exception &e)
@@ -765,16 +763,20 @@ namespace lwrcl
     template <typename DurationT = std::chrono::nanoseconds>
     bool wait_for_service(const DurationT &timeout = std::chrono::nanoseconds(-1))
     {
-      const auto timeout_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(timeout);
-      const bool infinite = timeout_ns.count() < 0;
-      const auto end_time = infinite
-                                ? std::chrono::steady_clock::time_point::max()
-                                : (std::chrono::steady_clock::now() + timeout_ns);
+      const auto timeout_ns = detail::spin_timeout(timeout);
+      const auto start = std::chrono::steady_clock::now();
       while (ok() && state_->alive.load(std::memory_order_acquire))
       {
         if (service_is_ready()) return true;
-        if (!infinite && std::chrono::steady_clock::now() >= end_time) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        // The counter wakes on discovery and stop. Periodically check global shutdown.
+        auto slice = std::chrono::nanoseconds(std::chrono::milliseconds(10));
+        if (timeout_ns.count() >= 0)
+        {
+          const auto elapsed = std::chrono::steady_clock::now() - start;
+          if (elapsed >= timeout_ns) return false;
+          slice = std::min<std::chrono::nanoseconds>(slice, timeout_ns - elapsed);
+        }
+        srv_counter_->wait_for_change(slice);
       }
       return service_is_ready();
     }

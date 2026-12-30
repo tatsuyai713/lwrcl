@@ -1,10 +1,12 @@
 #ifndef LWRCL_SUBSCRIBER_HPP_
 #define LWRCL_SUBSCRIBER_HPP_
 
+#include "core/dds_callback_scope.hpp"
+#include "core/dds_rpc.hpp"
+#include "core/message_queue.hpp"
 #include "core/polling_wait_set.hpp"
 #include <atomic>
 #include <chrono>
-#include <deque>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -12,10 +14,13 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "fast_dds_header.hpp"
+#include <fastdds/rtps/common/WriteParams.hpp>
+#include <cstring>
 #include "qos.hpp"
 
 #define MAX_POLLABLE_BUFFER_SIZE 100
@@ -65,6 +70,12 @@ namespace lwrcl
         eprosima::fastdds::dds::DataReader *reader,
         std::weak_ptr<void> reader_owner = {})
     {
+      const std::weak_ptr<void> empty;
+      const bool tracked = reader_owner.owner_before(empty) || empty.owner_before(reader_owner);
+      auto keep_alive = reader_owner.lock();
+      if (tracked && !keep_alive) return false;
+      // Reusing the last outstanding loan must not invalidate its own reader.
+      if (!tracked && reader == reader_) keep_alive = reader_owner_;
       release();
       if (reader == nullptr)
       {
@@ -86,8 +97,7 @@ namespace lwrcl
       if (data_seq_.length() > 0 && info_seq_.length() > 0 && info_seq_[0].valid_data)
       {
         reader_ = reader;
-        reader_owner_ = std::move(reader_owner);
-        has_owner_guard_ = !reader_owner_.expired();
+        reader_owner_ = std::move(keep_alive);
         is_valid_ = true;
         return true;
       }
@@ -148,20 +158,13 @@ namespace lwrcl
     {
       if (is_valid_ && reader_ != nullptr)
       {
-        // Only return loan if the owning Subscription is still alive (when tracked).
-        std::shared_ptr<void> keep_alive = has_owner_guard_ ? reader_owner_.lock() : nullptr;
-        if (!has_owner_guard_ || keep_alive != nullptr)
+        if (reader_->return_loan(data_seq_, info_seq_) != dds::RETCODE_OK)
         {
-          dds::ReturnCode_t ret = reader_->return_loan(data_seq_, info_seq_);
-          if (ret != dds::RETCODE_OK)
-          {
-            std::cerr << "Warning: Failed to return loan to DataReader" << std::endl;
-          }
+          std::cerr << "Warning: Failed to return loan to DataReader" << std::endl;
         }
       }
       reader_ = nullptr;
       reader_owner_.reset();
-      has_owner_guard_ = false;
       shared_message_.reset();
       shared_info_.reset();
       is_valid_ = false;
@@ -169,8 +172,7 @@ namespace lwrcl
 
   private:
     eprosima::fastdds::dds::DataReader *reader_ = nullptr;
-    std::weak_ptr<void> reader_owner_;
-    bool has_owner_guard_ = false;
+    std::shared_ptr<void> reader_owner_;
     eprosima::fastdds::dds::LoanableSequence<T> data_seq_;
     eprosima::fastdds::dds::SampleInfoSeq info_seq_;
     std::shared_ptr<T> shared_message_;
@@ -195,13 +197,14 @@ namespace lwrcl
   }
 
   template <typename T>
-  class SubscriberWaitSet
+  class SubscriberWaitSet : public std::enable_shared_from_this<SubscriberWaitSet<T>>
   {
   public:
+    using Callback = std::function<void(std::shared_ptr<T>, const dds::SampleInfo &)>;
     SubscriberWaitSet(
-        std::function<void(std::shared_ptr<T>)> callback_function,
+        Callback callback_function,
         std::shared_ptr<std::mutex> node_mutex,
-        size_t buffer_bound = MAX_POLLABLE_BUFFER_SIZE)
+        size_t buffer_bound = MAX_POLLABLE_BUFFER_SIZE, bool pollable = true)
         : callback_function_(std::move(callback_function)),
           node_mutex_(std::move(node_mutex)),
           reader_(nullptr),
@@ -211,9 +214,9 @@ namespace lwrcl
           terminate_condition_(),
           status_cond_(nullptr),
           message_ptr_(std::make_shared<T>()),
-          lwrcl_subscriber_mutex_(std::make_shared<std::mutex>()),
           pollable_buffer_(),
           buffer_bound_(buffer_bound > 0 ? buffer_bound : 1),
+          use_poll_buffer_(pollable),
           count_(0)
     {
     }
@@ -229,9 +232,9 @@ namespace lwrcl
     SubscriberWaitSet(SubscriberWaitSet &&) = delete;
     SubscriberWaitSet &operator=(SubscriberWaitSet &&) = delete;
 
-    void ready(eprosima::fastdds::dds::DataReader *reader)
+    void ready(std::shared_ptr<eprosima::fastdds::dds::DataReader> reader)
     {
-      reader_ = reader;
+      reader_ = std::move(reader);
       stop_flag_.store(false, std::memory_order_release);
 
       status_cond_ = &reader_->get_statuscondition();
@@ -250,24 +253,25 @@ namespace lwrcl
     {
       stop_flag_.store(false, std::memory_order_release);
       terminate_condition_.set_trigger_value(false);
-      waitset_thread_ = std::thread(&SubscriberWaitSet::run, this);
+      waitset_thread_ = std::thread(&SubscriberWaitSet::run, this->shared_from_this());
     }
 
-    void stop()
+    bool is_stopped() const { return cancelled_.load(std::memory_order_acquire); }
+
+    void stop(bool handover = false)
     {
+      if (!handover) cancelled_.store(true, std::memory_order_release);
       stop_flag_.store(true, std::memory_order_release);
       terminate_condition_.set_trigger_value(true);
-      if (waitset_thread_.joinable())
+      std::thread worker;
       {
-        if (waitset_thread_.get_id() == std::this_thread::get_id())
-        {
-          waitset_thread_.detach();
-        }
-        else
-        {
-          waitset_thread_.join();
-        }
+        std::lock_guard<std::mutex> lock(worker_mutex_);
+        worker = std::move(waitset_thread_);
       }
+      if (!worker.joinable()) return;
+      // run() holds a reference until its last use of the reader and conditions.
+      if (worker.get_id() == std::this_thread::get_id()) worker.detach();
+      else worker.join();
     }
 
     // Must be called BEFORE deleting reader_ so WaitSet does not hold a dangling StatusCondition*.
@@ -288,8 +292,9 @@ namespace lwrcl
 
     void add_to_waitset(eprosima::fastdds::dds::WaitSet &ws)
     {
-      stop();
-      use_poll_buffer_.store(false, std::memory_order_relaxed);
+      stop(true);
+      if (is_stopped()) return;
+      if (callback_function_) use_poll_buffer_.store(false, std::memory_order_relaxed);
       if (status_cond_ != nullptr)
       {
         ws.attach_condition(*status_cond_);
@@ -304,9 +309,9 @@ namespace lwrcl
       }
     }
 
-    bool invoke_if_data()
+    bool invoke_if_data(bool background = false)
     {
-      if (!reader_ || !status_cond_) return false;
+      if (is_stopped() || !reader_ || !status_cond_) return false;
       auto changed = reader_->get_status_changes();
       if (changed.is_active(eprosima::fastdds::dds::StatusMask::subscription_matched()))
       {
@@ -318,8 +323,7 @@ namespace lwrcl
       }
       if (changed.is_active(eprosima::fastdds::dds::StatusMask::data_available()))
       {
-        take_available();
-        return true;
+        return take_available(background);
       }
       return false;
     }
@@ -331,15 +335,16 @@ namespace lwrcl
 
     bool take(std::shared_ptr<T> &out_msg, lwrcl::MessageInfo &info)
     {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
+      if (!has_message()) return false;
+      std::unique_lock<std::mutex> lock(buffer_mutex_);
       if (pollable_buffer_.empty())
       {
         return false;
       }
-      auto front = std::move(pollable_buffer_.front());
-      pollable_buffer_.pop_front();
-      out_msg = std::move(front.message);
-      info = front.info;
+      auto message = pollable_buffer_.pop(info);
+      buffered_size_.store(pollable_buffer_.size(), std::memory_order_relaxed);
+      lock.unlock();  // Replacing out_msg can run a user deleter.
+      out_msg = std::move(message);
       return true;
     }
 
@@ -350,58 +355,62 @@ namespace lwrcl
       {
         return false;
       }
-      // Copy instead of moving so any callback holding a shared_ptr copy is never corrupted.
-      out_msg = *msg_ptr;
+      // The poll queue owns a separate, non-loaned sample.
+      if constexpr (std::is_nothrow_move_assignable_v<T>)
+        out_msg = std::move(*msg_ptr);
+      else
+        out_msg = *msg_ptr;
       return true;
     }
 
     bool has_message() const
     {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-      return !pollable_buffer_.empty();
+      return buffered_count() != 0;
     }
 
     void clear_buffer()
     {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-      pollable_buffer_.clear();
+      std::unique_lock<std::mutex> lock(buffer_mutex_);
+      auto released = std::exchange(pollable_buffer_, {});
+      buffered_size_.store(0, std::memory_order_relaxed);
+      lock.unlock();  // Destroy queued messages outside the buffer lock.
     }
 
     size_t buffered_count() const
     {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-      return pollable_buffer_.size();
+      return buffered_size_.load(std::memory_order_relaxed);
     }
 
-    bool take_loaned(LoanedSubscriptionMessage<T> &out_loaned, std::weak_ptr<void> owner = {})
+    bool take_loaned(LoanedSubscriptionMessage<T> &out_loaned)
     {
+      // Releasing a copied sample can invoke a user-defined deleter.
+      out_loaned.release();
       std::lock_guard<std::mutex> take_lock(take_mutex_);
-      return out_loaned.take_from(reader_, std::move(owner));
+      return out_loaned.take_from(reader_.get(), reader_);
     }
 
-    eprosima::fastdds::dds::DataReader *get_reader() const { return reader_; }
+    eprosima::fastdds::dds::DataReader *get_reader() const { return reader_.get(); }
 
   private:
-    struct BufferedMessage
+    bool take_available(bool background)
     {
-      std::shared_ptr<T> message;
-      lwrcl::MessageInfo info;
-    };
-
-    void take_available()
-    {
-      std::lock_guard<std::mutex> take_lock(take_mutex_);
-      while (reader_ != nullptr)
+      // spin_some and the background reader must dispatch batches in take order.
+      // A recursive spin_some from a callback should simply skip this reader.
+      if (node_mutex_ && detail::DdsCallbackScope::holds(node_mutex_.get())) return false;
+      if (dispatching_.test_and_set(std::memory_order_acquire)) return false;
+      struct ResetDispatch
       {
-        if (!message_ptr_)
+        std::atomic_flag &flag;
+        ~ResetDispatch() { flag.clear(std::memory_order_release); }
+      } reset{dispatching_};
+      bool taken = false;
+      while (!is_stopped() && !(background && stop_flag_.load(std::memory_order_acquire)))
+      {
         {
-          message_ptr_ = std::make_shared<T>();
+          std::lock_guard<std::mutex> take_lock(take_mutex_);
+          if (reader_->take_next_sample(message_ptr_.get(), &info_) != dds::RETCODE_OK) break;
         }
-        if (reader_->take_next_sample(message_ptr_.get(), &info_) != dds::RETCODE_OK)
-        {
-          break;
-        }
-
+        taken = true;
         if (!info_.valid_data)
         {
           continue;
@@ -419,13 +428,13 @@ namespace lwrcl
               std::chrono::duration_cast<std::chrono::system_clock::duration>(
                   std::chrono::nanoseconds(info_.source_timestamp.to_ns())));
           new_info.from_intra_process = false;
+          // A mutable callback can run concurrently with take().
+          auto queued = callback_function_ ? std::make_shared<T>(*message_ready) : std::move(message_ready);
+          std::shared_ptr<T> evicted;
           {
-            std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-            pollable_buffer_.push_back(BufferedMessage{message_ready, new_info});
-            if (pollable_buffer_.size() > buffer_bound_)
-            {
-              pollable_buffer_.pop_front();
-            }
+            std::lock_guard<std::mutex> lock(buffer_mutex_);
+            evicted = pollable_buffer_.push(std::move(queued), new_info, buffer_bound_);
+            buffered_size_.store(pollable_buffer_.size(), std::memory_order_relaxed);
           }
         }
         if (callback_function_)
@@ -433,11 +442,19 @@ namespace lwrcl
           std::unique_lock<std::mutex> lock;
           if (node_mutex_)
           {
-            lock = std::unique_lock<std::mutex>(*node_mutex_);
+            lock = std::unique_lock<std::mutex>(*node_mutex_, std::defer_lock);
+            // The callback holding the group mutex can itself be stopping us.
+            while (!lock.try_lock())
+            {
+              if (is_stopped()) return taken;
+              std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
           }
+          if (is_stopped()) return taken;
           try
           {
-            callback_function_(message_ready);
+            detail::DdsCallbackScope scope(node_mutex_.get());
+            callback_function_(message_ready, info_);
           }
           catch (const std::exception &e)
           {
@@ -449,6 +466,7 @@ namespace lwrcl
           }
         }
       }
+      return taken;
     }
 
     void run()
@@ -467,15 +485,18 @@ namespace lwrcl
           auto *sc = dynamic_cast<eprosima::fastdds::dds::StatusCondition *>(condition);
           if (status_cond_ != nullptr && status_cond_ == sc)
           {
-            invoke_if_data();
+            invoke_if_data(true);
           }
         }
       }
     }
 
-    std::function<void(std::shared_ptr<T>)> callback_function_;
+    Callback callback_function_;
     std::shared_ptr<std::mutex> node_mutex_;
-    eprosima::fastdds::dds::DataReader *reader_;
+    std::shared_ptr<eprosima::fastdds::dds::DataReader> reader_;
+    std::atomic_flag dispatching_ = ATOMIC_FLAG_INIT;
+    std::atomic<bool> cancelled_{false};
+    std::mutex worker_mutex_;
     std::atomic<bool> stop_flag_;
     std::thread waitset_thread_;
     eprosima::fastdds::dds::WaitSet wait_set_;
@@ -483,10 +504,13 @@ namespace lwrcl
     eprosima::fastdds::dds::StatusCondition *status_cond_;
     bool conditions_attached_{false};
     std::shared_ptr<T> message_ptr_;
-    std::shared_ptr<std::mutex> lwrcl_subscriber_mutex_;
+    std::mutex buffer_mutex_;
+    // Pollers only need a size snapshot. Publish it under buffer_mutex_;
+    // accessing the queue itself still requires the lock.
+    std::atomic<size_t> buffered_size_{0};
     std::mutex take_mutex_;
     eprosima::fastdds::dds::SampleInfo info_;
-    std::deque<BufferedMessage> pollable_buffer_;
+    core::MessageQueue<T> pollable_buffer_;
     size_t buffer_bound_;
     std::atomic<bool> use_poll_buffer_{true};
     std::atomic<int32_t> count_{0};
@@ -499,6 +523,7 @@ namespace lwrcl
     using SharedPtr = std::shared_ptr<ISubscription>;
     virtual ~ISubscription() = default;
     virtual void stop() = 0;
+    virtual bool is_stopped() const { return false; }
     virtual void add_to_waitset(eprosima::fastdds::dds::WaitSet &ws) = 0;
     virtual void detach_from_waitset(eprosima::fastdds::dds::WaitSet &ws) = 0;
     virtual bool invoke_if_data() = 0;
@@ -513,6 +538,72 @@ namespace lwrcl
   public:
     using SharedPtr = std::shared_ptr<Subscription<T>>;
 
+    // Internal RPC readers dispatch directly and never expose a polling queue.
+    struct RpcCallback { typename SubscriberWaitSet<T>::Callback invoke; };
+
+    // Fast DDS associates each write with its writer GUID and sequence number.
+    // Carry both through DDS metadata, leaving the ROS message types unchanged.
+    struct Rpc
+    {
+      using Identity = eprosima::fastdds::rtps::SampleIdentity;
+      static constexpr bool correlated = true;
+
+      template<class Callback>
+      static RpcCallback on_request(Callback callback)
+      {
+        return {[callback = std::move(callback)](std::shared_ptr<T> request, const dds::SampleInfo &info) {
+          callback(std::move(request), info.sample_identity);
+        }};
+      }
+
+      template<class Callback>
+      static RpcCallback on_response(Callback callback)
+      {
+        return {[callback = std::move(callback)](std::shared_ptr<T> response, const dds::SampleInfo &info) {
+          callback(std::move(response), info.related_sample_identity);
+        }};
+      }
+
+      static rmw_request_id_t header(const Identity &id)
+      {
+        rmw_request_id_t result{};
+        const auto &guid = id.writer_guid();
+        std::memcpy(result.writer_guid, guid.guidPrefix.value, 12);
+        std::memcpy(result.writer_guid + 12, guid.entityId.value, 4);
+        result.sequence_number = static_cast<int64_t>(id.sequence_number().to64long());
+        return result;
+      }
+
+      static Identity identity(const rmw_request_id_t &header)
+      {
+        Identity result;
+        auto &guid = result.writer_guid();
+        std::memcpy(guid.guidPrefix.value, header.writer_guid, 12);
+        std::memcpy(guid.entityId.value, header.writer_guid + 12, 4);
+        result.sequence_number(eprosima::fastdds::rtps::SequenceNumber_t(
+            static_cast<uint64_t>(header.sequence_number)));
+        return result;
+      }
+
+      template<class Writer, class Request>
+      static Identity send(Writer &writer, Request &request)
+      {
+        eprosima::fastdds::rtps::WriteParams params;
+        if (writer.get_writer()->write(&request, params) != dds::RETCODE_OK)
+          throw std::runtime_error("Failed to publish service request");
+        return params.sample_identity();
+      }
+
+      template<class Writer, class Response>
+      static void reply(Writer &writer, const Response &response, const Identity &id)
+      {
+        eprosima::fastdds::rtps::WriteParams params;
+        params.related_sample_identity(id);
+        if (writer.get_writer()->write(&response, params) != dds::RETCODE_OK)
+          throw std::runtime_error("Failed to publish service response");
+      }
+    };
+
     Subscription(
         std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant_owner,
         const std::string &topic_name,
@@ -520,7 +611,7 @@ namespace lwrcl
         std::function<void(std::shared_ptr<T>)> callback_function,
         std::shared_ptr<std::mutex> node_mutex)
         : Subscription(
-              participant_owner.get(), topic_name, qos, std::move(callback_function),
+              participant_owner.get(), topic_name, qos, without_info(std::move(callback_function)),
               std::move(node_mutex), participant_owner)
     {
     }
@@ -532,77 +623,81 @@ namespace lwrcl
         std::function<void(std::shared_ptr<T>)> callback_function,
         std::shared_ptr<std::mutex> node_mutex)
         : Subscription(
-              participant, topic_name, qos, std::move(callback_function),
+              participant, topic_name, qos, without_info(std::move(callback_function)),
               std::move(node_mutex), nullptr)
     {
     }
 
-    ~Subscription() override
+    Subscription(
+        std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant_owner,
+        const std::string &topic_name,
+        const QoS &qos,
+        RpcCallback callback_function,
+        std::shared_ptr<std::mutex> node_mutex)
+        : Subscription(
+              participant_owner.get(), topic_name, qos, std::move(callback_function.invoke),
+              std::move(node_mutex), participant_owner, false)
     {
-      waitset_.stop();
-      waitset_.clear_buffer();
-      // Detach StatusCondition from internal WaitSet BEFORE deleting DataReader.
-      waitset_.detach();
-      if (reader_ != nullptr && subscriber_ != nullptr)
-      {
-        subscriber_->delete_datareader(reader_);
-        reader_ = nullptr;
-      }
-      if (subscriber_ != nullptr && participant_ != nullptr)
-      {
-        participant_->delete_subscriber(subscriber_);
-        subscriber_ = nullptr;
-      }
-      if (topic_ != nullptr && participant_ != nullptr)
-      {
-        (void)participant_->delete_topic(topic_);
-        topic_ = nullptr;
-      }
     }
+
+    Subscription(
+        eprosima::fastdds::dds::DomainParticipant *participant,
+        const std::string &topic_name,
+        const QoS &qos,
+        RpcCallback callback_function,
+        std::shared_ptr<std::mutex> node_mutex)
+        : Subscription(
+              participant, topic_name, qos, std::move(callback_function.invoke),
+              std::move(node_mutex), nullptr, false)
+    {
+    }
+
+    ~Subscription() override { waitset_->stop(); }
 
     Subscription(const Subscription &) = delete;
     Subscription &operator=(const Subscription &) = delete;
     Subscription(Subscription &&) = delete;
     Subscription &operator=(Subscription &&) = delete;
 
-    void stop() override { waitset_.stop(); }
+    void stop() override { waitset_->stop(); }
+    bool is_stopped() const override { return waitset_->is_stopped(); }
 
     void add_to_waitset(eprosima::fastdds::dds::WaitSet &ws) override
     {
-      waitset_.add_to_waitset(ws);
+      waitset_->add_to_waitset(ws);
     }
 
     void detach_from_waitset(eprosima::fastdds::dds::WaitSet &ws) override
     {
-      waitset_.detach_from_waitset(ws);
+      waitset_->detach_from_waitset(ws);
     }
 
     bool invoke_if_data() override
     {
-      return waitset_.invoke_if_data();
+      return waitset_->invoke_if_data();
     }
 
-    bool take(std::shared_ptr<T> &out_msg, lwrcl::MessageInfo &info) { return waitset_.take(out_msg, info); }
-    bool take(T &out_msg, lwrcl::MessageInfo &info) { return waitset_.take(out_msg, info); }
+    bool take(std::shared_ptr<T> &out_msg, lwrcl::MessageInfo &info) { return waitset_->take(out_msg, info); }
+    bool take(T &out_msg, lwrcl::MessageInfo &info) { return waitset_->take(out_msg, info); }
 
     bool take(std::shared_ptr<T> &out_msg)
     {
       lwrcl::MessageInfo info;
-      return waitset_.take(out_msg, info);
+      return waitset_->take(out_msg, info);
     }
 
     bool take(T &out_msg)
     {
       lwrcl::MessageInfo info;
-      return waitset_.take(out_msg, info);
+      return waitset_->take(out_msg, info);
     }
 
-    bool has_message() const { return waitset_.has_message(); }
+    bool has_message() const { return waitset_->has_message(); }
     bool has_data() const { return has_message(); }
 
     bool take_loaned_message(LoanedSubscriptionMessage<T> &out_loaned)
     {
-      return waitset_.take_loaned(out_loaned, this->weak_from_this());
+      return waitset_->take_loaned(out_loaned);
     }
 
     bool can_loan_messages() const
@@ -623,7 +718,7 @@ namespace lwrcl
 
     size_t get_message_count() const
     {
-      return waitset_.buffered_count();
+      return waitset_->buffered_count();
     }
 
     std::string get_topic_name() const
@@ -650,21 +745,33 @@ namespace lwrcl
     }
 
   private:
+    static typename SubscriberWaitSet<T>::Callback without_info(std::function<void(std::shared_ptr<T>)> callback)
+    {
+      if (!callback) return {};
+      return [callback = std::move(callback)](std::shared_ptr<T> msg, const dds::SampleInfo &) {
+        callback(std::move(msg));
+      };
+    }
+
     Subscription(
         eprosima::fastdds::dds::DomainParticipant *participant,
         const std::string &topic_name,
         const QoS &qos,
-        std::function<void(std::shared_ptr<T>)> callback_function,
+        typename SubscriberWaitSet<T>::Callback callback_function,
         std::shared_ptr<std::mutex> node_mutex,
-        std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant_owner)
+        std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant_owner,
+        bool pollable = true)
         : participant_owner_(std::move(participant_owner)),
           participant_(participant),
-          waitset_(std::move(callback_function), std::move(node_mutex), pollable_buffer_bound(qos)),
+          waitset_(std::make_shared<SubscriberWaitSet<T>>(
+              std::move(callback_function), std::move(node_mutex), pollable_buffer_bound(qos), pollable)),
           topic_(nullptr),
           subscriber_(nullptr),
           reader_(nullptr),
           topic_owned_(false)
     {
+      const auto history_depth = ::lwrcl::detail::dds_history_depth(qos);
+      ::lwrcl::detail::validate_dds_durations(qos, false);
       if (participant_ == nullptr)
       {
         throw std::invalid_argument("DomainParticipant pointer must not be null");
@@ -715,7 +822,7 @@ namespace lwrcl
           subscriber_->get_default_datareader_qos();
       reader_qos.endpoint().history_memory_policy =
           rtps::PREALLOCATED_WITH_REALLOC_MEMORY_MODE;
-      reader_qos.history().depth = static_cast<int32_t>(qos.get_depth());
+      reader_qos.history().depth = history_depth;
       if (qos.get_history() == QoS::HistoryPolicy::KEEP_ALL)
       {
         reader_qos.history().kind = eprosima::fastdds::dds::KEEP_ALL_HISTORY_QOS;
@@ -777,13 +884,21 @@ namespace lwrcl
         throw std::runtime_error("Failed to create datareader");
       }
 
-      waitset_.ready(reader_);
-      waitset_.start();
+      // Fast DDS owns the raw endpoints. Keep their parent alive until both
+      // the receive thread and every outstanding loan are finished.
+      auto release_reader = [owner = participant_owner_, participant = participant_,
+                             subscriber = subscriber_, topic = topic_](dds::DataReader *reader) {
+        subscriber->delete_datareader(reader);
+        participant->delete_subscriber(subscriber);
+        (void)participant->delete_topic(topic);
+      };
+      waitset_->ready(std::shared_ptr<dds::DataReader>(reader_, std::move(release_reader)));
+      waitset_->start();
     }
 
     std::shared_ptr<eprosima::fastdds::dds::DomainParticipant> participant_owner_;
     eprosima::fastdds::dds::DomainParticipant *participant_;
-    SubscriberWaitSet<T> waitset_;
+    std::shared_ptr<SubscriberWaitSet<T>> waitset_;
     eprosima::fastdds::dds::Topic *topic_;
     eprosima::fastdds::dds::Subscriber *subscriber_;
     eprosima::fastdds::dds::DataReader *reader_;

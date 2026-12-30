@@ -26,4 +26,5 @@ namespace rclcpp
   using QoSCompatibility = lwrcl::QoSCompatibility;
   using QoSCheckCompatibleResult = lwrcl::QoSCheckCompatibleResult;
   using lwrcl::qos_check_compatible;
+  using lwrcl::qos_policy_name_from_kind;
 } // namespace rclcpp

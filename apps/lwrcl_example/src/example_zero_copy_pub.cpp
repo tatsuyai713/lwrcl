@@ -39,7 +39,7 @@ private:
       auto message = std::make_shared<sensor_msgs::msg::Image>();
       fill_image_data(*message);
       
-      RCLCPP_INFO(this->get_logger(), "[Traditional] Publishing image #%zu (%dx%d)", 
+      RCLCPP_INFO(this->get_logger(), "[Traditional] Publishing image #%zu (%ux%u)",
                   count_, message->width, message->height);
       publisher_->publish(message);
     }
@@ -56,7 +56,7 @@ private:
         // Fill in the message data directly in the loaned memory
         fill_image_data(loaned_msg.get());
         
-        RCLCPP_INFO(this->get_logger(), "[Zero-copy] Publishing image #%zu (%dx%d)", 
+        RCLCPP_INFO(this->get_logger(), "[Zero-copy] Publishing image #%zu (%ux%u)",
                     count_, loaned_msg.get().width, loaned_msg.get().height);
         
         // Publish the loaned message (ownership is transferred to middleware)
@@ -86,15 +86,7 @@ private:
     msg.step = 640 * 3;
     
     // Create image data (simulated pattern)
-    size_t data_size = 640 * 480 * 3;
-    msg.data.resize(data_size);
-    
-    // Fill with a pattern based on count
-    uint8_t pattern = static_cast<uint8_t>(count_ % 256);
-    for (size_t i = 0; i < data_size; i++)
-    {
-      msg.data[i] = pattern;
-    }
+    msg.data.assign(msg.step * msg.height, static_cast<uint8_t>(count_));
   }
 
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_;

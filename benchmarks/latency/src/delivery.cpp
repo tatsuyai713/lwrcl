@@ -8,7 +8,10 @@
 #endif
 #include "std_msgs/msg/string.hpp"
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
+#include <ctime>
+#include <system_error>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -29,6 +32,19 @@ static int64_t now_ns()
 {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         Clock::now().time_since_epoch()).count();
+}
+
+// Use the same monotonic epoch as the Python driver. Interrupted sleeps retry
+// the original deadline, so signal handling does not extend the period.
+static int wait_until_ns(int64_t due)
+{
+    const timespec target{static_cast<time_t>(due / 1000000000),
+                          static_cast<long>(due % 1000000000)};
+    int error;
+    do {
+        error = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &target, nullptr);
+    } while (error == EINTR);
+    return error;
 }
 
 static void prepare(String &msg) { msg.data.assign(64, 'x'); }
@@ -60,7 +76,11 @@ int measure(const std::string &role, const std::string &topic, int count, int hz
     const bool rx = role == "both" || role == "rx";
     if ((!tx && !rx) || count < 1 || hz < 1) throw std::invalid_argument("Invalid benchmark arguments");
     std::vector<Event> sent, received;
+#ifdef BENCH_FIXED
+    sent.reserve(2 * static_cast<size_t>(count));  // preparation and publish timestamps
+#else
     sent.reserve(count);
+#endif
     received.reserve(count);
     auto node = rclcpp::Node::make_shared("delivery_" + role);
     auto qos = rclcpp::QoS(10).best_effort();
@@ -116,15 +136,36 @@ int measure(const std::string &role, const std::string &topic, int count, int hz
     int64_t start;
     if (std::cin >> start) {
         if (tx) {
-            for (int i = 0; i < count; ++i) {
-                int64_t due = start + int64_t(i) * 1000000000 / hz;
-                int64_t next = start + int64_t(i + 1) * 1000000000 / hz;
-                std::this_thread::sleep_until(Clock::time_point(std::chrono::nanoseconds(due)));
-                if (now_ns() >= next) continue;
-#ifdef BENCH_FIXED
-                // Include borrow/allocation and filling in this separate comparison.
-                auto stamp = now_ns();
-#endif
+            const auto due = [=](int slot) { return start + int64_t(slot) * 1000000000 / hz; };
+            int i = 0;
+            // A single overrun can expire several slots. Attribute them all
+            // to the phase in which we first observed the missed deadlines.
+            const auto skip_expired = [&](int64_t observed, const char *phase) {
+                do {
+                    sent.push_back({static_cast<uint32_t>(i++), observed, phase});
+                } while (i < count && observed >= due(i + 1));
+            };
+            while (i < count) {
+                const auto target = due(i);
+                const auto next = due(i + 1);
+                auto available = now_ns();
+                if (available >= next) {
+                    skip_expired(available, "missed_busy");
+                    continue;
+                }
+                if (available < target) {
+                    if (const int error = wait_until_ns(target)) {
+                        std::cerr << "clock_nanosleep: " << std::generic_category().message(error) << '\n';
+                        rclcpp::shutdown();
+                        if (spinner.joinable()) spinner.join();
+                        return 2;
+                    }
+                    available = now_ns();
+                    if (available >= next) {
+                        skip_expired(available, "missed_wake");
+                        continue;
+                    }
+                }
 #ifdef BENCH_LOAN
                 if (!pub->can_loan_messages()) throw std::runtime_error("Loan unavailable");
                 auto msg = pub->borrow_loaned_message();
@@ -138,14 +179,20 @@ int measure(const std::string &role, const std::string &topic, int count, int hz
                     msg->data[j] = '0' + value % 10;
                     value /= 10;
                 }
-#ifdef BENCH_FIXED
-                if (now_ns() >= next) continue;
-#else
-                auto stamp = now_ns();
-                if (stamp >= next) continue;
-#endif
+                const auto publish_time = now_ns();
+                if (publish_time >= next) {
+                    skip_expired(publish_time, "missed_prepare");
+                    continue;
+                }
                 pub->publish(std::move(msg));
-                sent.push_back({static_cast<uint32_t>(i), stamp, "tx"});
+#ifdef BENCH_FIXED
+                // Fixed-image latency includes borrowing/allocation and filling.
+                sent.push_back({static_cast<uint32_t>(i), available, "tx"});
+                sent.push_back({static_cast<uint32_t>(i), publish_time, "publish"});
+#else
+                sent.push_back({static_cast<uint32_t>(i), publish_time, "tx"});
+#endif
+                ++i;
             }
         }
         std::string stop;

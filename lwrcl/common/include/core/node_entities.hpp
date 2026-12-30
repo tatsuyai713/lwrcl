@@ -13,25 +13,20 @@
 #include "qos.hpp"
 #include "core/entity_owner.hpp"
 #include "timer.hpp"
-
-// rmw_request_id_t of rmw/types.h, for service callbacks that take the request header.
-struct rmw_request_id_t
-{
-  int8_t writer_guid[16];
-  int64_t sequence_number;
-};
+#include "core/dds_rpc.hpp"
 
 namespace lwrcl::core
 {
+  template<class S, class = void>
+  struct SupportsServiceHeader : std::false_type {};
+  template<class S>
+  struct SupportsServiceHeader<S, std::void_t<typename S::HeaderCallback>> : std::true_type {};
+
   template <class Node, template<class> class Service, template<class> class Client, class Graph = NodeGraph<Node>>
   class NodeEntities : public Graph
   {
-  public:
-    template <typename T>
-    std::shared_ptr<Service<T>> create_service(
-        const std::string &service_name,
-        std::function<void(std::shared_ptr<typename T::Request>, std::shared_ptr<typename T::Response>)>
-            callback_function)
+    template <typename T, typename Callback>
+    std::shared_ptr<Service<T>> register_service(const std::string &service_name, Callback callback_function)
     {
       auto &self = static_cast<Node &>(*this);
       std::string resolved = self.resolve_service_name(service_name);
@@ -42,6 +37,16 @@ namespace lwrcl::core
         node.service_list_.push_front(service);
       }
       return service;
+    }
+
+  public:
+    template <typename T>
+    std::shared_ptr<Service<T>> create_service(
+        const std::string &service_name,
+        std::function<void(std::shared_ptr<typename T::Request>, std::shared_ptr<typename T::Response>)>
+            callback_function)
+    {
+      return register_service<T>(service_name, std::move(callback_function));
     }
 
     // create_service<T>(name, callback[, qos[, group]]): rclcpp's signature. The QoS and the group
@@ -65,17 +70,8 @@ namespace lwrcl::core
       {
         // rclcpp's deferred-response form: the response goes out with Service::send_response().
         // Only backends whose Node has the deferred make_transport_service() support it.
-        auto &self = static_cast<Node &>(*this);
-        std::string resolved = self.resolve_service_name(service_name);
-        auto &node = ::lwrcl::detail::entity_owner(self);
-        auto service = node.template make_transport_service<T>(resolved,
-            std::function<void(std::shared_ptr<rmw_request_id_t>, std::shared_ptr<Request>)>(
-                Callback(std::forward<CallbackT>(callback_function))));
-        {
-          std::lock_guard<std::mutex> lock(node.entity_list_mutex_);
-          node.service_list_.push_front(service);
-        }
-        return service;
+        using Deferred = std::function<void(std::shared_ptr<rmw_request_id_t>, std::shared_ptr<Request>)>;
+        return register_service<T>(service_name, Deferred(std::forward<CallbackT>(callback_function)));
       }
       else
       {
@@ -83,6 +79,11 @@ namespace lwrcl::core
         static_assert(std::is_invocable_v<Callback &, std::shared_ptr<rmw_request_id_t>, std::shared_ptr<Request>,
                                           std::shared_ptr<Response>>,
                       "Unsupported service callback signature");
+        if constexpr (SupportsServiceHeader<Service<T>>::value)
+        {
+          using WithHeader = typename Service<T>::HeaderCallback;
+          return register_service<T>(service_name, WithHeader(std::forward<CallbackT>(callback_function)));
+        }
         callback = [callback = Callback(std::forward<CallbackT>(callback_function))](
                        std::shared_ptr<Request> request, std::shared_ptr<Response> response) mutable {
           callback(std::make_shared<rmw_request_id_t>(), request, response);

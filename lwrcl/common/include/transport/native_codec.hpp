@@ -2,6 +2,7 @@
 
 #include "memory/buffer_handle.hpp"
 #include "transport/routing.hpp"
+#include <atomic>
 #include <cstring>
 #include <string>
 #include <type_traits>
@@ -33,6 +34,41 @@ namespace lwrcl::native
       put<uint32_t>(value.size());
       metadata.insert(metadata.end(), value.begin(), value.end());
     }
+  };
+
+  // Reuse the metadata allocation, never a sample or a mapped payload.
+  // Concurrent or recursive publishes use their own temporary storage.
+  class MetadataCache
+  {
+    std::atomic_flag busy_ = ATOMIC_FLAG_INIT;
+    Bytes storage_;
+
+  public:
+    class Lease
+    {
+      MetadataCache *cache_;
+      Bytes &bytes_;
+
+    public:
+      Lease(MetadataCache &cache, Bytes &bytes)
+          : cache_(cache.busy_.test_and_set(std::memory_order_acquire) ? nullptr : &cache),
+            bytes_(bytes)
+      {
+        if (cache_) bytes_.swap(cache_->storage_);
+      }
+      Lease(const Lease &) = delete;
+      Lease &operator=(const Lease &) = delete;
+      ~Lease()
+      {
+        if (!cache_) return;
+        if (bytes_.capacity() <= packet_limit)
+        {
+          bytes_.clear();
+          bytes_.swap(cache_->storage_);
+        }
+        cache_->busy_.clear(std::memory_order_release);
+      }
+    };
   };
 
   class Reader
@@ -78,6 +114,9 @@ namespace lwrcl::native
   template <class T>
   struct Codec<T, std::enable_if_t<std::is_arithmetic_v<T>>>
   {
+    static constexpr bool consumes_inline = true;
+    static constexpr bool unaligned_inline = true;
+
     static void encode(Packet &p, const T &value)
     {
       p.payload = {std::shared_ptr<const uint8_t>(std::shared_ptr<void>{},
@@ -96,6 +135,9 @@ namespace lwrcl::native
   template <class T>
   struct Codec<T, std::enable_if_t<std::is_same_v<T, std::string> || std::is_same_v<T, Bytes>>>
   {
+    static constexpr bool consumes_inline = true;
+    static constexpr bool unaligned_inline = true;
+
     static void encode(Packet &p, const T &value)
     {
       // Borrow for the duration of synchronous send only.
@@ -123,6 +165,14 @@ namespace lwrcl::native
   template <class T>
   inline constexpr bool consumes_inline<T, std::void_t<decltype(Codec<T>::consumes_inline)>> =
       Codec<T>::consumes_inline;
+
+  // Byte-wise decoders and memcpy can read directly from an unaligned
+  // datagram. Keep CDR and custom codecs aligned unless explicitly opted in.
+  template <class T, class = void>
+  inline constexpr bool unaligned_inline = false;
+  template <class T>
+  inline constexpr bool unaligned_inline<T, std::void_t<decltype(Codec<T>::unaligned_inline)>> =
+      Codec<T>::unaligned_inline;
 
   template <class T, class = void>
   inline constexpr bool mapped_idl = false;

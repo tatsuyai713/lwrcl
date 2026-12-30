@@ -63,6 +63,10 @@ endif()
 
 enable_testing()
 
+add_executable(test_serialized_buffer src/test_serialized_buffer.cpp)
+target_link_libraries(test_serialized_buffer PRIVATE gtest_main gtest)
+add_test(NAME test_serialized_buffer COMMAND test_serialized_buffer)
+
 add_executable(test_inprocess src/test_inprocess.cpp)
 target_link_libraries(test_inprocess PRIVATE gtest_main gtest)
 add_test(NAME test_inprocess COMMAND test_inprocess)
@@ -75,6 +79,26 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 option(LWRCL_CORE_ONLY "Run common core tests without middleware" OFF)
 if(LWRCL_CORE_ONLY)
+    if(UNIX)
+        add_test(NAME check_idl_generators COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/check_idl_generators.sh")
+    endif()
+    add_executable(test_middleware_executor_core src/test_middleware_executor_core.cpp)
+    target_link_libraries(test_middleware_executor_core PRIVATE gtest_main gtest)
+    add_test(NAME test_middleware_executor_core COMMAND test_middleware_executor_core)
+    set_tests_properties(test_middleware_executor_core PROPERTIES TIMEOUT 30)
+    add_executable(test_executor_core src/test_executor_core.cpp)
+    target_link_libraries(test_executor_core PRIVATE gtest_main gtest)
+    add_test(NAME test_executor_core COMMAND test_executor_core)
+    set_tests_properties(test_executor_core PROPERTIES TIMEOUT 30)
+
+    add_executable(test_common_runtime
+        src/core_runtime_stub.cpp src/test_dds_rpc_core.cpp src/test_timer_limits.cpp src/test_wait_set_core.cpp src/test_qos.cpp src/test_qos_presets.cpp
+        src/test_duration_limits.cpp src/test_clock_time_duration.cpp src/test_rate.cpp src/test_rate_compatibility.cpp
+        ../lwrcl/common/src/common_runtime.cpp ../lwrcl/common/src/clock_override.cpp)
+    target_compile_definitions(test_common_runtime PRIVATE LWRCL_TEST_CORE_ONLY=1)
+    target_link_libraries(test_common_runtime PRIVATE gtest_main gtest)
+    add_test(NAME test_common_runtime COMMAND test_common_runtime)
+    set_tests_properties(test_common_runtime PROPERTIES TIMEOUT 30)
     return()
 endif()
 
@@ -329,6 +353,10 @@ endmacro()
 # 1. Publisher-Subscriber Pub/Sub with std_msgs::String
 add_lwrcl_test(test_pubsub_string         src/test_pubsub_string.cpp)
 
+if(DDS_BACKEND STREQUAL "vsomeip")
+    add_lwrcl_test(test_vsomeip_queue src/test_vsomeip_queue.cpp)
+endif()
+
 # 2. Executor-based Pub+Sub
 add_lwrcl_test(test_pubsub_executor       src/test_pubsub_executor.cpp)
 
@@ -352,9 +380,11 @@ add_lwrcl_test(test_qos                   src/test_qos.cpp)
 
 # 9. Clock / Time / Duration
 add_lwrcl_test(test_clock_time_duration   src/test_clock_time_duration.cpp)
+add_lwrcl_test(test_duration_limits       src/test_duration_limits.cpp)
 
 # 10. Rate / WallRate
 add_lwrcl_test(test_rate                  src/test_rate.cpp)
+add_lwrcl_test(test_rate_compatibility    src/test_rate_compatibility.cpp)
 
 # 11. Logger
 add_lwrcl_test(test_logger                src/test_logger.cpp)

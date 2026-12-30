@@ -12,6 +12,7 @@
       if (std::find(nodes_.begin(), nodes_.end(), node) == nodes_.end())
       {
         nodes_.emplace_back(std::move(node));
+        dispatch_cache_.reset();
       }
     }
 
@@ -21,6 +22,7 @@
       if (node != nullptr)
       {
         nodes_.erase(std::remove(nodes_.begin(), nodes_.end(), node), nodes_.end());
+        dispatch_cache_.reset();
       }
     }
 
@@ -48,6 +50,7 @@
       {
         std::lock_guard<std::mutex> lock(mutex_);
         nodes_to_clear.swap(nodes_);
+        dispatch_cache_.reset();
         threads_to_join.swap(threads_);
         stop_flag_.store(true);
       }
@@ -116,7 +119,7 @@
 
     void MultiThreadedExecutor::spin_some()
     {
-      core::dispatch_nodes(mutex_, nodes_, [](const Node::SharedPtr &node) {
+      core::dispatch_nodes(mutex_, nodes_, dispatch_cache_, [](const Node::SharedPtr &node) {
         if (node && !node->closed_.load(std::memory_order_acquire)) lwrcl::spin_some(node);
       });
     }

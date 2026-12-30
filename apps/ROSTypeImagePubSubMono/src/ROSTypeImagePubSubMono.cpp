@@ -1,14 +1,13 @@
 #include "ROSTypeImagePubSubMono.hpp"
+#include "../../common/image_filters.hpp"
 #include <iostream>
 #include <chrono>
-#include <yaml-cpp/yaml.h>
 
 ROSTypeImagePubSubMono::ROSTypeImagePubSubMono(uint16_t domain_number)
     : Node(domain_number), publish_topic_name_("default_topic"), subscribe_topic_name_("default_topic"), interval_ms_(1000)
 {
   counter_ = 0;
 
-  gray_msg_ = std::make_shared<sensor_msgs::msg::Image>();
   init();
 }
 
@@ -17,7 +16,6 @@ ROSTypeImagePubSubMono::ROSTypeImagePubSubMono(const std::string &node_name)
 {
   counter_ = 0;
 
-  gray_msg_ = std::make_shared<sensor_msgs::msg::Image>();
   init();
 }
 
@@ -26,7 +24,6 @@ ROSTypeImagePubSubMono::ROSTypeImagePubSubMono(std::shared_ptr<rclcpp::DomainPar
 {
   counter_ = 0;
 
-  gray_msg_ = std::make_shared<sensor_msgs::msg::Image>();
   init();
 }
 
@@ -35,7 +32,6 @@ ROSTypeImagePubSubMono::ROSTypeImagePubSubMono(std::shared_ptr<rclcpp::DomainPar
 {
   counter_ = 0;
 
-  gray_msg_ = std::make_shared<sensor_msgs::msg::Image>();
   init();
 }
 
@@ -89,19 +85,12 @@ void ROSTypeImagePubSubMono::callbackSubscribe(sensor_msgs::msg::Image::SharedPt
     return;
   }
 
-  int width = message->width;
-  int height = message->height;
+  auto output = image_example::filter_image(*message, image_example::Filter::Mono);
+  if (!output)
+  {
+    RCLCPP_WARN_ONCE(this->get_logger(), "Skipping invalid or unsupported image (expected bgr8 or rgb8)");
+    return;
+  }
 
-  cv::Mat cv_image(height, width, CV_8UC3, message->data.data());
-
-  cv::Mat gray_image;
-  cv::cvtColor(cv_image, gray_image, cv::COLOR_BGR2GRAY);
-
-  gray_msg_->width = width;
-  gray_msg_->height = height;
-  gray_msg_->encoding = "mono8";
-  gray_msg_->step = gray_image.step;
-  gray_msg_->data = std::vector<uint8_t>(gray_image.data, gray_image.data + gray_image.total() * gray_image.elemSize());
-
-  publisher_ptr_->publish(gray_msg_);
+  publisher_ptr_->publish(output);
 }

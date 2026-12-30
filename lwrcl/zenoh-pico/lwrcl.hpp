@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <forward_list>
 #include <iostream>
 #include <vector>
@@ -11,6 +12,7 @@
 
 namespace lwrcl {
 class Node;
+namespace executors { class SingleThreadedExecutor; }
 void init(int, char **);
 bool ok();
 void shutdown();
@@ -30,8 +32,9 @@ struct Endpoint {
 };
 // Only the single-threaded executor and application use this CDR workspace.
 extern uint8_t *const frame;
+extern size_t dirty_bytes;
 struct Receiver {
-    virtual void poll() = 0;
+    virtual bool poll() = 0;
     virtual ~Receiver() = default;
 };
 }
@@ -44,13 +47,19 @@ public:
     size_t get_subscription_count() const { return pico_matches(handle.get()); }
     void publish(const T &msg) {
         using namespace pico;
-        std::memset(frame, 0, MAX_FRAME);
+        // Storage starts zeroed. Clear the previous write footprint
+        // so CDR padding never exposes old data, including after failures.
+        std::memset(frame, 0, dirty_bytes);
+        dirty_bytes = MAX_FRAME;
         frame[1] = 1;
         cdr::basic_cdr_stream stream(cdr::endianness::little_endian);
         stream.set_buffer(frame + 4, MAX_FRAME - 4);
-        if (!write(stream, msg, cdr::key_mode::not_key) ||
-            pico_publish(handle.get(), frame, stream.position() + 4) < 0)
+        if (!write(stream, msg, cdr::key_mode::not_key) || stream.position() > MAX_FRAME - 4) {
             log(ERROR, "publish failed");
+            return;
+        }
+        dirty_bytes = stream.position() + 4;
+        if (pico_publish(handle.get(), frame, dirty_bytes) < 0) log(ERROR, "publish failed");
     }
     void publish(const std::shared_ptr<T> &msg) { if (msg) publish(*msg); }
     void publish(std::unique_ptr<T> msg) { if (msg) publish(*msg); }
@@ -64,15 +73,26 @@ public:
     Subscription(pico_endpoint *ep, std::function<void(std::shared_ptr<T>)> cb)
         : Endpoint(ep), callback_(std::move(cb)) {}
     size_t get_publisher_count() const { return pico_matches(handle.get()); }
-    void poll() override {
+    bool poll() override {
         using namespace pico;
-        size_t n = pico_take(handle.get(), frame);
-        if (n <= 4 || frame[0] || frame[1] > 1) return;
-        cdr::basic_cdr_stream stream(frame[1] ? cdr::endianness::little_endian
-                                              : cdr::endianness::big_endian);
-        stream.set_buffer(frame + 4, n - 4);
-        auto msg = std::make_shared<T>();
-        if (read(stream, *msg, cdr::key_mode::not_key)) callback_(std::move(msg));
+        int more = 0;
+        std::shared_ptr<T> msg;
+        {
+            // Decode in place. Release the frame before calling application
+            // code, including a callback that publishes or spins recursively.
+            uint8_t *data;
+            size_t n;
+            std::unique_ptr<pico_frame, decltype(&pico_release_frame)> sample(
+                pico_take_frame(handle.get(), &data, &n, &more), pico_release_frame);
+            if (!sample || n <= 4 || data[0] || data[1] > 1) return more;
+            cdr::basic_cdr_stream stream(data[1] ? cdr::endianness::little_endian
+                                                 : cdr::endianness::big_endian);
+            stream.set_buffer(data + 4, n - 4);
+            msg = std::make_shared<T>();
+            if (!read(stream, *msg, cdr::key_mode::not_key)) return more;
+        }
+        callback_(std::move(msg));
+        return more;
     }
 };
 
@@ -92,6 +112,8 @@ public:
     Logger get_logger() const { return Logger(detail::node_logger_name(ns_, name_)); }
     Clock::SharedPtr get_clock() const { return clock_; }
     Time now() const { return clock_->now(); }
+    // Pico runs every callback serially on its sole executor.
+    CallbackGroup::SharedPtr lwrcl_entity_group(const CallbackGroup::SharedPtr &) const { return {}; }
     template<class Rep, class Period, class Callback>
     TimerBase::SharedPtr create_wall_timer(std::chrono::duration<Rep,Period> period, Callback cb) {
         auto timer = std::make_shared<TimerBase>(Duration(period), std::move(cb), nullptr,
@@ -102,6 +124,8 @@ public:
 private:
     friend class core::NodeTopics<Node, Publisher, Subscription>;
     friend void spin_some(std::shared_ptr<Node>);
+    friend class executors::SingleThreadedExecutor;
+    bool poll_once();
     unsigned id_;
     std::string name_, ns_, fqn_;
     pico::Endpoint token_;

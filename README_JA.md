@@ -528,6 +528,8 @@ LWRCL_LOG_LEVEL=debug ./my_node                 # 環境変数で既定のレベ
 
 コードでは `Logger::set_level()` で変えます。printf 形式の引数は trivially copyable な型に限ります。`std::string` は `.c_str()` で渡します。
 
+共通ランタイムのログは既定で標準出力に書き込みます。`RCUTILS_LOGGING_USE_STDOUT=0` で標準エラー出力に切り替わります。色は端末でのみ自動的に付きます。`RCUTILS_COLORIZED_OUTPUT=0` で無効に、`1` で常に有効にできます。
+
 ### Executor
 
 ```cpp
@@ -538,7 +540,11 @@ executor.spin();
 
 `SingleThreadedExecutor`、`spin_some()`、`WaitSet` も使えます。
 
-コールバックグループ（`create_callback_group`、`MutuallyExclusive` / `Reentrant`）はすべての生成関数で受け付けますが、1 つのノードのコールバックは 1 つずつ実行するので、Reentrant でも並列にはなりません。Executor に追加できるのはノードだけで、グループは追加できません。`all` のグラフ問い合わせ（`count_publishers`、`count_subscribers`、`get_topic_names_and_types`、`get_node_names`）は、Zenoh では ROS 2 のグラフ、Native では同じ IPC ディレクトリの LWRCL ノード、DDS 系・vsomeip・Adaptive AUTOSAR では同じバックエンド・ドメイン・探索ディレクトリの LWRCL ノードを対象にします。詳しくは [docs/api_specification.md](docs/api_specification.md#49-executors) を参照してください。
+Native と Zenoh の Executor は `add_callback_group()` と `remove_callback_group()` に対応しています。マルチスレッド実行では Reentrant グループのコールバックを並列に処理できます。他のバックエンドもグループ指定を受け付けますが、ノード単位で逐次実行する場合があります。
+
+Fast DDS、Cyclone DDS、RTI、vSomeIP の共通 Executor は、`cancel()` で実行中の `spin()` が終了した後、再度 `spin()` を呼び出せます。クラスの内部レイアウトが変わったため、更新時はアプリとライブラリを一緒に再ビルドしてください。
+
+`all` のグラフ問い合わせ（`count_publishers`、`count_subscribers`、`get_topic_names_and_types`、`get_node_names`）は、Zenoh では ROS 2 のグラフ、Native では同じ IPC ディレクトリの LWRCL ノード、DDS 系・vsomeip・Adaptive AUTOSAR では同じバックエンド・ドメイン・探索ディレクトリの LWRCL ノードを対象にします。詳しくは [docs/api_specification.md](docs/api_specification.md#49-executors) を参照してください。
 
 ---
 
@@ -643,6 +649,17 @@ RTI Connext DDS 7.7.0 では全 5 段階が通りました。検証に使った�
 
 生成した型やライブラリはバックエンドごとに互換性がないので、1 つのアプリに別のバックエンドのヘッダやライブラリを混ぜないでください。
 
+### Fast DDS サービス更新時の注意
+
+Fast DDS ではサーバーを先に更新してください。クライアントは送信元の GUID とシーケンス番号で応答を照合するため、複数のクライアントで同じサービスを使えます。遅延応答の順序も問いません。旧サーバーからの識別情報のない応答は破棄されます。タイムアウト後に `client->prune_pending_requests()` を呼ぶと、そのクライアントの未完了の要求が**すべて**解放されます。
+
+### シリアライズ済みバッファの扱い
+
+`SerializedMessage` の内部レイアウトが変わりました。更新時にはライブラリと利用側のアプリを一緒に再ビルドしてください。
+
+- `get_rcl_serialized_message()` で取得した参照から変更できるのは、バッファ内のデータと容量内の `buffer_length` です。容量の変更には `reserve()` を使います。
+- `set_buffer()` で外部のメモリを借用する場合、利用中は元のメモリを解放しないでください。別のメッセージに所有権を渡すには `release_rcl_serialized_message()` を使います。借用中のデータはこのときコピーされます。
+
 ### QoS の反映範囲
 
 | QoS | Native | FastDDS | CycloneDDS / RTI | Zenoh | vsomeip | Adaptive AUTOSAR |
@@ -651,6 +668,10 @@ RTI Connext DDS 7.7.0 では全 5 段階が通りました。検証に使った�
 | Reliability | Best effort | ✅ | ✅ | ✅（輻輳時にブロックするか破棄するか） | 反映しない | binding / 配備設定による |
 | Durability | Volatile | ✅ | ✅ | ✅（`TRANSIENT_LOCAL` は advanced publisher のキャッシュ） | 反映しない | binding / 配備設定による |
 | Deadline / Lifespan / Liveliness | 未対応 | ✅ | ✅ | API で値を保持するのみ | API で値を保持するのみ | 配備設定による |
+
+`SystemDefaultsQoS().depth()` は RMW の既定値を表す 0 を返します。LWRCL の通信側では `KEEP_LAST` の深さ 0 を 10 件として扱います。`KEEP_ALL` と `TRANSIENT_LOCAL` を併用した場合、プロセス内通信と Zenoh の advanced publisher は後から参加する購読者向けに直近 100 件まで保持します。
+
+FastDDS と CycloneDDS では、有限の Deadline、Liveliness Lease、送信側の Lifespan は秒部が 0〜2,147,483,647、ナノ秒部が 0〜999,999,999 の範囲に限られます。範囲外の値で通信オブジェクトを作成すると `std::invalid_argument` が発生します。
 
 ### Loaned Message とゼロコピー
 

@@ -23,6 +23,7 @@ FIXED = {"fixed-c": "cyclonedds_fixed", "native-fixed": "native_fixed",
          "native-loan": "native_fixed_loan"}
 RMW = {"ros-c": "rmw_cyclonedds_cpp", "ros-f": "rmw_fastrtps_cpp", "ros-z": "rmw_zenoh_cpp"}
 WORKLOAD = {"string": (1000, 64), "image": (30, 640 * 480)}
+MISS_PHASES = ("missed_busy", "missed_wake", "missed_prepare")
 
 
 def environment(mode):
@@ -64,12 +65,16 @@ def usage(pid):
 
 # POSIX process CPU clocks include all threads and avoid /proc's 10 ms
 # accounting granularity for short, low-load runs.
-getclock = ctypes.CDLL(None).clock_getcpuclockid
-getclock.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
-getclock.restype = ctypes.c_int
+# Keep the report and aggregation helpers importable on non-Linux hosts.
+getclock = getattr(ctypes.CDLL(None), "clock_getcpuclockid", None)
+if getclock is not None:
+    getclock.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+    getclock.restype = ctypes.c_int
 
 
 def cpu(processes):
+    if getclock is None:
+        raise RuntimeError("CPU profiling requires clock_getcpuclockid on Linux")
     total = 0
     for p in processes:
         clock = ctypes.c_int()
@@ -104,38 +109,61 @@ def stop(proc):
             proc.wait()
 
 
-def summarize(events, warmup, count, start, hz, expected):
-    sent, received = {}, {}
+def summarize(events, warmup, count, start, hz, expected, *, fixed=False):
+    def due(seq):
+        return start + seq * 10**9 // hz
+
+    sent, received, published, skipped = {}, {}, {}, {}
+    allowed = {"tx", expected, *MISS_PHASES}
+    if fixed:
+        allowed.add("publish")
     duplicates = 0
     for seq, ns, path in events:
         if not 0 <= seq < count:
             raise ValueError("Out-of-range sequence")
-        if path not in ("tx", expected):
+        if path not in allowed:
             raise ValueError(f"Expected {expected}, got {path}")
         if seq < warmup:
             continue
-        if path == "tx":
-            if seq in sent:
-                raise ValueError("Duplicate transmit sequence")
-            sent[seq] = ns
+        if path in MISS_PHASES:
+            if seq in skipped or ns < due(seq + 1):
+                raise ValueError("Invalid missed slot")
+            skipped[seq] = path
+        elif path in ("tx", "publish"):
+            times = sent if path == "tx" else published
+            if seq in times or not due(seq) <= ns < due(seq + 1):
+                raise ValueError("Duplicate or out-of-slot transmission")
+            times[seq] = ns
         elif seq in received:
             duplicates += 1
         else:
             received[seq] = ns
     if not received or not received.keys() <= sent.keys():
         raise ValueError("Missing data or unexpected receive sequence")
+    if sent.keys() & skipped.keys():
+        raise ValueError("Slot both sent and missed")
+    if published and (published.keys() != sent.keys() or
+                      any(t < sent[i] or t > received.get(i, t) for i, t in published.items())):
+        raise ValueError("Invalid publish timestamps")
     latencies = sorted((ns - sent[i]) / 1000 for i, ns in received.items())
     if latencies[0] < 0:
         raise ValueError("Negative latency")
     scheduled = count - warmup
     duration = scheduled / hz
-    late = sum(ns >= start + (i + 1) * 10**9 // hz for i, ns in received.items())
+    late = sum(ns >= due(i + 1) for i, ns in received.items())
+    # Earlier binaries omitted skip events and fixed-image publish timestamps.
+    # Keep those trials usable without treating preparation as publication.
+    delays = sorted((t - due(i)) / 1000 for i, t in (published if fixed else sent).items())
     row = dict(scheduled=scheduled, sent=len(sent), received=len(received),
                missed=scheduled - len(sent), lost=len(sent) - len(received),
                duplicates=duplicates, late=late, delivered_hz=round(len(received) / duration, 3))
     for percentile in (50, 90, 99):
         row[f"p{percentile}_us"] = latencies[math.ceil(len(latencies) * percentile / 100) - 1]
     row["min_us"] = latencies[0]
+    for phase in MISS_PHASES:
+        row[phase] = sum(reason == phase for reason in skipped.values())
+    row["missed_unknown"] = row["missed"] - len(skipped)
+    row["p99_tx_delay_us"] = delays[math.ceil(len(delays) * 0.99) - 1] if delays else None
     return row
 
 
@@ -217,7 +245,7 @@ def trial(mode, topology, payload, cpus, smoke, tmp, maps, *, native_rx=None):
         for role in roles:
             with (tmp / role).open() as f:
                 events.extend((int(seq), int(ns), kind) for seq, ns, kind in csv.reader(f))
-        metrics = summarize(events, warmup, count, start, hz, path)
+        metrics = summarize(events, warmup, count, start, hz, path, fixed=mode in FIXED)
         with maps.open("a") as manifest:
             for lib in sorted(libraries):
                 print(mode, lib, sep="\t", file=manifest)

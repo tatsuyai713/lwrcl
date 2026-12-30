@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <forward_list>
+#include "core/entity_snapshot.hpp"
 #include <functional>
 #include <future>
 #include <iostream>
@@ -117,14 +118,14 @@ namespace lwrcl
     template <typename T, typename Callback>
     std::shared_ptr<Service<T>> make_transport_service(const std::string &resolved, Callback callback_function)
     {
-      return std::make_shared<Service<T>>(
+      return Service<T>::create(
           participant_, resolved, std::move(callback_function), callback_mutex_);
     }
 
     template <typename T>
     std::shared_ptr<Client<T>> make_transport_client(const std::string &resolved)
     {
-      return std::make_shared<Client<T>>(participant_, resolved, callback_mutex_);
+      return Client<T>::create(participant_, resolved, callback_mutex_);
     }
 
   public:
@@ -235,8 +236,8 @@ namespace lwrcl
 
     std::atomic<uint64_t> entity_generation_{0};
     std::forward_list<std::shared_ptr<IPublisher>> publisher_list_;
-    std::forward_list<std::shared_ptr<ISubscription>> subscription_list_;
-    std::forward_list<std::shared_ptr<ITimerBase>> timer_list_;
+    core::EntityList<ISubscription> subscription_list_;
+    core::EntityList<ITimerBase> timer_list_;
     mutable std::mutex timer_list_mutex_;
     std::forward_list<std::shared_ptr<IService>> service_list_;
     std::forward_list<std::shared_ptr<IClient>> client_list_;
@@ -307,6 +308,8 @@ namespace lwrcl
       // Fast path: reuse owned buffer in-place when capacity is sufficient
       if (serialized_message->owns_buffer() && serialized_message->capacity() > 4)
       {
+        // The direct writer bypasses reserve(), which normally validates the descriptor.
+        serialized_message->checked_buffer();
         auto &raw = serialized_message->get_rcl_serialized_message();
         try
         {
@@ -350,7 +353,7 @@ namespace lwrcl
         throw std::invalid_argument("serialized_message and message must not be null");
       }
 
-      const auto &raw = serialized_message->get_rcl_serialized_message();
+      const auto &raw = serialized_message->checked_buffer();
       if (raw.buffer == nullptr || raw.length < 4)
       {
         throw std::runtime_error("SerializedMessage buffer is empty or truncated");

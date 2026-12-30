@@ -89,7 +89,7 @@ private:
 
   void sensor_callback(sensor_msgs::msg::Image::SharedPtr msg)
   {
-    RCLCPP_INFO(this->get_logger(), "Received image: %dx%d, frame_id: %s",
+    RCLCPP_INFO(this->get_logger(), "Received image: %ux%u, frame_id: %s",
                 msg->width, msg->height, msg->header.frame_id.c_str());
   }
 

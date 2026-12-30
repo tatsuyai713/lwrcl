@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <forward_list>
+#include "core/entity_snapshot.hpp"
 #include <functional>
 #include <future>
 #include <iostream>
@@ -107,7 +108,7 @@ namespace lwrcl
     template <typename T, typename Callback>
     std::shared_ptr<Service<T>> make_transport_service(const std::string &resolved, Callback callback_function)
     {
-      return std::make_shared<Service<T>>(
+      return Service<T>::create(
           participant_.get(), resolved,
           std::move(callback_function), callback_mutex_);
     }
@@ -115,7 +116,7 @@ namespace lwrcl
     template <typename T>
     std::shared_ptr<Client<T>> make_transport_client(const std::string &resolved)
     {
-      return std::make_shared<Client<T>>(
+      return Client<T>::create(
           participant_.get(), resolved, callback_mutex_);
     }
 
@@ -201,8 +202,8 @@ namespace lwrcl
 
     std::atomic<uint64_t> entity_generation_{0};
     std::forward_list<std::shared_ptr<IPublisher>> publisher_list_;
-    std::forward_list<std::shared_ptr<ISubscription>> subscription_list_;
-    std::forward_list<std::shared_ptr<ITimerBase>> timer_list_;
+    core::EntityList<ISubscription> subscription_list_;
+    core::EntityList<ITimerBase> timer_list_;
     mutable std::mutex timer_list_mutex_;
     std::forward_list<std::shared_ptr<IService>> service_list_;
     std::forward_list<std::shared_ptr<IClient>> client_list_;
@@ -264,7 +265,9 @@ namespace lwrcl
     class SingleThreadedExecutor : public Executor
     {
     public:
+      using SharedPtr = std::shared_ptr<SingleThreadedExecutor>;
       SingleThreadedExecutor();
+      explicit SingleThreadedExecutor(const ExecutorOptions &) : SingleThreadedExecutor() {}
       ~SingleThreadedExecutor();
 
       SingleThreadedExecutor(const SingleThreadedExecutor &) = delete;
@@ -281,6 +284,7 @@ namespace lwrcl
 
     private:
       std::vector<Node::SharedPtr> nodes_;
+      std::shared_ptr<const decltype(nodes_)> dispatch_cache_;
       mutable std::mutex mutex_;
       std::atomic<bool> stop_flag_{true};
     };
@@ -288,6 +292,7 @@ namespace lwrcl
     class MultiThreadedExecutor : public Executor
     {
     public:
+      using SharedPtr = std::shared_ptr<MultiThreadedExecutor>;
       MultiThreadedExecutor();
       MultiThreadedExecutor(const ExecutorOptions &, size_t threads = 0)
           : MultiThreadedExecutor() { (void)threads; }
@@ -308,6 +313,7 @@ namespace lwrcl
 
     private:
       std::vector<Node::SharedPtr> nodes_;
+      std::shared_ptr<const decltype(nodes_)> dispatch_cache_;
       std::vector<std::thread> threads_;
       mutable std::mutex mutex_;
       std::atomic<bool> stop_flag_{true};
@@ -320,123 +326,7 @@ namespace lwrcl
 
 #include "core/spin_future.inc"
 
-  namespace cdr_compat
-  {
-    template <typename Fn>
-    struct second_arg;
-
-    template <typename C, typename A1, typename A2>
-    struct second_arg<void (C::*)(A1, A2)>
-    {
-      using type = A2;
-    };
-
-    template <typename Stream>
-    constexpr auto not_key_arg()
-    {
-      using key_arg_t = typename second_arg<decltype(&Stream::set_mode)>::type;
-      if constexpr (std::is_same<key_arg_t, bool>::value)
-      {
-        return false;
-      }
-      else
-      {
-        return key_arg_t::not_key;
-      }
-    }
-  } // namespace cdr_compat
-
-  template <typename T>
-  class Serialization
-  {
-  public:
-    static void serialize_message(const T *message, SerializedMessage *serialized_message)
-    {
-      if (message == nullptr || serialized_message == nullptr)
-      {
-        throw std::invalid_argument("message and serialized_message must not be null");
-      }
-
-      using namespace org::eclipse::cyclonedds::core::cdr;
-      const auto not_key = cdr_compat::not_key_arg<cdr_stream>();
-
-      basic_cdr_stream sizer(native_endian());
-      if (!move(sizer, *message, not_key))
-      {
-        throw std::runtime_error("Failed to compute CDR serialized size");
-      }
-      const size_t payload_size = sizer.position();
-
-      serialized_message->reserve(payload_size + 4);
-      auto &raw = serialized_message->get_rcl_serialized_message();
-      write_cdr_header(raw.buffer);
-
-      basic_cdr_stream writer(native_endian());
-      writer.set_buffer(raw.buffer + 4, payload_size);
-      if (!write(writer, *message, not_key))
-      {
-        throw std::runtime_error("Failed to serialize message to CDR");
-      }
-      raw.length = payload_size + 4;
-    }
-
-    static void deserialize_message(const SerializedMessage *serialized_message, T *message)
-    {
-      if (serialized_message == nullptr || message == nullptr)
-      {
-        throw std::invalid_argument("serialized_message and message must not be null");
-      }
-
-      using namespace org::eclipse::cyclonedds::core::cdr;
-      const auto not_key = cdr_compat::not_key_arg<cdr_stream>();
-
-      const auto &raw = serialized_message->get_rcl_serialized_message();
-      if (raw.buffer == nullptr || raw.length < 4)
-      {
-        throw std::runtime_error("SerializedMessage buffer is empty or truncated");
-      }
-      if (raw.length == 4)
-      {
-        *message = T{};
-        return;
-      }
-
-      const endianness stream_endian =
-          (static_cast<unsigned char>(raw.buffer[1]) & 0x01u)
-              ? endianness::little_endian
-              : endianness::big_endian;
-
-      basic_cdr_stream reader(stream_endian);
-      reader.set_buffer(raw.buffer + 4, raw.length - 4);
-      if (!read(reader, *message, not_key))
-      {
-        throw std::runtime_error("Failed to deserialize CDR message");
-      }
-    }
-
-  private:
-    static org::eclipse::cyclonedds::core::cdr::endianness native_endian()
-    {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-      return org::eclipse::cyclonedds::core::cdr::endianness::big_endian;
-#else
-      return org::eclipse::cyclonedds::core::cdr::endianness::little_endian;
-#endif
-    }
-
-    static void write_cdr_header(char *buffer)
-    {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-      buffer[0] = 0x00;
-      buffer[1] = 0x00;
-#else
-      buffer[0] = 0x00;
-      buffer[1] = 0x01;
-#endif
-      buffer[2] = 0x00;
-      buffer[3] = 0x00;
-    }
-  };
+#include "core/cdr_serialization.inc"
 
 } // namespace lwrcl
 

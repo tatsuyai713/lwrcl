@@ -3,13 +3,14 @@
 
 #include "callback_helpers.hpp"
 #include "core/callback_group.hpp"
-#include "core/subscription_types.hpp"
+#include "core/message_queue.hpp"
 #include "core/native_graph.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <iostream>
@@ -146,25 +147,18 @@ namespace lwrcl
       std::shared_ptr<std::condition_variable> node_cv;
       std::shared_ptr<std::mutex> node_mtx;
       std::shared_ptr<std::atomic<bool>> node_pending;
+      // A dropped sample's deleter may re-enter this subscription.
+      std::shared_ptr<T> dropped_poll, dropped_dispatch;
 
       {
         std::lock_guard<std::mutex> lock(queue_mutex_);
         if (use_poll_buffer_.load(std::memory_order_relaxed))
         {
-          pollable_buffer_.push_back(BufferedMessage{msg, info});
-          if (pollable_buffer_.size() > buffer_bound_)
-          {
-            pollable_buffer_.pop_front();
-          }
+          dropped_poll = pollable_buffer_.push({msg, info}, buffer_bound_);
         }
         if (callback_function_)
         {
-          // KEEP_LAST(depth): keep only the newest `depth` undelivered samples.
-          dispatch_queue_.push_back(BufferedMessage{std::move(msg), info});
-          if (dispatch_queue_.size() > buffer_bound_)
-          {
-            dispatch_queue_.pop_front();
-          }
+          dropped_dispatch = dispatch_queue_.push({std::move(msg), info}, buffer_bound_);
           queued_.store(dispatch_queue_.size(), std::memory_order_release);
         }
         ext_cv = external_notify_cv_;
@@ -192,7 +186,7 @@ namespace lwrcl
         }
         node_cv->notify_all();
       }
-      queue_cv_.notify_one();
+      if (!stop_flag_.load(std::memory_order_acquire)) queue_cv_.notify_one();
     }
 
     // LWRCL: the callback group (nullptr: the node's default group) and the mutex the callback
@@ -206,6 +200,7 @@ namespace lwrcl
     // Runs the callbacks of all queued messages; returns whether any ran. The callback's mutex is
     // taken before a message is taken from the queue, so callbacks of a MutuallyExclusive group
     // run in arrival order also when several executor threads dispatch.
+    template <bool Single = false>
     bool invoke_pending()
     {
       bool did_work = false;
@@ -217,8 +212,7 @@ namespace lwrcl
         {
           std::lock_guard<std::mutex> lock(queue_mutex_);
           if (dispatch_queue_.empty()) break;
-          next = std::move(dispatch_queue_.front());
-          dispatch_queue_.pop_front();
+          next = dispatch_queue_.pop();
           queued_.store(dispatch_queue_.size(), std::memory_order_release);
         }
         auto &msg = next.message;
@@ -238,6 +232,7 @@ namespace lwrcl
           {
             std::cerr << "Unknown exception in subscription callback." << std::endl;
           }
+          if constexpr (Single) return true;
         }
       }
       return did_work;
@@ -261,10 +256,10 @@ namespace lwrcl
 
     bool take(std::shared_ptr<T> &out_msg, MessageInfo &info)
     {
-      std::lock_guard<std::mutex> lock(queue_mutex_);
+      std::unique_lock<std::mutex> lock(queue_mutex_);
       if (pollable_buffer_.empty()) return false;
-      auto front = std::move(pollable_buffer_.front());
-      pollable_buffer_.pop_front();
+      auto front = pollable_buffer_.pop();
+      lock.unlock();
       out_msg = std::move(front.message);
       info = front.info;
       return true;
@@ -294,11 +289,8 @@ namespace lwrcl
     }
 
   private:
-    struct BufferedMessage
-    {
-      std::shared_ptr<T> message;
-      MessageInfo info;
-    };
+    using MessageQueue = core::MessageQueue<T>;
+    using BufferedMessage = typename MessageQueue::BufferedMessage;
 
     void waitset_loop()
     {
@@ -313,8 +305,7 @@ namespace lwrcl
           if (stop_flag_.load(std::memory_order_acquire)) break;
           if (!dispatch_queue_.empty())
           {
-            next = std::move(dispatch_queue_.front());
-            dispatch_queue_.pop_front();
+            next = dispatch_queue_.pop();
             queued_.store(dispatch_queue_.size(), std::memory_order_release);
           }
         }
@@ -350,8 +341,8 @@ namespace lwrcl
     std::thread waitset_thread_;
     mutable std::mutex queue_mutex_;
     std::condition_variable queue_cv_;
-    std::deque<BufferedMessage> pollable_buffer_;
-    std::deque<BufferedMessage> dispatch_queue_;
+    MessageQueue pollable_buffer_;
+    MessageQueue dispatch_queue_;
     std::atomic<size_t> queued_{0};  // dispatch_queue_.size(), readable without queue_mutex_
     std::shared_ptr<CallbackGroup> group_;
     size_t buffer_bound_;
@@ -376,7 +367,32 @@ namespace lwrcl
     virtual void detach_from_node() = 0;
     // Runs pending callbacks; returns whether any callback ran.
     virtual bool invoke_pending() = 0;
+    virtual bool invoke_one() = 0;
   };
+
+  namespace zenoh_compat
+  {
+    // Topic samples, queries and replies use the same CDR encapsulation.
+    // CDR reads 16- and 32-bit values through typed pointers. Zenoh may
+    // provide a slice at a non-aligned offset inside a transport frame.
+    template<class T>
+    std::shared_ptr<T> decode_payload(const zenoh::Bytes &payload)
+    {
+      auto decode = [](const uint8_t *data, size_t size) -> std::shared_ptr<T> {
+        if (size < 4) return {};
+        auto message = std::make_shared<T>();
+        Serialization<T>::deserialize_from_buffer(data, size, message.get());
+        return message;
+      };
+      auto slices = payload.slice_iter();
+      const auto first = slices.next();
+      if (!first) return {};
+      if (!slices.next() && reinterpret_cast<std::uintptr_t>(first->data) % alignof(uint32_t) == 0)
+        return decode(first->data, first->len);
+      const auto buffer = payload.as_vector();
+      return decode(buffer.data(), buffer.size());
+    }
+  } // namespace zenoh_compat
 
   template <typename T>
   class Subscription : public ISubscription, public std::enable_shared_from_this<Subscription<T>>
@@ -424,23 +440,9 @@ namespace lwrcl
         if (!alive->load(std::memory_order_acquire)) return;
         try
         {
-          auto msg = std::make_shared<T>();
-          // Deserialize straight from the payload when it is one contiguous
-          // slice (the usual case); only fragmented payloads are copied.
           const zenoh::Bytes &payload = sample.get_payload();
-          auto slices = payload.slice_iter();
-          const auto first = slices.next();
-          if (first && !slices.next())
-          {
-            if (first->len < 4) return;
-            Serialization<T>::deserialize_from_buffer(first->data, first->len, msg.get());
-          }
-          else
-          {
-            const std::vector<uint8_t> buf = payload.as_vector();
-            if (buf.size() < 4) return;
-            Serialization<T>::deserialize_from_buffer(buf.data(), buf.size(), msg.get());
-          }
+          auto msg = zenoh_compat::decode_payload<T>(payload);
+          if (!msg) return;
 
           MessageInfo info;
           info.from_intra_process = false;
@@ -572,6 +574,11 @@ namespace lwrcl
     void lwrcl_set_callback_group(std::shared_ptr<CallbackGroup> group, std::shared_ptr<std::mutex> mutex)
     {
       if (waitset_) waitset_->set_callback_group(std::move(group), std::move(mutex));
+    }
+
+    bool invoke_one() override
+    {
+      return waitset_ && waitset_->template invoke_pending<true>();
     }
 
     bool invoke_pending() override

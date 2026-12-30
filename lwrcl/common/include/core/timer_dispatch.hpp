@@ -12,6 +12,7 @@
 #include "core/single_thread_timer.hpp"
 #else
 #include "core/callback_group.hpp"
+#include "core/dds_callback_scope.hpp"
 
 namespace lwrcl
 {
@@ -29,6 +30,8 @@ namespace lwrcl
       // Claim the callback group before the period so a busy executor never loses a tick.
       bool acquire(const std::shared_ptr<TimerMutex> &mutex, std::unique_lock<TimerMutex> &lock) const
       {
+        // A nested spin must leave a due tick available to the outer dispatch.
+        if (mutex && DdsCallbackScope::holds(mutex.get())) return false;
         if (!filtered()) return true;
         return callback_may_run(group_.get()) &&
                (!dispatch_context().try_lock || acquire_callback(group_.get(), mutex, lock));
@@ -39,7 +42,7 @@ namespace lwrcl
         if (!filtered()) return std::chrono::nanoseconds::zero();
         if (!callback_may_run(group_.get())) return std::chrono::nanoseconds::max();
         // Recheck a busy mutually exclusive group without spinning on a due timer.
-        if (dispatch_context().try_lock && mutex)
+        if (dispatch_context().try_lock && mutex && !DdsCallbackScope::holds(mutex.get()))
         {
           if (!mutex->try_lock()) return std::chrono::milliseconds(1);
           mutex->unlock();

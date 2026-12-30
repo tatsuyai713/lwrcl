@@ -13,12 +13,15 @@
  *  - Logger usage with structured output
  */
 
+#include <algorithm>
 #include <chrono>
+#include <cinttypes>
 #include <memory>
 #include <random>
 #include <vector>
 #include <cstring>
 
+#include "pipeline_utils.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp/qos.hpp"
 #include "sensor_msgs/msg/image.hpp"
@@ -53,6 +56,11 @@ public:
     get_parameter("keyframe_interval", keyframe_interval_);
     get_parameter("stream_name", stream_name_);
 
+    pixels_ = pipeline::checked_pixels(width_, height_, 1);
+    const auto period = pipeline::frame_period(target_fps_);
+    if (keyframe_interval_ <= 0)
+      throw std::invalid_argument("keyframe_interval must be positive");
+
     RCLCPP_INFO(get_logger(), "Encoder config: %dx%d @ %.1f fps, stream=%s",
                 width_, height_, target_fps_, stream_name_.c_str());
 
@@ -67,7 +75,6 @@ public:
       "/diagnostics/video_status", status_qos);
 
     // --- Encode timer ---
-    auto period = std::chrono::milliseconds(static_cast<int>(1000.0 / target_fps_));
     encode_timer_ = create_wall_timer(period, std::bind(&VideoEncoder::encode_frame, this));
 
     // --- Status report timer (1 Hz) ---
@@ -83,14 +90,13 @@ private:
   void encode_frame()
   {
     frame_count_++;
-    bool is_keyframe = (frame_count_ % keyframe_interval_) == 1;
+    bool is_keyframe = pipeline::is_keyframe(frame_count_, keyframe_interval_);
 
     // Simulate compressed frame data — keyframes are larger
-    size_t frame_size = is_keyframe ? (width_ * height_ / 4) : (width_ * height_ / 40);
+    const std::size_t frame_size = std::max<std::uint32_t>(1, pixels_ / (is_keyframe ? 4 : 40));
 
     auto msg = std::make_shared<sensor_msgs::msg::Image>();
-    msg->header.stamp.sec = static_cast<int32_t>(frame_count_ / static_cast<uint64_t>(target_fps_));
-    msg->header.stamp.nanosec = 0;
+    msg->header.stamp = get_clock()->now();
     msg->header.frame_id = stream_name_;
     msg->width = static_cast<uint32_t>(width_);
     msg->height = static_cast<uint32_t>(height_);
@@ -105,7 +111,7 @@ private:
     video_pub_->publish(msg);
 
     if (is_keyframe) {
-      RCLCPP_INFO(get_logger(), "[frame %lu] KEYFRAME, size=%zu bytes",
+      RCLCPP_INFO(get_logger(), "[frame %" PRIu64 "] KEYFRAME, size=%zu bytes",
                   frame_count_, frame_size);
     }
   }
@@ -118,7 +124,7 @@ private:
     double bitrate = elapsed > 0 ? (bytes_total_ * 8.0 / 1000.0) / elapsed : 0.0;
 
     auto status = std::make_shared<advanced_msgs::msg::VideoStreamStatus>();
-    status->header.stamp.sec = static_cast<int32_t>(elapsed);
+    status->header.stamp = get_clock()->now();
     status->header.frame_id = "encoder";
     status->stream_name = stream_name_;
     status->width = width_;
@@ -129,17 +135,18 @@ private:
     status->fps_actual = actual_fps;
     status->fps_target = target_fps_;
     status->bitrate_kbps = bitrate;
-    status->is_keyframe = (frame_count_ % keyframe_interval_) == 1;
+    status->is_keyframe = pipeline::is_keyframe(frame_count_, keyframe_interval_);
     status->quality_level = 85;
 
     status_pub_->publish(status);
 
-    RCLCPP_INFO(get_logger(), "Status: %.1f fps (target %.1f), %.1f kbps, %lu frames",
+    RCLCPP_INFO(get_logger(), "Status: %.1f fps (target %.1f), %.1f kbps, %" PRIu64 " frames",
                 actual_fps, target_fps_, bitrate, frame_count_);
   }
 
   // Parameters
   int width_, height_, keyframe_interval_;
+  std::uint32_t pixels_;
   double target_fps_;
   std::string stream_name_;
 
@@ -235,7 +242,7 @@ private:
 
     report->data = text;
     report_pub_->publish(report);
-    RCLCPP_INFO(get_logger(), "Published report (%lu frames received)", frames_received_);
+    RCLCPP_INFO(get_logger(), "Published report (%" PRIu64 " frames received)", frames_received_);
   }
 
   // State
@@ -255,7 +262,7 @@ private:
 // ==========================================================================
 // Main — Wire up encoder + monitor with shared participant and executor
 // ==========================================================================
-int main(int argc, char *argv[])
+int main(int argc, char *argv[]) try
 {
   rclcpp::init(argc, argv);
 
@@ -277,4 +284,10 @@ int main(int argc, char *argv[])
 
   rclcpp::shutdown();
   return 0;
+}
+catch (const std::exception &error)
+{
+  RCLCPP_ERROR(rclcpp::get_logger("video_stream_pipeline"), "%s", error.what());
+  rclcpp::shutdown();
+  return 1;
 }

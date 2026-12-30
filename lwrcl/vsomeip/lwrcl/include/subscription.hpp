@@ -1,7 +1,9 @@
 #ifndef LWRCL_SUBSCRIBER_HPP_
 #define LWRCL_SUBSCRIBER_HPP_
 
-#include "core/subscription_types.hpp"
+#include "core/message_queue.hpp"
+#include "core/polling_wait_set.hpp"
+#include <type_traits>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -109,6 +111,21 @@ namespace lwrcl
     bool is_valid_ = false;
   };
 
+  namespace someip_detail
+  {
+    struct WaitSignal
+    {
+      std::mutex mutex;
+      std::condition_variable cv;
+    };
+
+    // One registration per holder. A queue never owns a waiting executor.
+    struct Watch
+    {
+      std::shared_ptr<WaitSignal> signal;
+    };
+  }
+
   struct SubscriptionHolder
   {
     const void *id = nullptr;
@@ -136,7 +153,6 @@ namespace lwrcl
         : callback_function_(std::move(callback_function)),
           node_mutex_(std::move(node_mutex)),
           stop_flag_(false),
-          lwrcl_subscriber_mutex_(std::make_shared<std::mutex>()),
           pollable_buffer_(),
           buffer_bound_(buffer_bound > 0 ? buffer_bound : 1),
           count_(0)
@@ -150,20 +166,37 @@ namespace lwrcl
     SubscriberWaitSet(SubscriberWaitSet &&) = delete;
     SubscriberWaitSet &operator=(SubscriberWaitSet &&) = delete;
 
+    void watch(const std::shared_ptr<someip_detail::Watch> &watcher)
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      watchers_.erase(std::remove_if(watchers_.begin(), watchers_.end(),
+        [](const auto &weak) { return weak.expired(); }), watchers_.end());
+      watchers_.push_back(watcher);
+    }
+
     void on_message_received(std::shared_ptr<T> message)
     {
       if (stop_flag_.load(std::memory_order_acquire) || !message) return;
 
+      lwrcl::MessageInfo info;
+      info.source_timestamp = std::chrono::system_clock::now();
+      std::shared_ptr<T> dropped;
       {
-        lwrcl::MessageInfo new_info;
-        new_info.source_timestamp = std::chrono::system_clock::now();
-        new_info.from_intra_process = false;
-        std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-        pollable_buffer_.emplace_back(message, new_info);
-        if (pollable_buffer_.size() > buffer_bound_)
-        {
-          pollable_buffer_.pop_front();
-        }
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        const bool was_empty = pollable_buffer_.empty();
+        auto queued = callback_function_ ? message : std::move(message);
+        dropped = pollable_buffer_.push(std::move(queued), info, buffer_bound_);
+        buffered_.store(pollable_buffer_.size(), std::memory_order_release);
+        // Pair with the last readiness check before sleeping. has_message()
+        // reads only the atomic count, so it never takes the queue lock.
+        if (was_empty)
+          for (const auto &weak : watchers_)
+            if (auto watcher = weak.lock())
+            {
+              auto &signal = *watcher->signal;
+              { std::lock_guard<std::mutex> sync(signal.mutex); }
+              signal.cv.notify_all();
+            }
       }
 
       if (callback_function_)
@@ -215,12 +248,13 @@ namespace lwrcl
 
     bool take(std::shared_ptr<T> &out_msg, lwrcl::MessageInfo &info)
     {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
+      if (!has_message()) return false;
+      std::unique_lock<std::mutex> lock(queue_mutex_);
       if (pollable_buffer_.empty()) return false;
-      auto front = std::move(pollable_buffer_.front());
-      pollable_buffer_.pop_front();
-      out_msg = std::move(front.first);
-      info = front.second;
+      auto front = pollable_buffer_.pop(info);
+      buffered_.store(pollable_buffer_.size(), std::memory_order_release);
+      lock.unlock();
+      out_msg = std::move(front);
       return true;
     }
 
@@ -228,7 +262,16 @@ namespace lwrcl
     {
       std::shared_ptr<T> msg_ptr;
       if (!take(msg_ptr, info) || !msg_ptr) return false;
-      out_msg = *msg_ptr; // copy instead of move so retained callback shared_ptrs are not corrupted
+      // A callback may retain its sample after take() returns.
+      if constexpr (std::is_nothrow_move_assignable_v<T>)
+      {
+        if (!callback_function_ && msg_ptr.use_count() == 1)
+        {
+          out_msg = std::move(*msg_ptr);
+          return true;
+        }
+      }
+      out_msg = *msg_ptr;
       return true;
     }
 
@@ -241,17 +284,8 @@ namespace lwrcl
       return out_loaned.is_valid();
     }
 
-    bool has_message() const
-    {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-      return !pollable_buffer_.empty();
-    }
-
-    size_t buffered_count() const
-    {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-      return pollable_buffer_.size();
-    }
+    bool has_message() const { return buffered_count() != 0; }
+    size_t buffered_count() const { return buffered_.load(std::memory_order_acquire); }
 
   private:
     std::function<void(std::shared_ptr<T>)> callback_function_;
@@ -261,8 +295,10 @@ namespace lwrcl
     std::shared_ptr<std::mutex> node_cv_mutex_;
     std::shared_ptr<std::atomic<bool>> node_data_pending_;
     std::atomic<bool> stop_flag_;
-    std::shared_ptr<std::mutex> lwrcl_subscriber_mutex_;
-    std::deque<std::pair<std::shared_ptr<T>, lwrcl::MessageInfo>> pollable_buffer_;
+    std::mutex queue_mutex_;
+    core::MessageQueue<T> pollable_buffer_;
+    std::vector<std::weak_ptr<someip_detail::Watch>> watchers_;
+    std::atomic<size_t> buffered_{0};
     size_t buffer_bound_;
     std::atomic<int32_t> count_{0};
   };
@@ -379,6 +415,7 @@ namespace lwrcl
     bool take(std::shared_ptr<T> &out_msg) { lwrcl::MessageInfo info; return waitset_.take(out_msg, info); }
     bool take(T &out_msg) { lwrcl::MessageInfo info; return waitset_.take(out_msg, info); }
 
+    void watch(const std::shared_ptr<someip_detail::Watch> &watcher) { waitset_.watch(watcher); }
     bool has_message() const { return waitset_.has_message(); }
     bool has_data() const { return has_message(); }
     bool take_loaned_message(LoanedSubscriptionMessage<T> &out_loaned) { return waitset_.take_loaned(out_loaned); }
@@ -395,22 +432,18 @@ namespace lwrcl
 
     void handle_message(const std::shared_ptr<vsomeip::message> &vsomeip_msg)
     {
-      if (!vsomeip_msg || !vsomeip_msg->get_payload()) return;
+      if (!vsomeip_msg) return;
 
       auto payload = vsomeip_msg->get_payload();
+      if (!payload) return;
       const vsomeip::byte_t *data = payload->get_data();
       vsomeip::length_t len = payload->get_length();
       if (data == nullptr || len < 4) return;
 
       try
       {
-        SerializedMessage serialized;
-        serialized.set_buffer(
-            reinterpret_cast<char *>(const_cast<vsomeip::byte_t *>(data)),
-            static_cast<size_t>(len));
-
         auto msg = std::make_shared<T>();
-        Serialization<T>::deserialize_message(&serialized, msg.get());
+        Serialization<T>::deserialize_from_buffer(data, len, msg.get());
         waitset_.on_message_received(std::move(msg));
       }
       catch (const std::exception &e)
@@ -470,7 +503,11 @@ namespace lwrcl
       if (!sub) throw std::invalid_argument("Cannot add null subscription to WaitSet");
       SubscriptionHolder holder;
       holder.id = sub.get();
-      holder.has_message = [sub]() -> bool { return sub->has_message(); };
+      if (!signal_) signal_ = std::make_shared<someip_detail::WaitSignal>();
+      auto watcher = std::make_shared<someip_detail::Watch>();
+      watcher->signal = signal_;
+      sub->watch(watcher);
+      holder.has_message = [sub, watcher]() -> bool { return sub->has_message(); };
       holder.take = [sub](void *data_ptr, MessageInfo &info) -> bool {
         T *typed_ptr = static_cast<T *>(data_ptr);
         return sub->take(*typed_ptr, info);
@@ -494,33 +531,30 @@ namespace lwrcl
     template <typename Rep, typename Period>
     WaitResult wait(std::chrono::duration<Rep, Period> timeout)
     {
-      return wait_for(std::chrono::duration_cast<std::chrono::nanoseconds>(timeout));
+      return wait_for(detail::spin_timeout(timeout));
+    }
+
+    template <typename Rep, typename Period>
+    WaitResult wait_for(std::chrono::duration<Rep, Period> timeout)
+    {
+      return wait_for(detail::spin_timeout(timeout));
     }
 
     WaitResult wait_for(std::chrono::nanoseconds timeout)
     {
-      auto start = std::chrono::steady_clock::now();
-      while (true)
-      {
-        for (auto &holder : subs_)
-        {
-          if (holder.has_message()) return WaitResult(WaitResultKind::Ready);
-        }
-        if (!ok()) return WaitResult(WaitResultKind::Error);
-        if (timeout.count() >= 0)
-        {
-          if (std::chrono::steady_clock::now() - start >= timeout)
-          {
-            return WaitResult(WaitResultKind::Timeout);
-          }
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      }
+      return core::poll_subscriptions(subs_, timeout, ok, [this](std::chrono::nanoseconds slice) {
+        std::unique_lock<std::mutex> lock(signal_->mutex);
+        signal_->cv.wait_for(lock, slice, [this] {
+          return std::any_of(subs_.begin(), subs_.end(),
+                             [](const auto &entry) { return entry.has_message(); });
+        });
+      });
     }
 
     const std::vector<SubscriptionHolder> &get_subscriptions() const { return subs_; }
 
   private:
+    std::shared_ptr<someip_detail::WaitSignal> signal_;
     std::vector<SubscriptionHolder> subs_;
   };
 } // namespace lwrcl

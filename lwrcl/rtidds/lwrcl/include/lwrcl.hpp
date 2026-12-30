@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <forward_list>
+#include "core/entity_snapshot.hpp"
 #include <functional>
 #include <future>
 #include <iostream>
@@ -105,14 +106,14 @@ namespace lwrcl
     template <typename T, typename Callback>
     std::shared_ptr<Service<T>> make_transport_service(const std::string &resolved, Callback callback_function)
     {
-      return std::make_shared<Service<T>>(
+      return Service<T>::create(
           participant_, resolved, std::move(callback_function), callback_mutex_);
     }
 
     template <typename T>
     std::shared_ptr<Client<T>> make_transport_client(const std::string &resolved)
     {
-      return std::make_shared<Client<T>>(participant_, resolved, callback_mutex_);
+      return Client<T>::create(participant_, resolved, callback_mutex_);
     }
 
   public:
@@ -198,8 +199,8 @@ namespace lwrcl
 
     std::atomic<uint64_t> entity_generation_{0};
     std::forward_list<std::shared_ptr<IPublisher>> publisher_list_;
-    std::forward_list<std::shared_ptr<ISubscription>> subscription_list_;
-    std::forward_list<std::shared_ptr<ITimerBase>> timer_list_;
+    core::EntityList<ISubscription> subscription_list_;
+    core::EntityList<ITimerBase> timer_list_;
     mutable std::mutex timer_list_mutex_;
     std::forward_list<std::shared_ptr<IService>> service_list_;
     std::forward_list<std::shared_ptr<IClient>> client_list_;
@@ -270,7 +271,7 @@ namespace lwrcl
       {
         throw std::invalid_argument("deserialize_message received a null pointer");
       }
-      const auto &raw = serialized_message->get_rcl_serialized_message();
+      const auto &raw = serialized_message->checked_buffer();
       if (raw.length > 0 && raw.buffer == nullptr)
       {
         throw std::invalid_argument("SerializedMessage buffer is null");

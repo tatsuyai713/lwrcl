@@ -153,6 +153,7 @@ namespace lwrcl
           writer_(nullptr),
           topic_owned_(false)
     {
+      ::lwrcl::detail::validate_dds_durations(qos, true);
       if (participant_ == nullptr)
       {
         throw std::invalid_argument("DomainParticipant pointer must not be null");
@@ -173,7 +174,7 @@ namespace lwrcl
         }
         else
         {
-          writer_qos << dds::core::policy::History::KeepLast(static_cast<int32_t>(qos.get_depth()));
+          writer_qos << dds::core::policy::History::KeepLast(::lwrcl::detail::dds_history_depth(qos));
         }
 
         if (qos.get_reliability() == QoS::ReliabilityPolicy::BEST_EFFORT)

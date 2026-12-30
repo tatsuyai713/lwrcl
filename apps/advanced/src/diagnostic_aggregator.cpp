@@ -5,7 +5,7 @@
  * Demonstrates:
  *  - Custom IDL message types (DiagnosticEntry with nested KeyValue)
  *  - Service server and client (request diagnostics on demand)
- *  - spin_until_future_complete for synchronous service calls
+ *  - Nonblocking service calls with a timeout
  *  - Multiple timers with different periods
  *  - YAML parameter loading (--params-file)
  *  - Namespace isolation for subsystems
@@ -20,7 +20,9 @@
 #include <mutex>
 #include <sstream>
 
+#include "pipeline_utils.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "service_request.hpp"
 #include "rclcpp/qos.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "sensor_msgs/srv/set_camera_info.hpp"
@@ -43,7 +45,7 @@ public:
     : Node(name, ns), tick_count_(0), rng_(42)
   {
     // Parameters
-    declare_parameter("hardware_id", std::string("sensor_board_01"));
+    declare_parameter("hardware_id", name);
     declare_parameter("report_interval_ms", 500);
     declare_parameter("warn_threshold_temp", 75.0);
     declare_parameter("error_threshold_temp", 90.0);
@@ -52,6 +54,9 @@ public:
     get_parameter("report_interval_ms", report_interval_ms_);
     get_parameter("warn_threshold_temp", warn_temp_);
     get_parameter("error_threshold_temp", error_temp_);
+
+    if (report_interval_ms_ <= 0)
+      throw std::invalid_argument("report_interval_ms must be positive");
 
     RCLCPP_INFO(get_logger(), "HW Monitor [%s]: interval=%dms, warn=%.0f°C, error=%.0f°C",
                 hardware_id_.c_str(), report_interval_ms_, warn_temp_, error_temp_);
@@ -76,9 +81,7 @@ private:
     auto entry = std::make_shared<advanced_msgs::msg::DiagnosticEntry>();
 
     // Timestamp
-    auto now = get_clock()->now();
-    entry->header.stamp.sec = static_cast<int32_t>(now.nanoseconds() / 1000000000LL);
-    entry->header.stamp.nanosec = static_cast<uint32_t>(now.nanoseconds() % 1000000000LL);
+    entry->header.stamp = get_clock()->now();
     entry->header.frame_id = "hw_monitor";
     entry->node_name = get_fully_qualified_name();
     entry->hardware_id = hardware_id_;
@@ -133,9 +136,8 @@ private:
 
     diag_pub_->publish(entry);
 
-    const char *level_str[] = {"OK", "WARN", "ERROR", "STALE"};
     RCLCPP_INFO(get_logger(), "[%s] %s — temp=%.1f°C, volt=%.2fV, mem=%d%%",
-                hardware_id_.c_str(), level_str[entry->level],
+                hardware_id_.c_str(), pipeline::diagnostic_level(entry->level),
                 temperature, voltage, mem_usage);
   }
 
@@ -209,7 +211,7 @@ private:
   {
     std::lock_guard<std::mutex> lock(mtx_);
     // Use the response's success field to indicate overall health
-    bool all_ok = true;
+    bool all_ok = !latest_.empty();
     for (auto &pair : latest_) {
       if (pair.second->level >= 2) {
         all_ok = false;
@@ -233,12 +235,11 @@ private:
 
   std::string build_summary_text()
   {
-    const char *level_str[] = {"OK", "WARN", "ERROR", "STALE"};
     std::ostringstream oss;
     oss << "=== System Health Summary (" << latest_.size() << " sources) ===\n";
     for (auto &pair : latest_) {
       auto &e = pair.second;
-      oss << "  [" << level_str[e->level] << "] " << e->hardware_id
+      oss << "  [" << pipeline::diagnostic_level(e->level) << "] " << e->hardware_id
           << " — " << e->message << "\n";
       for (auto &kv : e->values) {
         oss << "       " << kv.key << " = " << kv.value << "\n";
@@ -259,16 +260,14 @@ private:
 
 // ==========================================================================
 // Node 3: HealthChecker — Periodically queries the aggregator service to
-//         demonstrate service client + spin_until_future_complete.
+//         demonstrate nonblocking service client requests.
 // ==========================================================================
 class HealthChecker : public rclcpp::Node
 {
 public:
   HealthChecker()
-    : Node("health_checker", "diagnostics")
+    : Node("health_checker", "diagnostics"), client_(*this, "/diagnostics/get_system_health")
   {
-    client_ = create_client<sensor_msgs::srv::SetCameraInfo>("/diagnostics/get_system_health");
-
     // Check health every 10 seconds
     check_timer_ = create_wall_timer(10s, std::bind(&HealthChecker::check_health, this));
 
@@ -278,35 +277,23 @@ public:
 private:
   void check_health()
   {
-    if (!client_->wait_for_service(2s)) {
-      RCLCPP_WARN(get_logger(), "Health service not available");
-      return;
-    }
-
     auto request = std::make_shared<sensor_msgs::srv::SetCameraInfo::Request>();
-    auto future = client_->async_send_request(request);
-
-    auto rc = rclcpp::spin_until_future_complete(this->shared_from_this(), future, 5s);
-    if (rc == rclcpp::FutureReturnCode::SUCCESS) {
-      auto response = future.get();
-      RCLCPP_INFO(get_logger(), "System health: %s",
-                  response->success ? "HEALTHY" : "DEGRADED");
+    client_.send(request, [logger = get_logger()](const auto &response) {
+      RCLCPP_INFO(logger, "System health: %s", response->success ? "HEALTHY" : "DEGRADED");
       if (!response->status_message.empty()) {
-        RCLCPP_INFO(get_logger(), "\n%s", response->status_message.c_str());
+        RCLCPP_INFO(logger, "\n%s", response->status_message.c_str());
       }
-    } else {
-      RCLCPP_ERROR(get_logger(), "Health check timed out");
-    }
+    });
   }
 
-  rclcpp::Client<sensor_msgs::srv::SetCameraInfo>::SharedPtr client_;
+  pipeline::ServiceRequest<sensor_msgs::srv::SetCameraInfo> client_;
   rclcpp::TimerBase::SharedPtr check_timer_;
 };
 
 // ==========================================================================
 // Main — Multi-threaded executor with namespace-isolated nodes
 // ==========================================================================
-int main(int argc, char *argv[])
+int main(int argc, char *argv[]) try
 {
   rclcpp::init(argc, argv);
 
@@ -325,11 +312,17 @@ int main(int argc, char *argv[])
   executor.add_node(aggregator);
   executor.add_node(checker);
 
-  RCLCPP_INFO(hw1->get_logger(), "Diagnostic system started with %d threads",
+  RCLCPP_INFO(hw1->get_logger(), "Diagnostic system started with %zu threads",
               executor.get_number_of_threads());
   executor.spin();
   executor.cancel();
 
   rclcpp::shutdown();
   return 0;
+}
+catch (const std::exception &error)
+{
+  RCLCPP_ERROR(rclcpp::get_logger("diagnostic_aggregator"), "%s", error.what());
+  rclcpp::shutdown();
+  return 1;
 }

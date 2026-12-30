@@ -1,11 +1,12 @@
 #ifndef LWRCL_SUBSCRIBER_HPP_
 #define LWRCL_SUBSCRIBER_HPP_
 
+#include "core/dds_callback_scope.hpp"
+#include "core/message_queue.hpp"
 #include "core/polling_wait_set.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <deque>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -13,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -149,7 +151,7 @@ namespace lwrcl
   }
 
   template <typename T>
-  class SubscriberWaitSet
+  class SubscriberWaitSet : public std::enable_shared_from_this<SubscriberWaitSet<T>>
   {
   public:
     SubscriberWaitSet(
@@ -161,7 +163,6 @@ namespace lwrcl
           reader_(nullptr),
           stop_flag_(false),
           waitset_thread_(),
-          lwrcl_subscriber_mutex_(std::make_shared<std::mutex>()),
           pollable_buffer_(),
           buffer_bound_(buffer_bound > 0 ? buffer_bound : 1),
           count_(0)
@@ -190,12 +191,14 @@ namespace lwrcl
     void start()
     {
       stop_flag_.store(false, std::memory_order_release);
-      waitset_thread_ = std::thread(&SubscriberWaitSet::run, this);
+      waitset_thread_ = std::thread(&SubscriberWaitSet::run, this->shared_from_this());
     }
 
-    void stop()
+    void stop(bool handover = false)
     {
+      if (!handover) cancelled_.store(true, std::memory_order_release);
       stop_flag_.store(true, std::memory_order_release);
+      std::thread worker;
       {
         std::lock_guard<std::mutex> lock(guard_mutex_);
         if (stop_guard_)
@@ -203,36 +206,34 @@ namespace lwrcl
           try { stop_guard_->trigger_value(true); }
           catch (...) {}
         }
+        worker = std::move(waitset_thread_);
       }
-      if (waitset_thread_.joinable())
-      {
-        if (waitset_thread_.get_id() == std::this_thread::get_id())
-        {
-          waitset_thread_.detach();
-        }
-        else
-        {
-          waitset_thread_.join();
-        }
-      }
+      if (!worker.joinable()) return;
+      // The thread keeps this wait set alive until run() has returned.
+      if (worker.get_id() == std::this_thread::get_id()) worker.detach();
+      else worker.join();
     }
 
-    // Must be called BEFORE resetting subscriber_ and topic_ in Subscription::cleanup().
     void release_dds_resources()
     {
       {
-        std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-        pollable_buffer_.clear();
+        std::unique_lock<std::mutex> lock(buffer_mutex_);
+        auto released = std::exchange(pollable_buffer_, {});
+        buffered_size_.store(0, std::memory_order_relaxed);
+        lock.unlock();  // Destroy queued messages outside the buffer lock.
       }
       std::lock_guard<std::mutex> take_lock(take_mutex_);
       read_cond_.reset();
       reader_.reset();
     }
 
+    bool is_stopped() const { return cancelled_.load(std::memory_order_acquire); }
+
     void add_to_waitset(dds::core::cond::WaitSet &ws)
     {
-      stop();
-      use_poll_buffer_.store(false, std::memory_order_relaxed);
+      stop(true);
+      if (is_stopped()) return;
+      if (callback_function_) use_poll_buffer_.store(false, std::memory_order_relaxed);
       if (read_cond_) ws += *read_cond_;
     }
 
@@ -247,10 +248,9 @@ namespace lwrcl
 
     bool invoke_if_data()
     {
-      if (read_cond_ && read_cond_->trigger_value())
+      if (!is_stopped() && read_cond_ && read_cond_->trigger_value())
       {
-        take_available();
-        return true;
+        return take_available();
       }
       return false;
     }
@@ -274,15 +274,16 @@ namespace lwrcl
 
     bool take(std::shared_ptr<T> &out_msg, lwrcl::MessageInfo &info)
     {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
+      if (!has_message()) return false;
+      std::unique_lock<std::mutex> lock(buffer_mutex_);
       if (pollable_buffer_.empty())
       {
         return false;
       }
-      auto front = std::move(pollable_buffer_.front());
-      pollable_buffer_.pop_front();
-      out_msg = std::move(front.first);
-      info = front.second;
+      auto message = pollable_buffer_.pop(info);
+      buffered_size_.store(pollable_buffer_.size(), std::memory_order_relaxed);
+      lock.unlock();  // Replacing out_msg can run a user deleter.
+      out_msg = std::move(message);
       return true;
     }
 
@@ -293,21 +294,22 @@ namespace lwrcl
       {
         return false;
       }
-      // Copy instead of std::move so read-only DDS/SHM loaned samples and callback shared_ptrs are never corrupted.
-      out_msg = *msg_ptr;
+      // The poll queue owns a separate, non-loaned sample.
+      if constexpr (std::is_nothrow_move_assignable_v<T>)
+        out_msg = std::move(*msg_ptr);
+      else
+        out_msg = *msg_ptr;
       return true;
     }
 
     bool has_message() const
     {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-      return !pollable_buffer_.empty();
+      return buffered_count() != 0;
     }
 
     size_t buffered_count() const
     {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-      return pollable_buffer_.size();
+      return buffered_size_.load(std::memory_order_relaxed);
     }
 
     bool take_loaned(LoanedSubscriptionMessage<T> &out_loaned)
@@ -345,13 +347,23 @@ namespace lwrcl
     dds::sub::DataReader<T> *get_reader() const { return reader_.get(); }
 
   private:
-    void take_available()
+    bool take_available()
     {
-      std::lock_guard<std::mutex> take_lock(take_mutex_);
-      if (!reader_) return;
+      // spin_some and the background reader must dispatch batches in take order.
+      // A recursive spin_some from a callback should simply skip this reader.
+      if (node_mutex_ && detail::DdsCallbackScope::holds(node_mutex_.get())) return false;
+      if (dispatching_.test_and_set(std::memory_order_acquire)) return false;
+      struct ResetDispatch
+      {
+        std::atomic_flag &flag;
+        ~ResetDispatch() { flag.clear(std::memory_order_release); }
+      } reset{dispatching_};
+      std::unique_lock<std::mutex> take_lock(take_mutex_);
+      if (!reader_ || cancelled_.load()) return false;
       try
       {
         dds::sub::LoanedSamples<T> samples = reader_->take();
+        take_lock.unlock();  // A callback may itself request a DDS loan.
         if (samples.length() > 0)
         {
           const bool buffer_for_poll = use_poll_buffer_.load(std::memory_order_relaxed);
@@ -370,13 +382,13 @@ namespace lwrcl
                     std::chrono::duration_cast<std::chrono::system_clock::duration>(
                         std::chrono::seconds(ts.sec()) + std::chrono::nanoseconds(ts.nanosec())));
                 new_info.from_intra_process = false;
+                // A mutable callback can run concurrently with take().
+                auto queued = callback_function_ ? std::make_shared<T>(*message_copy) : std::move(message_copy);
+                std::shared_ptr<T> evicted;
                 {
-                  std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-                  pollable_buffer_.emplace_back(message_copy, new_info);
-                  if (pollable_buffer_.size() > buffer_bound_)
-                  {
-                    pollable_buffer_.pop_front();
-                  }
+                  std::lock_guard<std::mutex> lock(buffer_mutex_);
+                  evicted = pollable_buffer_.push(std::move(queued), new_info, buffer_bound_);
+                  buffered_size_.store(pollable_buffer_.size(), std::memory_order_relaxed);
                 }
               }
               if (callback_function_)
@@ -384,10 +396,18 @@ namespace lwrcl
                 std::unique_lock<std::mutex> lock;
                 if (node_mutex_)
                 {
-                  lock = std::unique_lock<std::mutex>(*node_mutex_);
+                  lock = std::unique_lock<std::mutex>(*node_mutex_, std::defer_lock);
+                  // A callback holding this mutex may be stopping our worker.
+                  while (!lock.try_lock())
+                  {
+                    if (cancelled_.load()) return false;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                  }
                 }
+                if (cancelled_.load()) return false;
                 try
                 {
+                  detail::DdsCallbackScope scope(node_mutex_.get());
                   callback_function_(message_copy);
                 }
                 catch (const std::exception &e)
@@ -401,12 +421,14 @@ namespace lwrcl
               }
             }
           }
+          return true;
         }
       }
       catch (const dds::core::Exception &e)
       {
         std::cerr << "DDS Exception in take_available: " << e.what() << std::endl;
       }
+      return false;
     }
 
     void run()
@@ -481,10 +503,15 @@ namespace lwrcl
     std::atomic<bool> stop_flag_;
     std::mutex guard_mutex_;
     dds::core::cond::GuardCondition *stop_guard_{nullptr};
+    std::atomic<bool> cancelled_{false};
     std::thread waitset_thread_;
-    std::shared_ptr<std::mutex> lwrcl_subscriber_mutex_;
+    std::mutex buffer_mutex_;
+    // Pollers only need a size snapshot. Publish it under buffer_mutex_;
+    // accessing the queue itself still requires the lock.
+    std::atomic<size_t> buffered_size_{0};
+    std::atomic_flag dispatching_ = ATOMIC_FLAG_INIT;
     std::mutex take_mutex_;
-    std::deque<std::pair<std::shared_ptr<T>, lwrcl::MessageInfo>> pollable_buffer_;
+    core::MessageQueue<T> pollable_buffer_;
     size_t buffer_bound_;
     std::atomic<bool> use_poll_buffer_{true};
     mutable std::atomic<int32_t> count_{0};
@@ -497,6 +524,7 @@ namespace lwrcl
     using SharedPtr = std::shared_ptr<ISubscription>;
     virtual ~ISubscription() = default;
     virtual void stop() = 0;
+    virtual bool is_stopped() const { return false; }
     virtual void add_to_waitset(dds::core::cond::WaitSet &ws) = 0;
     virtual void detach_from_waitset(dds::core::cond::WaitSet &ws) = 0;
     virtual bool invoke_if_data() = 0;
@@ -547,54 +575,55 @@ namespace lwrcl
 
     int32_t get_publisher_count() const
     {
-      return waitset_.get_publisher_count();
+      return waitset_->get_publisher_count();
     }
 
-    void stop() override { waitset_.stop(); }
+    void stop() override { waitset_->stop(); }
+    bool is_stopped() const override { return waitset_->is_stopped(); }
 
     void add_to_waitset(dds::core::cond::WaitSet &ws) override
     {
-      waitset_.add_to_waitset(ws);
+      waitset_->add_to_waitset(ws);
     }
 
     void detach_from_waitset(dds::core::cond::WaitSet &ws) override
     {
-      waitset_.detach_from_waitset(ws);
+      waitset_->detach_from_waitset(ws);
     }
 
     bool invoke_if_data() override
     {
-      return waitset_.invoke_if_data();
+      return waitset_->invoke_if_data();
     }
 
-    bool take(std::shared_ptr<T> &out_msg, lwrcl::MessageInfo &info) { return waitset_.take(out_msg, info); }
-    bool take(T &out_msg, lwrcl::MessageInfo &info) { return waitset_.take(out_msg, info); }
+    bool take(std::shared_ptr<T> &out_msg, lwrcl::MessageInfo &info) { return waitset_->take(out_msg, info); }
+    bool take(T &out_msg, lwrcl::MessageInfo &info) { return waitset_->take(out_msg, info); }
 
     bool take(std::shared_ptr<T> &out_msg)
     {
       lwrcl::MessageInfo info;
-      return waitset_.take(out_msg, info);
+      return waitset_->take(out_msg, info);
     }
 
     bool take(T &out_msg)
     {
       lwrcl::MessageInfo info;
-      return waitset_.take(out_msg, info);
+      return waitset_->take(out_msg, info);
     }
 
-    bool has_message() const { return waitset_.has_message(); }
+    bool has_message() const { return waitset_->has_message(); }
     bool has_data() const { return has_message(); }
 
     bool take_loaned_message(LoanedSubscriptionMessage<T> &out_loaned)
     {
-      return waitset_.take_loaned(out_loaned);
+      return waitset_->take_loaned(out_loaned);
     }
 
     bool can_loan_messages() const { return reader_ != nullptr; }
 
     dds::sub::DataReader<T> *get_reader() const { return reader_.get(); }
 
-    size_t get_message_count() const { return waitset_.buffered_count(); }
+    size_t get_message_count() const { return waitset_->buffered_count(); }
 
     std::string get_topic_name() const
     {
@@ -615,12 +644,14 @@ namespace lwrcl
         std::shared_ptr<dds::domain::DomainParticipant> participant_owner)
         : participant_owner_(std::move(participant_owner)),
           participant_(participant),
-          waitset_(std::move(callback_function), std::move(node_mutex), pollable_buffer_bound(qos)),
+          waitset_(std::make_shared<SubscriberWaitSet<T>>(
+              std::move(callback_function), std::move(node_mutex), pollable_buffer_bound(qos))),
           topic_(nullptr),
           subscriber_(nullptr),
           reader_(nullptr),
           topic_owned_(false)
     {
+      ::lwrcl::detail::validate_dds_durations(qos, false);
       if (participant_ == nullptr)
       {
         throw std::invalid_argument("DomainParticipant pointer must not be null");
@@ -640,7 +671,7 @@ namespace lwrcl
         }
         else
         {
-          reader_qos << dds::core::policy::History::KeepLast(static_cast<int32_t>(qos.get_depth()));
+          reader_qos << dds::core::policy::History::KeepLast(::lwrcl::detail::dds_history_depth(qos));
         }
 
         if (qos.get_reliability() == QoS::ReliabilityPolicy::BEST_EFFORT)
@@ -686,8 +717,8 @@ namespace lwrcl
         }
 
         reader_ = std::make_shared<dds::sub::DataReader<T>>(*subscriber_, *topic_, reader_qos);
-        waitset_.ready(reader_);
-        waitset_.start();
+        waitset_->ready(reader_);
+        waitset_->start();
       }
       catch (const dds::core::Exception &e)
       {
@@ -698,9 +729,9 @@ namespace lwrcl
 
     void cleanup()
     {
-      // Stop thread and release ReadCondition / DataReader / LoanedSamples BEFORE resetting subscriber/topic.
-      waitset_.stop();
-      waitset_.release_dds_resources();
+      // Self-shutdown defers DDS cleanup until the callback returns.
+      waitset_->stop();
+      waitset_.reset();
       reader_.reset();
       subscriber_.reset();
       if (topic_ && topic_owned_)
@@ -711,7 +742,7 @@ namespace lwrcl
 
     std::shared_ptr<dds::domain::DomainParticipant> participant_owner_;
     dds::domain::DomainParticipant *participant_;
-    SubscriberWaitSet<T> waitset_;
+    std::shared_ptr<SubscriberWaitSet<T>> waitset_;
     std::shared_ptr<dds::topic::Topic<T>> topic_;
     std::shared_ptr<dds::sub::Subscriber> subscriber_;
     std::shared_ptr<dds::sub::DataReader<T>> reader_;

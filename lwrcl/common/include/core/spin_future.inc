@@ -3,33 +3,35 @@
     template <class Ready, class Duration>
     FutureReturnCode spin_until_ready(const std::shared_ptr<Node> &node, Ready ready, const Duration &timeout)
     {
-      const auto timeout_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(timeout);
-      const auto poll_interval = std::chrono::milliseconds(1);
-      if (timeout_ns.count() < 0)
+      const auto timeout_ns = detail::spin_timeout(timeout);
+      const auto poll_interval = std::chrono::nanoseconds(std::chrono::milliseconds(1));
+      const auto start = std::chrono::steady_clock::now();
+      if (ready()) return SUCCESS;
+      while (ok() && (!node || !node->closed_.load()))
       {
-        while (ok() && (!node || !node->closed_.load()))
-        {
-          if (ready()) return SUCCESS;
-          if (node) node->try_spin_some();
-          std::this_thread::sleep_for(poll_interval);
-        }
-        return INTERRUPTED;
-      }
-
-      const auto deadline = std::chrono::steady_clock::now() + timeout_ns;
-      while (true)
-      {
-        if (ready()) return SUCCESS;
-        if (!ok() || (node && node->closed_.load())) return INTERRUPTED;
-        auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) return TIMEOUT;
+        // Even a zero timeout allows one nonblocking dispatch, as in rclcpp.
+#ifdef LWRCL_HAS_EXECUTOR_BASE
+        // Recheck the future and deadline between callbacks, just like Executor::spin_once.
+        const bool dispatched = node && node->try_spin_one();
+#else
         if (node) node->try_spin_some();
+#endif
         if (ready()) return SUCCESS;
-        now = std::chrono::steady_clock::now();
-        if (now >= deadline) return TIMEOUT;
-        auto remaining = deadline - now;
-        std::this_thread::sleep_for(remaining < poll_interval ? remaining : poll_interval);
+        auto wait = poll_interval;
+        if (timeout_ns.count() >= 0)
+        {
+          const auto elapsed = std::chrono::steady_clock::now() - start;
+          if (elapsed >= timeout_ns) return TIMEOUT;
+          wait = std::min<std::chrono::nanoseconds>(wait, timeout_ns - elapsed);
+        }
+#ifdef LWRCL_HAS_EXECUTOR_BASE
+        if (dispatched) continue;
+#endif
+        std::this_thread::sleep_for(wait);
+        if (ready()) return SUCCESS;
+        if (timeout_ns.count() >= 0 && std::chrono::steady_clock::now() - start >= timeout_ns) return TIMEOUT;
       }
+      return INTERRUPTED;
     }
   } // namespace detail
 

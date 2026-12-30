@@ -29,7 +29,7 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtest-dev
+          sudo apt-get install -y --no-install-recommends libgtest-dev libopencv-core-dev libopencv-imgproc-dev
 
       - name: Configure the standalone core
         run: |
@@ -47,7 +47,9 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
-          cmake --build build-native --parallel 2 --target test_inprocess test_native_ipc
+          cmake --build build-native --parallel 2
+          bash test/check_display.sh
+          bash test/check_opencv.sh
           ctest --test-dir build-native --no-tests=error --output-on-failure
           python3 -m unittest discover -s benchmarks/latency -p 'test_*.py'
 

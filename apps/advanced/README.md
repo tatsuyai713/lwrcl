@@ -32,7 +32,7 @@ Multi-node system diagnostics with hardware monitoring, aggregation, and health 
 **Features demonstrated:**
 - Custom IDL messages with nested types (`DiagnosticEntry` + `KeyValue`)
 - Service server and client pattern
-- `spin_until_future_complete` for synchronous service calls
+- Nonblocking service calls with a five-second timeout
 - `MultiThreadedExecutor` for parallel processing
 - Multiple timers at different frequencies
 - `TransientLocal` durability for late-joining subscribers
@@ -75,7 +75,7 @@ Adaptive-rate image publisher with a WaitSet-based synchronous receiver.
 A robot controller with timer-driven states and service-based command interface.
 
 **Features demonstrated:**
-- Timer control: `cancel()`, `reset()`, `is_canceled()`, `is_ready()`
+- Timer control: `cancel()`, `reset()`, `is_canceled()`
 - Service-based state transitions (external command protocol)
 - State machine pattern: IDLE → SCANNING → TRACKING → IDLE
 - Multiple publishers for different state outputs

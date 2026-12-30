@@ -20,12 +20,15 @@ done
 # Also detect code which tries to open network sockets when no DDS is installed.
 export CYCLONEDDS_URI=file:///invalid-native-must-ignore-this
 strace -f -e trace=socket -o "$scratch/sockets" \
-    "$root/benchmarks/latency/profile_native.py" --smoke --modes native --output "$scratch/check.csv"
+    "$root/benchmarks/latency/profile_native.py" --smoke --modes native --output "$scratch/audit.csv"
 grep -q 'socket(AF_UNIX,' "$scratch/sockets"
 if grep -E 'socket\(AF_INET6?,' "$scratch/sockets"; then
     echo "Native opened a network socket" >&2
     exit 1
 fi
+# Tracing adds context switches to every syscall, including the benchmark
+# clock and wakeups. Report delivery metrics only from runs without strace.
+"$root/benchmarks/latency/profile_native.py" --smoke --modes native --output "$scratch/check.csv"
 cat "$scratch/check.csv"
 "$root/benchmarks/latency/profile_native.py" --smoke --fixed-ipc --native-only --output "$scratch/fixed.csv"
 cat "$scratch/fixed.csv"

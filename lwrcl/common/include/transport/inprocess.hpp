@@ -1,8 +1,10 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <deque>
 #include <forward_list>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -26,6 +28,9 @@ namespace lwrcl::inprocess
     virtual ~Pending() = default;
     virtual bool invoke_one() = 0;
     virtual bool invoke_queued() { return invoke_one(); }
+#ifdef __linux__
+    virtual bool has_queued() { return false; }
+#endif
   };
 
   template <class T>
@@ -81,7 +86,7 @@ namespace lwrcl::inprocess
           packet.payload = {};
           try
           {
-            if (!receiver_->receive(packet, native::consumes_inline<T>)) break;
+            if (!receiver_->receive(packet, native::consumes_inline<T>, native::unaligned_inline<T>)) break;
             native::Reader input(packet.metadata);
             if (!input.matches(key_)) continue;
             MessageInfo info;
@@ -119,11 +124,8 @@ namespace lwrcl::inprocess
   public:
     template <class Callback>
     Subscription(const QoS &qos, Callback callback)
-        : limit_(qos.history() == QoS::HistoryPolicy::KEEP_ALL ? 0 : qos.depth())
+        : limit_(qos.history() == QoS::HistoryPolicy::KEEP_ALL ? 0 : qos.get_depth())
     {
-      if (!limit_ && qos.history() != QoS::HistoryPolicy::KEEP_ALL)
-        throw std::invalid_argument("KEEP_LAST requires a positive depth");
-
       if constexpr (std::is_invocable_v<Callback &, Sample, const MessageInfo &>)
         callback_ = std::move(callback);
       else if constexpr (std::is_invocable_v<Callback &, const T &, const MessageInfo &>)
@@ -172,6 +174,11 @@ namespace lwrcl::inprocess
       std::lock_guard<std::mutex> lock(mutex_);
       if (head_ && wake_) wake_->notify();
     }
+    bool has_queued() override
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      return head_.has_value();
+    }
     size_t rejected_packets() const { return rejected_.load(); }
 #endif
 
@@ -197,7 +204,9 @@ namespace lwrcl::inprocess
     bool has_data() { return has_message(); }
     bool take(T &out, MessageInfo &info)
     {
-      if (!has_message()) return false;
+#ifdef __linux__
+      collect();
+#endif
       std::unique_lock<std::mutex> lock(mutex_);
       if (!head_) return false;
       auto item = pop_locked();
@@ -224,7 +233,7 @@ namespace lwrcl::inprocess
       return take(out, info);
     }
 
-    void enqueue(Sample msg, MessageInfo info)
+    Sample enqueue(Sample msg, MessageInfo info)
     {
       info.received_timestamp = std::chrono::system_clock::now();
       Sample dropped;
@@ -250,6 +259,7 @@ namespace lwrcl::inprocess
 #ifdef __linux__
       if (wake_ && notify) wake_->notify();
 #endif
+      return dropped;
     }
 
     bool invoke_one() override
@@ -391,26 +401,38 @@ namespace lwrcl::inprocess
       ++reader_generation_;
     }
 
-    // Cache empty and single-reader snapshots. Access is serialized by the graph
-    // mutex. Weak ownership keeps subscription teardown independent of writers.
+    // Only registration changes the order. Teardown is observed by locking
+    // the weak pointers. Access to publisher caches uses the graph mutex.
     template <class T>
     struct ReaderCache
     {
       uint64_t generation = 0;
       std::weak_ptr<Subscription<T>> reader;
+      std::vector<std::weak_ptr<Subscription<T>>> others;
     };
 
-    template <class T>
-    std::vector<std::shared_ptr<Subscription<T>>> readers(
-        const std::string &topic, std::shared_ptr<Subscription<T>> *first = nullptr,
-        ReaderCache<T> *cache = nullptr)
+  private:
+    template <class> friend class Publisher;
+
+    template <class T, class Readers>
+    void snapshot_readers(const std::string &topic, std::shared_ptr<Subscription<T>> *first,
+                          ReaderCache<T> *cache, Readers &result, std::unique_lock<std::mutex> lock = {})
     {
-      std::vector<std::shared_ptr<Subscription<T>>> result;
-      std::lock_guard<std::mutex> lock(mutex_);
+      if (!lock.owns_lock()) lock = std::unique_lock<std::mutex>(mutex_);
       if (cache && first && cache->generation == reader_generation_)
       {
         *first = cache->reader.lock();
-        return result;
+        result.reserve(cache->others.size());
+        for (const auto &weak : cache->others)
+          if (auto reader = weak.lock())
+          {
+            if (!*first) *first = std::move(reader);
+            else result.push_back(std::move(reader));
+          }
+        // Rebuild after teardown so a formerly large graph does not keep
+        // scanning expired entries or allocating space for them.
+        if (result.size() != cache->others.size()) cache->generation = 0;
+        return;
       }
       auto [it, end] = readers_.equal_range({topic, typeid(Subscription<T>)});
       while (it != end)
@@ -424,11 +446,22 @@ namespace lwrcl::inprocess
         }
         else it = readers_.erase(it);
       }
-      if (cache && first && result.empty())
+      if (cache && first)
       {
         cache->reader = *first;
+        cache->others.assign(result.begin(), result.end());
         cache->generation = reader_generation_;
       }
+    }
+
+  public:
+    template <class T>
+    std::vector<std::shared_ptr<Subscription<T>>> readers(
+        const std::string &topic, std::shared_ptr<Subscription<T>> *first = nullptr,
+        ReaderCache<T> *cache = nullptr)
+    {
+      std::vector<std::shared_ptr<Subscription<T>>> result;
+      snapshot_readers(topic, first, cache, result);
       return result;
     }
   };
@@ -451,6 +484,7 @@ namespace lwrcl::inprocess
     native::Route route_;
     const std::string key_ = native::channel<T>(topic_);
     mutable native::PeerCache peers_;
+    mutable native::MetadataCache metadata_;
     mutable native::PeerCountCache subscriber_count_;
     std::unique_ptr<native::Receiver> announcement_;
     mutable std::atomic<size_t> dropped_{0};
@@ -493,6 +527,44 @@ namespace lwrcl::inprocess
 #endif
 
   private:
+    // Keep strong ownership of the entire fan-out during delivery, even
+    // when a dropped sample's deleter publishes recursively or removes a node.
+    template <class Pointer>
+    class FanoutList
+    {
+      // The first reader is held separately. Up to eight require no heap storage.
+      // Leave the inline slots unconstructed on single-reader publishes
+      // and when no samples are evicted.
+      static constexpr size_t capacity = 7;
+      std::optional<std::array<Pointer, capacity>> local_;
+      auto &slots()
+      {
+        return local_ ? *local_ : local_.emplace();
+      }
+      std::vector<Pointer> heap_;
+      size_t count_ = 0;
+
+    public:
+      void reserve(size_t n)
+      {
+        if (n > capacity) heap_.reserve(n);
+      }
+      void push_back(Pointer value)
+      {
+        if (count_ < capacity) slots()[count_] = std::move(value);
+        else
+        {
+          if (heap_.empty())
+            std::move(local_->begin(), local_->end(), std::back_inserter(heap_));
+          heap_.push_back(std::move(value));
+        }
+        ++count_;
+      }
+      size_t size() const { return count_; }
+      Pointer *begin() { return heap_.empty() ? slots().data() : heap_.data(); }
+      Pointer *end() { return begin() + count_; }
+    };
+
     void deliver(std::shared_ptr<const T> msg, const BufferHandle *loan, [[maybe_unused]] T *owned = nullptr) const
     {
       if (!msg) return;
@@ -511,6 +583,7 @@ namespace lwrcl::inprocess
           if (!paths->empty())
           {
             native::Packet packet;
+            native::MetadataCache::Lease lease(metadata_, packet.metadata);
             packet.route = route_;
             packet.metadata.reserve(sizeof(uint32_t) + key_.size() + sizeof(int64_t) + sizeof(uint64_t) + 1);
             packet.put(key_);
@@ -532,23 +605,46 @@ namespace lwrcl::inprocess
 #endif
             packet.put<uint8_t>(direct);
             if (!direct) native::Codec<T>::encode(packet, *msg);
-            dropped_ += context_->domain()->send(packet, *paths, route_);
+            if (const auto dropped = context_->domain()->send(packet, *paths, route_))
+              dropped_.fetch_add(dropped, std::memory_order_relaxed);
           }
         }
       }
 #endif
-      // Snapshot under the graph lock, then enqueue outside it. A single
-      // local subscriber needs no heap allocation for the snapshot.
-      std::unique_lock<std::mutex> latch;
-      if (latch_depth_) latch = std::unique_lock<std::mutex>(latch_mutex_);
-      std::shared_ptr<Subscription<T>> first;
-      auto others = context_->readers<T>(topic_, &first, &local_);
-      if (first) first->enqueue(msg, info);
-      for (auto &reader : others) reader->enqueue(msg, info);
-      if (latch_depth_)
+      // Avoid building either fan-out buffer for a stable volatile reader.
+      // Keep the same graph lock on a cache miss to avoid a second lookup.
+      std::unique_lock<std::mutex> graph;
+      if (!latch_depth_)
       {
-        latched_.emplace_back(std::move(msg), info);
-        while (latched_.size() > latch_depth_) latched_.pop_front();
+        graph = std::unique_lock<std::mutex>(context_->mutex_);
+        if (local_.generation == context_->reader_generation_ && local_.others.empty())
+        {
+          auto reader = local_.reader.lock();
+          graph.unlock();
+          if (reader) reader->enqueue(std::move(msg), info);
+          return;
+        }
+      }
+      std::shared_ptr<Subscription<T>> first;
+      FanoutList<std::shared_ptr<Subscription<T>>> others;
+      // Even volatile samples can have a deleter that publishes again.
+      // Finish every enqueue before releasing the dropped samples and keep
+      // their destructors outside the optional latch lock.
+      std::shared_ptr<const T> replaced, expired;
+      FanoutList<std::shared_ptr<const T>> dropped;
+      std::unique_lock<std::mutex> latch(latch_mutex_, std::defer_lock);
+      if (latch_depth_) latch.lock();
+      context_->snapshot_readers(topic_, &first, &local_, others, std::move(graph));
+      if (latch_depth_) dropped.reserve(others.size());
+      if (first) replaced = first->enqueue(msg, info);
+      for (auto &reader : others)
+        if (auto sample = reader->enqueue(msg, info)) dropped.push_back(std::move(sample));
+      if (!latch_depth_) return;
+      latched_.emplace_back(std::move(msg), info);
+      if (latched_.size() > latch_depth_)
+      {
+        expired = std::move(latched_.front().first);
+        latched_.pop_front();
       }
     }
 
@@ -585,7 +681,10 @@ namespace lwrcl::inprocess
     }
     int32_t get_subscriber_count() const override
     {
-      size_t count = context_->readers<T>(topic_).size();
+      std::shared_ptr<Subscription<T>> first;
+      FanoutList<std::shared_ptr<Subscription<T>>> others;
+      context_->snapshot_readers(topic_, &first, &local_, others);
+      size_t count = others.size() + (first ? 1 : 0);
 #ifdef __linux__
       if (route_ != native::Route::Local)
         count += context_->domain()->live_peer_count(key_, subscriber_count_);
@@ -607,6 +706,24 @@ namespace lwrcl::inprocess
     std::forward_list<std::shared_ptr<IPublisher>> publisher_list_;
     std::forward_list<std::shared_ptr<Pending>> subscription_list_;
     std::atomic<size_t> entity_generation_{0};
+    std::shared_ptr<std::atomic<size_t>> next_reader_ = std::make_shared<std::atomic<size_t>>(0);
+    using Readers = std::vector<Pending::SharedPtr>;
+    std::shared_ptr<const Readers> dispatch_readers_;
+    size_t dispatch_generation_ = 0;
+
+    // Reuse the immutable snapshot until registration changes. A callback
+    // may register or remove a reader while a previous snapshot is in use.
+    std::shared_ptr<const Readers> dispatch_readers_locked()
+    {
+      if (subscription_list_.empty()) return {};
+      const auto generation = entity_generation_.load(std::memory_order_relaxed);
+      if (!dispatch_readers_ || generation != dispatch_generation_)
+      {
+        dispatch_readers_ = std::make_shared<Readers>(subscription_list_.begin(), subscription_list_.end());
+        dispatch_generation_ = generation;
+      }
+      return dispatch_readers_;
+    }
 
     std::string resolve_topic_name(const std::string &topic) const
     {
@@ -621,7 +738,7 @@ namespace lwrcl::inprocess
       if (qos.durability() == QoS::DurabilityPolicy::TRANSIENT_LOCAL)
         pub->set_transient_local(qos.history() == QoS::HistoryPolicy::KEEP_ALL
                                      ? Publisher<T>::keep_all_latch_depth
-                                     : std::max<size_t>(1, qos.depth()));
+                                     : std::max<size_t>(1, qos.get_depth()));
 #ifdef __linux__
       pub->announce();
 #endif
@@ -686,16 +803,79 @@ namespace lwrcl::inprocess
     }
 
     template <class T, class Callback>
-    auto create_subscription(const std::string &topic, uint16_t depth, Callback &&callback,
+    auto create_subscription(const std::string &topic, size_t depth, Callback &&callback,
                              const std::shared_ptr<CallbackGroup> &group = nullptr,
                              const std::shared_ptr<std::mutex> &group_mutex = nullptr)
     {
+      // This direct in-process overload accepts a concrete queue size, not an RMW policy.
+      if (!depth) throw std::invalid_argument("KEEP_LAST requires a positive depth");
       return create_subscription<T>(topic, QoS(depth), std::forward<Callback>(callback), group, group_mutex);
     }
 
 #ifdef __linux__
     const native::WaitSet &wait_set() const { return *wait_; }
 #endif
+
+    // RPC handles keep these entities alive across removal, so no user
+    // destructor runs under the list lock. Existing dispatch snapshots may finish.
+    void remove_rpc_entities(const Pending::SharedPtr &reader, const IPublisher::SharedPtr &writer = {})
+    {
+      std::lock_guard<std::mutex> lock(entity_list_mutex_);
+      subscription_list_.remove(reader);
+      dispatch_readers_.reset();
+      if (writer) publisher_list_.remove(writer);
+      entity_generation_.fetch_add(1, std::memory_order_acq_rel);
+    }
+
+    // One callback across the whole node. Re-arm the shared eventfd after
+    // partial dispatch so an unvisited local reader can still wake a waiter.
+    bool spin_one()
+    {
+      // A callback can release the last owner of this node. Keep every
+      // object needed after invocation alive independently of the node.
+      const auto cursor = next_reader_;
+#ifdef __linux__
+      const auto wait = wait_;
+      // Drain before taking the snapshot so a concurrent registration
+      // cannot lose its wakeup.
+      wait->drain();
+#endif
+      std::unique_lock<std::mutex> lock(entity_list_mutex_);
+      const auto snapshot = dispatch_readers_locked();
+      lock.unlock();
+      if (!snapshot) return false;
+      const auto &readers = *snapshot;
+      return core::dispatch_one(*cursor, readers.size(), [&](size_t index) {
+#ifdef __linux__
+        bool ran;
+        try
+        {
+          ran = readers[index]->invoke_one();
+        }
+        catch (...)
+        {
+          wait->notify();
+          throw;
+        }
+        // invoke_one() re-arms its own backlog. Other readers with
+        // local data depend on the notification drained above.
+        if (ran)
+        {
+          for (const auto &other : readers)
+          {
+            if (other != readers[index] && other->has_queued())
+            {
+              wait->notify();
+              break;
+            }
+          }
+        }
+        return ran;
+#else
+        return readers[index]->invoke_one();
+#endif
+      });
+    }
 
     // One sample per subscription per pass. Call from a single executor thread.
     size_t spin_some() { return dispatch(false); }
@@ -705,10 +885,19 @@ namespace lwrcl::inprocess
 #ifdef __linux__
       wait_->drain();
 #endif
+      std::unique_lock<std::mutex> lock(entity_list_mutex_);
+      if (subscription_list_.empty()) return 0;
+      if (std::next(subscription_list_.begin()) == subscription_list_.end())
+      {
+        const auto only = subscription_list_.front();
+        lock.unlock();
+        return wake_only ? only->invoke_queued() : only->invoke_one();
+      }
+      const auto readers = dispatch_readers_locked();
+      lock.unlock();
       size_t count = 0;
-      core::dispatch_nodes(entity_list_mutex_, subscription_list_, [&](const auto &reader) {
+      for (const auto &reader : *readers)
         count += wake_only ? reader->invoke_queued() : reader->invoke_one();
-      });
       return count;
     }
   };

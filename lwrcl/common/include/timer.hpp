@@ -105,10 +105,9 @@ namespace lwrcl
         if (now < next_execution_time_)
         {
           // Handle backward system-clock jumps so timer does not freeze indefinitely.
-          if (period_ns > 0 && clock_.get_clock_type() != Clock::ClockType::STEADY_TIME)
+          if (clock_.get_clock_type() != Clock::ClockType::STEADY_TIME)
           {
-            const int64_t remaining_ns = (next_execution_time_ - now).nanoseconds();
-            if (remaining_ns > period_ns)
+            if (distance_ns(next_execution_time_, now) > static_cast<uint64_t>(period_ns))
             {
               next_execution_time_ = now + period_;
             }
@@ -118,19 +117,11 @@ namespace lwrcl
 
         if (period_ns > 0)
         {
-          // O(1) catch-up immune to large forward clock jumps (e.g., NTP step).
-          const int64_t overdue_ns = (now - next_execution_time_).nanoseconds();
-          const int64_t steps = (overdue_ns / period_ns) + 1;
-          const int64_t max_steps =
-              (std::numeric_limits<int64_t>::max() - next_execution_time_.nanoseconds()) / period_ns;
-          if (steps >= max_steps)
-          {
-            next_execution_time_ = now + period_;
-          }
-          else
-          {
-            next_execution_time_ = next_execution_time_ + Duration(steps * period_ns);
-          }
+          // Preserve phase without multiplying missed periods or subtracting signed
+          // timestamps that may straddle the full simulated clock range.
+          const auto elapsed = distance_ns(now, next_execution_time_);
+          const auto offset = static_cast<int64_t>(elapsed % static_cast<uint64_t>(period_ns));
+          next_execution_time_ = now + Duration(period_ns - offset);
         }
         else
         {
@@ -155,13 +146,14 @@ namespace lwrcl
       {
         return std::chrono::nanoseconds::zero();
       }
-      const int64_t remaining_ns = (next_execution_time_ - now).nanoseconds();
+      const auto remaining_ns = distance_ns(next_execution_time_, now);
       const int64_t period_ns = period_.nanoseconds();
-      if (period_ns > 0 && clock_.get_clock_type() != Clock::ClockType::STEADY_TIME && remaining_ns > period_ns)
+      if (clock_.get_clock_type() != Clock::ClockType::STEADY_TIME &&
+          remaining_ns > static_cast<uint64_t>(period_ns))
       {
         return std::chrono::nanoseconds(period_ns);
       }
-      return std::chrono::nanoseconds(remaining_ns);
+      return std::chrono::nanoseconds(static_cast<int64_t>(remaining_ns));
     }
 
     // Cancel the timer
@@ -212,6 +204,14 @@ namespace lwrcl
     }
 
     using detail::TimerDispatch::lwrcl_set_callback_group;
+#ifndef LWRCL_ZENOH_PICO
+    // Called by NodeTimersInterface before publishing the timer to the executor.
+    void lwrcl_bind_callback_group(CallbackGroup::SharedPtr group, const std::shared_ptr<TimerMutex> &node_mutex)
+    {
+      node_mutex_ = detail::group_mutex(group, node_mutex);
+      lwrcl_set_callback_group(std::move(group));
+    }
+#endif
 
     // rclcpp::TimerBase::call(): claims the current period (the next call is one period later)
     // and returns a non-null token, or nullptr when the timer is canceled. execute_callback()
@@ -236,8 +236,7 @@ namespace lwrcl
       std::unique_lock<TimerMutex> callback_lock;
       (void)run_callback(callback_lock);
     }
-    // rclcpp::TimerBase::exchange_in_use_by_wait_set_state(): LWRCL wait sets do not take timers
-    // exclusively; the flag is only stored.
+    // rclcpp::TimerBase::exchange_in_use_by_wait_set_state(): guards exclusive wait set membership.
     bool exchange_in_use_by_wait_set_state(bool in_use_state)
     {
       return in_use_by_wait_set_.exchange(in_use_state);
@@ -273,8 +272,19 @@ namespace lwrcl
     }
 
   private:
+    // Precondition: later >= earlier.
+    static uint64_t distance_ns(const Time &later, const Time &earlier)
+    {
+      return static_cast<uint64_t>(later.nanoseconds()) - static_cast<uint64_t>(earlier.nanoseconds());
+    }
+
     bool run_callback(std::unique_lock<TimerMutex> &callback_lock)
     {
+#ifndef LWRCL_ZENOH_PICO
+      // execute_callback() can also be called directly, bypassing acquire().
+      if (node_mutex_ && detail::DdsCallbackScope::holds(node_mutex_.get())) return false;
+      detail::DdsCallbackScope scope(node_mutex_.get());
+#endif
       if (node_mutex_ && !callback_lock.owns_lock())
       {
         callback_lock = std::unique_lock<TimerMutex>(*node_mutex_);

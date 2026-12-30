@@ -6,7 +6,7 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import median
 
-from profile_native import FIXED, WORKLOAD
+from profile_native import FIXED, MISS_PHASES, WORKLOAD
 
 
 def aggregate(rows, runs, fixed=False, *, local_string=False, ipc_only=False):
@@ -42,6 +42,21 @@ def aggregate(rows, runs, fixed=False, *, local_string=False, ipc_only=False):
                               "rss_kib", "pss_kib", "vmsize_kib")}
         data.update({field: sum(int(t[field]) for t in trials)
                      for field in ("missed", "lost", "late", "received", "scheduled")})
+        # Old CSVs have only the total missed count. Do not attribute those
+        # misses to scheduler wakeup or average a partial set of p99s.
+        phases = (*MISS_PHASES, "missed_unknown")
+        if any("missed_busy" in t for t in trials):
+            for t in trials:
+                if "missed_busy" not in t:
+                    continue
+                if (any(t.get(f) in ("", None) or int(t[f]) < 0 for f in phases) or
+                        sum(int(t[f]) for f in phases) != int(t["missed"])):
+                    raise ValueError(f"Invalid missed slot breakdown for {key}")
+            for field in phases:
+                data[field] = sum(int(t.get(field, t["missed"] if field == "missed_unknown" else 0))
+                                  for t in trials)
+            if all(t.get("p99_tx_delay_us") not in ("", None) for t in trials):
+                data["p99_tx_delay_us"] = median(float(t["p99_tx_delay_us"]) for t in trials)
         if key[0] in ("zenoh", "ros-z", "autosar"):
             for metric in ("cpu_pct", "pss_kib", "rss_kib", "vmsize_kib"):
                 daemon_key = "daemon_" + metric
@@ -95,6 +110,17 @@ def main():
                        "{p99_us:.1f} | {delivered_hz:.2f} | {received} / {scheduled} | {missed} | "
                        "{lost} | {late} | {cpu_pct:.2f} | ").format(mode, **d) +
                       " | ".join(f"{d[k + '_kib']/1024:.1f}" for k in ("pss", "rss", "vmsize")) + " |")
+    timing = {key: d for key, d in data.items() if "missed_busy" in d}
+    if timing:
+        print("\n## Transmit schedule\n")
+        print("Delay runs from the scheduled slot start to publish, including preparation. "
+              "Miss counts show where the sender observed the expired slot.\n")
+        print("| Mode | Scope | Payload | Delay p99 (µs) | Busy | Wake | Prepare | Unknown |")
+        print("|---|---|---|---:|---:|---:|---:|---:|")
+        for (mode, topology, payload), d in sorted(timing.items()):
+            delay = f"{d['p99_tx_delay_us']:.1f}" if "p99_tx_delay_us" in d else "—"
+            print(f"| {mode} | {topology} | {payload} | {delay} | {d['missed_busy']} | "
+                  f"{d['missed_wake']} | {d['missed_prepare']} | {d['missed_unknown']} |")
     services = {key: d for key, d in data.items() if "daemon_cpu_pct" in d}
     if services:
         print("\n## External processes\n")

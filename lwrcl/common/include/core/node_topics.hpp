@@ -52,7 +52,7 @@ namespace lwrcl::core
   {
   public:
     template <typename T>
-    std::shared_ptr<Publisher<T>> create_publisher(const std::string &topic, const uint16_t &depth)
+    std::shared_ptr<Publisher<T>> create_publisher(const std::string &topic, size_t depth)
     {
       return create_publisher<T>(topic, QoS(depth));
     }
@@ -119,7 +119,7 @@ namespace lwrcl::core
 
     template <typename T>
     std::shared_ptr<Subscription<T>> create_subscription(
-        const std::string &topic, const uint16_t &depth,
+        const std::string &topic, size_t depth,
         std::function<void(std::shared_ptr<T>)> callback_function)
     {
       return create_subscription<T>(topic, QoS(depth), std::move(callback_function));
@@ -160,7 +160,7 @@ namespace lwrcl::core
 
     template <typename T, typename CallbackT, typename... Args>
     std::shared_ptr<Subscription<T>> create_subscription(
-        const std::string &topic, const uint16_t &depth, CallbackT &&callback_function, Args &&...args)
+        const std::string &topic, size_t depth, CallbackT &&callback_function, Args &&...args)
     {
       return create_subscription<T>(
           topic, QoS(depth), std::forward<CallbackT>(callback_function), std::forward<Args>(args)...);
@@ -168,7 +168,7 @@ namespace lwrcl::core
 
     template <typename T>
     std::shared_ptr<Subscription<T>> create_subscription(
-        const std::string &topic, const uint16_t &depth,
+        const std::string &topic, size_t depth,
         std::function<void(const T &)> callback_function)
     {
       return create_subscription<T>(topic, QoS(depth), std::move(callback_function));

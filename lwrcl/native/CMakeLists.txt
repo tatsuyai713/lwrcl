@@ -41,8 +41,9 @@ if(NATIVE_TESTS)
   find_package(GTest REQUIRED)
   set(t "${CMAKE_CURRENT_SOURCE_DIR}/../../test/src")
   add_executable(test_native_rclcpp "${t}/test_pubsub_executor.cpp" "${t}/test_pubsub_string.cpp"
+      "${t}/test_rclcpp_executor_features.cpp" "${t}/test_serialization.cpp"
       "${t}/test_waitset.cpp" "${t}/test_namespace.cpp" "${t}/test_native_idl.cpp")
-  target_link_libraries(test_native_rclcpp PRIVATE lwrcl_native std_msgs sensor_msgs
+  target_link_libraries(test_native_rclcpp PRIVATE lwrcl_native std_msgs std_srvs sensor_msgs
       fixedsized_msgs geometry_msgs builtin_interfaces GTest::Main)
   set(native_tests test_native_rclcpp)
   if(LWRCL_HAS_GRAPH_DISCOVERY)

@@ -15,7 +15,12 @@ pico_endpoint *pico_declare(unsigned node, const char *name, const char *ns,
                             int subscriber, int best_effort);
 unsigned pico_matches(pico_endpoint *ep);
 void pico_drop(pico_endpoint *ep);
+// Ownership of the queued frame transfers to the caller until release.
+typedef struct pico_frame pico_frame;
+pico_frame *pico_take_frame(pico_endpoint *ep, uint8_t **data, size_t *size, int *more);
+void pico_release_frame(pico_frame *frame);
 size_t pico_take(pico_endpoint *ep, uint8_t *frame);
+size_t pico_take_pending(pico_endpoint *ep, uint8_t *frame, int *more);
 int pico_publish(pico_endpoint *ep, const uint8_t *frame, size_t size);
 
 #ifdef __cplusplus

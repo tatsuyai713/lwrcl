@@ -32,43 +32,33 @@ int main(int argc, char * argv[])
 
   rclcpp::WallRate rate(std::chrono::milliseconds(100));
 
-  int data_value = 0;
+  uint8_t data_value = 0;
 
-  struct timespec curTime, lastTime;
-  clock_gettime(CLOCK_REALTIME, &lastTime);
+  auto last_time = std::chrono::steady_clock::now();
 
   rclcpp::WaitSet wait_set({{subscription_ptr}});
 
   while (rclcpp::ok()) {
-    int32_t publisher_count = subscription_ptr->get_publisher_count();
-    std::cout << "Number of publishers: " << publisher_count << std::endl;
-
-    clock_gettime(CLOCK_REALTIME, &curTime);
-    if (curTime.tv_nsec < lastTime.tv_nsec) {
-      printf("Interval = %10ld.%09ld\n",
-        curTime.tv_sec - lastTime.tv_sec - 1,
-        curTime.tv_nsec + 1000000000 - lastTime.tv_nsec);
-    } else {
-      printf("Interval = %10ld.%09ld\n",
-        curTime.tv_sec - lastTime.tv_sec,
-        curTime.tv_nsec - lastTime.tv_nsec);
-    }
-    lastTime = curTime;
+    const auto now = std::chrono::steady_clock::now();
+    RCLCPP_INFO(node->get_logger(), "Number of publishers: %zu, interval: %.9f s",
+                static_cast<size_t>(subscription_ptr->get_publisher_count()),
+                std::chrono::duration<double>(now - last_time).count());
+    last_time = now;
 
     sensor_msgs::msg::Image pub_message;
-    pub_message.header.stamp.sec = data_value;
-    pub_message.header.stamp.nanosec = data_value;
+    pub_message.header.stamp = node->get_clock()->now();
     pub_message.header.frame_id = "TEST";
-    pub_message.height = 100;
-    pub_message.width = 200;
-    pub_message.encoding = "H265";
+    // Keep the serialized image below the 2048-byte zenoh-pico frame limit.
+    pub_message.height = 32;
+    pub_message.width = 32;
+    pub_message.encoding = "mono8";
     pub_message.is_bigendian = false;
-    pub_message.step = 1;
-    pub_message.data = {0, 0, 0, 0, 0, 0};
+    pub_message.step = pub_message.width;
+    pub_message.data.assign(pub_message.step * pub_message.height, data_value);
 
     publisher_ptr->publish(pub_message);
 
-    auto wait_result = wait_set.wait(std::chrono::seconds(1)); 
+    auto wait_result = wait_set.wait(rate.period());
     if (wait_result.kind() == rclcpp::WaitResultKind::Ready) {
       sensor_msgs::msg::Image received_msg;
       rclcpp::MessageInfo info;
@@ -80,10 +70,10 @@ int main(int argc, char * argv[])
           received_msg.encoding.c_str());
       }
     } else if (wait_result.kind() == rclcpp::WaitResultKind::Timeout) {
-      RCLCPP_WARN(node->get_logger(), "WaitSet timed out, no data received in 2 seconds.");
+      RCLCPP_WARN(node->get_logger(), "WaitSet timed out, no data received in one publish period.");
     }
 
-    RCLCPP_WARN(node->get_logger(),
+    RCLCPP_INFO(node->get_logger(),
       "Publishing: '%s'", pub_message.encoding.c_str());
 
     data_value++;

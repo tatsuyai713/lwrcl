@@ -15,11 +15,14 @@ namespace rclcpp
     // the period from the new time, instead of staying silent until it catches up.
     inline bool should_log_throttled(std::atomic<int64_t> &last_ns, int64_t now_ns, int64_t period_ms)
     {
-      const int64_t period_ns = period_ms <= 0 ? 0 : period_ms * 1000000LL;
       int64_t prev = last_ns.load(std::memory_order_relaxed);
       while (true)
       {
-        if (prev != std::numeric_limits<int64_t>::min() && now_ns >= prev && (now_ns - prev) < period_ns)
+        // Unsigned subtraction spans the full signed clock range. Convert the elapsed
+        // time to milliseconds so even the longest requested period cannot overflow.
+        if (period_ms > 0 && prev != std::numeric_limits<int64_t>::min() && now_ns >= prev &&
+            (static_cast<uint64_t>(now_ns) - static_cast<uint64_t>(prev)) / 1000000u <
+                static_cast<uint64_t>(period_ms))
         {
           return false;
         }
@@ -40,9 +43,20 @@ namespace rclcpp
       return clock ? clock->now().nanoseconds() : Clock(Clock::ClockType::STEADY_TIME).now().nanoseconds();
     }
 
+    // Otherwise the generic fallback wins overload resolution for a non-const Clock*.
+    inline int64_t clock_now_ns(Clock *clock)
+    {
+      return clock_now_ns(static_cast<const Clock *>(clock));
+    }
+
     inline int64_t clock_now_ns(const std::shared_ptr<Clock> &clock)
     {
-      return clock ? clock->now().nanoseconds() : Clock(Clock::ClockType::STEADY_TIME).now().nanoseconds();
+      return clock_now_ns(clock.get());
+    }
+
+    inline int64_t clock_now_ns(const std::shared_ptr<const Clock> &clock)
+    {
+      return clock_now_ns(clock.get());
     }
 
     template <typename T>

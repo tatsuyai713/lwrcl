@@ -16,19 +16,6 @@
 #ifndef RMW__EVENTS_STATUSES__EVENTS_STATUSES_H_
 #ifndef LWRCL_RMW_EVENT_STATUSES_DEFINED
 #define LWRCL_RMW_EVENT_STATUSES_DEFINED
-typedef enum rmw_qos_policy_kind_e
-{
-  RMW_QOS_POLICY_INVALID = 1 << 0,
-  RMW_QOS_POLICY_DURABILITY = 1 << 1,
-  RMW_QOS_POLICY_DEADLINE = 1 << 2,
-  RMW_QOS_POLICY_LIVELINESS = 1 << 3,
-  RMW_QOS_POLICY_RELIABILITY = 1 << 4,
-  RMW_QOS_POLICY_HISTORY = 1 << 5,
-  RMW_QOS_POLICY_LIFESPAN = 1 << 6,
-  RMW_QOS_POLICY_DEPTH = 1 << 7,
-  RMW_QOS_POLICY_LIVELINESS_LEASE_DURATION = 1 << 8,
-  RMW_QOS_POLICY_AVOID_ROS_NAMESPACE_CONVENTIONS = 1 << 9,
-} rmw_qos_policy_kind_t;
 typedef struct rmw_qos_incompatible_event_status_s
 {
   int32_t total_count;

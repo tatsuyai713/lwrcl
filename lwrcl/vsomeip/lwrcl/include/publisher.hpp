@@ -4,6 +4,7 @@
 #include "core/publisher_types.hpp"
 #include <atomic>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -20,6 +21,22 @@ namespace lwrcl
 {
   template <typename T>
   class Serialization;
+
+  namespace someip_detail
+  {
+    // Hand ownership of the encoded bytes to vsomeip. The pointer/length
+    // overload would allocate another buffer and copy the entire CDR frame.
+    template <typename T>
+    auto make_payload(const T &message)
+    {
+      auto bytes = Serialization<T>::serialize_to_vector(message);
+      if (bytes.size() > (std::numeric_limits<vsomeip::length_t>::max)())
+        throw std::length_error("SOME/IP payload exceeds length limit");
+      auto payload = vsomeip::runtime::get()->create_payload();
+      payload->set_data(std::move(bytes));
+      return payload;
+    }
+  }
 
   template <typename T>
   class LoanedMessage;
@@ -124,13 +141,11 @@ namespace lwrcl
 
     void publish(T &message) const
     {
-      if (!state_->alive.load(std::memory_order_acquire) || !app_) return;
       publish_impl(message);
     }
 
     void publish(const T &message) const
     {
-      if (!state_->alive.load(std::memory_order_acquire) || !app_) return;
       publish_impl(message);
     }
 
@@ -166,15 +181,7 @@ namespace lwrcl
     {
       if (!state_->alive.load(std::memory_order_acquire) || !app_) return;
 
-      SerializedMessage serialized;
-      Serialization<T>::serialize_message(&message, &serialized);
-
-      auto payload = vsomeip::runtime::get()->create_payload();
-      const auto &raw = serialized.get_rcl_serialized_message();
-      payload->set_data(
-          reinterpret_cast<const vsomeip::byte_t *>(raw.buffer),
-          static_cast<vsomeip::length_t>(raw.length));
-
+      auto payload = someip_detail::make_payload(message);
       app_->notify(service_id_, instance_id_, event_id_, payload);
     }
 

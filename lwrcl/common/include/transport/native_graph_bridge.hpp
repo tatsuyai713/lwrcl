@@ -33,6 +33,11 @@ namespace lwrcl::detail
     {
       return node_->dispatch(wake_only_.exchange(false, std::memory_order_relaxed)) != 0;
     }
+    bool dispatch_one() override
+    {
+      wake_only_.store(false, std::memory_order_relaxed);
+      return node_->spin_one();
+    }
     void wait(std::chrono::nanoseconds timeout) override
     {
       if (timeout <= std::chrono::nanoseconds::zero()) return;

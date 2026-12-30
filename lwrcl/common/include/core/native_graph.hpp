@@ -28,6 +28,7 @@ namespace lwrcl::detail
     virtual ~NativeGraph() = default;
     // Runs the callbacks that are ready (at most one sample per subscription). True if any ran.
     virtual bool dispatch() = 0;
+    virtual bool dispatch_one() = 0;
     // Waits up to timeout for a sample or notify().
     virtual void wait(std::chrono::nanoseconds timeout) = 0;
     virtual void notify() = 0;

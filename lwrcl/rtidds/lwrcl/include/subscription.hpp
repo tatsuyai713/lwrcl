@@ -1,11 +1,11 @@
 #ifndef LWRCL_SUBSCRIBER_HPP_
 #define LWRCL_SUBSCRIBER_HPP_
 
+#include "core/message_queue.hpp"
 #include "core/polling_wait_set.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <deque>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -157,7 +158,6 @@ namespace lwrcl
           reader_(nullptr),
           stop_flag_(false),
           waitset_thread_(),
-          lwrcl_subscriber_mutex_(std::make_shared<std::mutex>()),
           pollable_buffer_(),
           buffer_bound_(buffer_bound > 0 ? buffer_bound : 1),
           count_(0)
@@ -217,8 +217,10 @@ namespace lwrcl
     void release_dds_resources()
     {
       {
-        std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-        pollable_buffer_.clear();
+        std::unique_lock<std::mutex> lock(buffer_mutex_);
+        auto released = std::exchange(pollable_buffer_, {});
+        buffered_size_.store(0, std::memory_order_relaxed);
+        lock.unlock();  // Destroy queued messages outside the buffer lock.
       }
       std::lock_guard<std::mutex> take_lock(take_mutex_);
       read_cond_.reset();
@@ -269,15 +271,16 @@ namespace lwrcl
 
     bool take(std::shared_ptr<T> &out_msg, lwrcl::MessageInfo &info)
     {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
+      if (!has_message()) return false;
+      std::unique_lock<std::mutex> lock(buffer_mutex_);
       if (pollable_buffer_.empty())
       {
         return false;
       }
-      auto front = std::move(pollable_buffer_.front());
-      pollable_buffer_.pop_front();
-      out_msg = std::move(front.first);
-      info = front.second;
+      auto message = pollable_buffer_.pop(info);
+      buffered_size_.store(pollable_buffer_.size(), std::memory_order_relaxed);
+      lock.unlock();  // Replacing out_msg can run a user deleter.
+      out_msg = std::move(message);
       return true;
     }
 
@@ -288,21 +291,22 @@ namespace lwrcl
       {
         return false;
       }
-      // Copy instead of std::move so read-only DDS/SHM loaned samples and callback shared_ptrs are never corrupted.
-      out_msg = *msg_ptr;
+      // The poll queue owns a separate, non-loaned sample.
+      if constexpr (std::is_nothrow_move_assignable_v<T>)
+        out_msg = std::move(*msg_ptr);
+      else
+        out_msg = *msg_ptr;
       return true;
     }
 
     bool has_message() const
     {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-      return !pollable_buffer_.empty();
+      return buffered_count() != 0;
     }
 
     size_t buffered_count() const
     {
-      std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-      return pollable_buffer_.size();
+      return buffered_size_.load(std::memory_order_relaxed);
     }
 
     bool take_loaned(LoanedSubscriptionMessage<T> &out_loaned)
@@ -349,8 +353,7 @@ namespace lwrcl
         dds::sub::LoanedSamples<T> samples = reader_->take();
         if (samples.length() > 0)
         {
-          auto loan_guard = std::make_shared<dds::sub::LoanedSamples<T>>(std::move(samples));
-          for (auto &sample : *loan_guard)
+          for (auto &sample : samples)
           {
             if (sample.info().valid())
             {
@@ -363,13 +366,13 @@ namespace lwrcl
                   std::chrono::duration_cast<std::chrono::system_clock::duration>(
                       std::chrono::seconds(ts.sec()) + std::chrono::nanoseconds(ts.nanosec())));
               new_info.from_intra_process = false;
+              // A mutable callback can run concurrently with take().
+              auto queued = callback_function_ ? std::make_shared<T>(*message_copy) : std::move(message_copy);
+              std::shared_ptr<T> evicted;
               {
-                std::lock_guard<std::mutex> lock(*lwrcl_subscriber_mutex_);
-                pollable_buffer_.emplace_back(message_copy, new_info);
-                if (pollable_buffer_.size() > buffer_bound_)
-                {
-                  pollable_buffer_.pop_front();
-                }
+                std::lock_guard<std::mutex> lock(buffer_mutex_);
+                evicted = pollable_buffer_.push(std::move(queued), new_info, buffer_bound_);
+                buffered_size_.store(pollable_buffer_.size(), std::memory_order_relaxed);
               }
               if (callback_function_)
               {
@@ -474,9 +477,12 @@ namespace lwrcl
     std::mutex guard_mutex_;
     dds::core::cond::GuardCondition *stop_guard_{nullptr};
     std::thread waitset_thread_;
-    std::shared_ptr<std::mutex> lwrcl_subscriber_mutex_;
+    std::mutex buffer_mutex_;
+    // Pollers only need a size snapshot. Publish it under buffer_mutex_;
+    // accessing the queue itself still requires the lock.
+    std::atomic<size_t> buffered_size_{0};
     std::mutex take_mutex_;
-    std::deque<std::pair<std::shared_ptr<T>, lwrcl::MessageInfo>> pollable_buffer_;
+    core::MessageQueue<T> pollable_buffer_;
     size_t buffer_bound_;
     mutable std::atomic<int32_t> count_{0};
   };

@@ -379,51 +379,59 @@ namespace lwrcl
           : state_(std::make_shared<State>())
       {
         auto st = state_;
-        // Query existing tokens first
+        // Request existing tokens through the subscriber itself so a late
+        // reply to a separate snapshot query cannot revive a deleted token.
         try
         {
-          session.liveliness_get(
-              zenoh::KeyExpr(pattern),
-              [st](const zenoh::Reply &reply) {
-                if (reply.is_ok())
-                {
-                  std::lock_guard<std::mutex> lock(st->mtx);
-                  st->tokens.insert(std::string(reply.get_ok().get_keyexpr().as_string_view()));
-                  st->count.store(static_cast<int32_t>(st->tokens.size()), std::memory_order_relaxed);
-                }
-              },
-              zenoh::closures::none);
-        }
-        catch (...)
-        {
-        }
-
-        // Subscribe to liveliness changes
-        try
-        {
+          zenoh::Session::LivelinessSubscriberOptions options;
+          options.history = true;
           sub_.emplace(session.liveliness_declare_subscriber(
               zenoh::KeyExpr(pattern),
               [st](const zenoh::Sample &sample) {
-                std::lock_guard<std::mutex> lock(st->mtx);
-                std::string k(sample.get_keyexpr().as_string_view());
-                if (sample.get_kind() == Z_SAMPLE_KIND_PUT)
+                std::string key(sample.get_keyexpr().as_string_view());
+                bool became_ready;
                 {
-                  st->tokens.insert(std::move(k));
+                  std::lock_guard<std::mutex> lock(st->mtx);
+                  if (st->stopped) return;
+                  const bool empty = st->tokens.empty();
+                  if (sample.get_kind() == Z_SAMPLE_KIND_PUT)
+                    st->tokens.insert(std::move(key));
+                  else
+                    st->tokens.erase(key);
+                  became_ready = empty && !st->tokens.empty();
+                  st->count.store(static_cast<int32_t>(st->tokens.size()), std::memory_order_relaxed);
                 }
-                else
-                {
-                  st->tokens.erase(k);
-                }
-                st->count.store(static_cast<int32_t>(st->tokens.size()), std::memory_order_relaxed);
+                if (became_ready) st->ready.notify_all();
               },
-              zenoh::closures::none));
+              zenoh::closures::none, std::move(options)));
         }
         catch (...)
         {
         }
       }
 
-      ~LivelinessCounter() { release(sub_); }
+      ~LivelinessCounter() { stop(); }
+
+      void stop()
+      {
+        {
+          std::lock_guard<std::mutex> lock(state_->mtx);
+          if (state_->stopped) return;
+          state_->stopped = true;
+          state_->count.store(0, std::memory_order_relaxed);
+        }
+        state_->ready.notify_all();
+        release(sub_);
+      }
+
+      void wait_for_change(std::chrono::nanoseconds timeout) const
+      {
+        std::unique_lock<std::mutex> lock(state_->mtx);
+        state_->ready.wait_for(lock, timeout, [&] {
+          return state_->stopped || !state_->tokens.empty();
+        });
+      }
+
       LivelinessCounter(const LivelinessCounter &) = delete;
       LivelinessCounter &operator=(const LivelinessCounter &) = delete;
 
@@ -436,6 +444,8 @@ namespace lwrcl
       struct State
       {
         std::mutex mtx;
+        std::condition_variable ready;
+        bool stopped = false;
         std::unordered_set<std::string> tokens;
         std::atomic<int32_t> count{0};
       };

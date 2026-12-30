@@ -38,7 +38,7 @@ private:
   // Traditional callback (data is copied)
   void callback(sensor_msgs::msg::Image::SharedPtr msg)
   {
-    RCLCPP_INFO(this->get_logger(), "[Callback] Received image: %dx%d, stamp: %d.%09d",
+    RCLCPP_INFO(this->get_logger(), "[Callback] Received image: %ux%u, stamp: %d.%09u",
                 msg->width, msg->height,
                 msg->header.stamp.sec, msg->header.stamp.nanosec);
   }
@@ -54,7 +54,7 @@ private:
       // Access the message data without copying
       const auto &msg = loaned_msg.get();
       
-      RCLCPP_INFO(this->get_logger(), "[Zero-copy] Received image: %dx%d, stamp: %d.%09d",
+      RCLCPP_INFO(this->get_logger(), "[Zero-copy] Received image: %ux%u, stamp: %d.%09u",
                   msg.width, msg.height,
                   msg.header.stamp.sec, msg.header.stamp.nanosec);
 

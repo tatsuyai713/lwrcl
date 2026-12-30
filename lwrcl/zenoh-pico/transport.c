@@ -14,11 +14,39 @@ static char zid[33];
 static uint8_t attachment[33];
 static unsigned entity_id;
 
-struct sample {
-    struct sample *next;
+struct pico_frame {
+    struct pico_frame *next;
     size_t size;
+    size_t capacity;
     uint8_t data[];
 };
+
+// One reusable small frame across all endpoints. Exchanging ownership
+// keeps outstanding messages private even with asynchronous receivers.
+enum { reusable_frame_limit = 512 };
+static _Atomic(pico_frame *) spare_frame;
+
+// The 4-byte CDR header precedes an 8-byte aligned body. Reserve at
+// most seven extra bytes so this holds even for 32-bit MCU allocators.
+static pico_frame *allocate_frame(size_t size)
+{
+    if (size <= reusable_frame_limit) {
+        pico_frame *spare = atomic_exchange_explicit(&spare_frame, NULL, memory_order_acq_rel);
+        if (spare && spare->capacity >= size) {
+            spare->size = size;
+            return spare;
+        }
+        if (spare) free(spare);
+    }
+    pico_frame *s = malloc(sizeof(*s) + size + 7);
+    if (s) s->capacity = s->size = size;
+    return s;
+}
+
+static uint8_t *frame_bytes(pico_frame *s)
+{
+    return s->data + ((4u - (uintptr_t)s->data) & 7u);
+}
 
 struct pico_endpoint {
     z_owned_liveliness_token_t token;
@@ -30,17 +58,18 @@ struct pico_endpoint {
     char key[256];
     unsigned depth, count;
     int subscriber;
-    struct sample *head, *tail;
+    struct pico_frame *head, *tail;
     atomic_uint refs;
+    atomic_uint ready;
     struct pico_endpoint *next;
 };
 
 static pico_endpoint *subscriptions;
 static pthread_mutex_t queue_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static struct sample *pop(pico_endpoint *ep)
+static struct pico_frame *pop(pico_endpoint *ep)
 {
-    struct sample *s = ep->head;
+    struct pico_frame *s = ep->head;
     if (s) {
         ep->head = s->next;
         if (!ep->head) ep->tail = NULL;
@@ -49,16 +78,18 @@ static struct sample *pop(pico_endpoint *ep)
     return s;
 }
 
-static void enqueue(pico_endpoint *ep, struct sample *s)
+static void enqueue(pico_endpoint *ep, struct pico_frame *s)
 {
     pthread_mutex_lock(&queue_lock);
-    if (ep->count == ep->depth) free(pop(ep));
+    struct pico_frame *evicted = ep->count == ep->depth ? pop(ep) : NULL;
     s->next = NULL;
     if (ep->tail) ep->tail->next = s;
     else ep->head = s;
     ep->tail = s;
     ++ep->count;
+    if (ep->count == 1) atomic_store_explicit(&ep->ready, 1, memory_order_release);
     pthread_mutex_unlock(&queue_lock);
+    if (evicted) pico_release_frame(evicted);
 }
 
 static void receive(z_loaned_sample_t *sample, void *context)
@@ -66,25 +97,52 @@ static void receive(z_loaned_sample_t *sample, void *context)
     const z_loaned_bytes_t *payload = z_sample_payload(sample);
     size_t size = z_bytes_len(payload);
     if (size < 4 || size > MAX_FRAME) return;
-    struct sample *s = malloc(sizeof(*s) + size);
+    pico_frame *s = allocate_frame(size);
     if (!s) return;
-    s->size = size;
     z_bytes_reader_t reader = z_bytes_get_reader(payload);
-    if (z_bytes_reader_read(&reader, s->data, size) == size) enqueue(context, s);
+    if (z_bytes_reader_read(&reader, frame_bytes(s), size) == size) enqueue(context, s);
     else free(s);
 }
 
 size_t pico_take(pico_endpoint *ep, uint8_t *frame)
 {
-    if (!ep) return 0;
-    pthread_mutex_lock(&queue_lock);
-    struct sample *s = pop(ep);
-    pthread_mutex_unlock(&queue_lock);
+    return pico_take_pending(ep, frame, NULL);
+}
+
+size_t pico_take_pending(pico_endpoint *ep, uint8_t *frame, int *more)
+{
+    uint8_t *data;
+    size_t size;
+    pico_frame *s = pico_take_frame(ep, &data, &size, more);
     if (!s) return 0;
-    size_t size = s->size;
-    memcpy(frame, s->data, size);
-    free(s);
+    memcpy(frame, data, size);
+    pico_release_frame(s);
     return size;
+}
+
+pico_frame *pico_take_frame(pico_endpoint *ep, uint8_t **data, size_t *size, int *more)
+{
+    if (more) *more = 0;
+    // Idle subscriptions share a single lock. Skip it until the first
+    // enqueue, then recheck the queue under the lock as usual.
+    if (!ep || !atomic_load_explicit(&ep->ready, memory_order_acquire)) return NULL;
+    pthread_mutex_lock(&queue_lock);
+    struct pico_frame *s = pop(ep);
+    if (!ep->head) atomic_store_explicit(&ep->ready, 0, memory_order_release);
+    if (more) *more = ep->head != NULL;
+    pthread_mutex_unlock(&queue_lock);
+    if (s) {
+        *data = frame_bytes(s);
+        *size = s->size;
+    }
+    return s;
+}
+
+void pico_release_frame(pico_frame *frame)
+{
+    if (frame && frame->capacity <= reusable_frame_limit)
+        frame = atomic_exchange_explicit(&spare_frame, frame, memory_order_acq_rel);
+    if (frame) free(frame);
 }
 
 int pico_open(void)
@@ -117,7 +175,11 @@ fail:
     return -1;
 }
 
-void pico_close(void) { z_drop(z_move(session)); }
+void pico_close(void)
+{
+    z_drop(z_move(session));
+    free(atomic_exchange_explicit(&spare_frame, NULL, memory_order_acq_rel));
+}
 
 static void mangle(char *str)
 {
@@ -133,6 +195,7 @@ pico_endpoint *pico_declare(unsigned node, const char *name, const char *ns,
     pico_endpoint *ep = calloc(1, sizeof(*ep));
     if (!ep) return NULL;
     unsigned eid = topic ? ++entity_id : 0;
+    atomic_init(&ep->ready, 0);
     ep->depth = depth;
     ep->subscriber = subscriber;
     char graph[448];
@@ -276,10 +339,9 @@ int pico_publish(pico_endpoint *ep, const uint8_t *frame, size_t size)
     // A router does not reflect publications back to the same session.
     for (pico_endpoint *sub = subscriptions; sub; sub = sub->next) {
         if (strcmp(ep->key, sub->key)) continue;
-        struct sample *s = malloc(sizeof(*s) + size);
+        pico_frame *s = allocate_frame(size);
         if (!s) continue;
-        s->size = size;
-        memcpy(s->data, frame, size);
+        memcpy(frame_bytes(s), frame, size);
         enqueue(sub, s);
     }
 #endif

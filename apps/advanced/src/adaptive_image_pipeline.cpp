@@ -13,10 +13,12 @@
  */
 
 #include <chrono>
+#include <cinttypes>
 #include <memory>
 #include <vector>
 #include <cstring>
 
+#include "pipeline_utils.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp/qos.hpp"
 #include "sensor_msgs/msg/image.hpp"
@@ -45,6 +47,12 @@ public:
     get_parameter("max_fps", max_fps_);
     get_parameter("min_fps", min_fps_);
 
+    pipeline::checked_pixels(width_, height_, 3);
+    if (width_ < 8 || height_ < 8)
+      throw std::invalid_argument("Thumbnail generation needs at least 8x8 pixels");
+    if (min_fps_ <= 0 || min_fps_ > max_fps_ || max_fps_ > 1000000000)
+      throw std::invalid_argument("Expected 0 < min_fps <= max_fps <= 1000000000");
+
     // High-quality stream: reliable, keep-all for lossless delivery
     rclcpp::QoS hq_qos(rclcpp::KeepAll{});
     hq_qos.reliable();
@@ -66,6 +74,8 @@ public:
     RCLCPP_INFO(get_logger(), "Starting adaptive publishing loop...");
 
     int current_fps = max_fps_;
+    rclcpp::WallRate rate(current_fps);
+    auto next_status = std::chrono::steady_clock::now() + 1s;
 
     while (rclcpp::ok()) {
       // Adapt FPS based on subscriber count
@@ -74,6 +84,7 @@ public:
       int total_subs = hq_subs + thumb_subs;
 
       // More subscribers → lower FPS to conserve bandwidth
+      const int previous_fps = current_fps;
       if (total_subs > 3) {
         current_fps = min_fps_;
       } else if (total_subs > 1) {
@@ -82,7 +93,7 @@ public:
         current_fps = max_fps_;
       }
 
-      rclcpp::WallRate rate(rclcpp::Duration(std::chrono::milliseconds(1000 / current_fps)));
+      if (previous_fps != current_fps) rate = rclcpp::WallRate(current_fps);
 
       // Publish one frame
       frame_count_++;
@@ -94,7 +105,9 @@ public:
       }
 
       // Status every second
-      if (frame_count_ % current_fps == 0) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now >= next_status) {
+        next_status = now + 1s;
         auto status = std::make_shared<std_msgs::msg::String>();
         status->data = "fps=" + std::to_string(current_fps)
                        + " hq_subs=" + std::to_string(hq_subs)
@@ -113,18 +126,16 @@ private:
   void publish_hq_frame()
   {
     auto msg = std::make_shared<sensor_msgs::msg::Image>();
-    auto now = get_clock()->now();
-    msg->header.stamp.sec = static_cast<int32_t>(now.nanoseconds() / 1000000000LL);
-    msg->header.stamp.nanosec = static_cast<uint32_t>(now.nanoseconds() % 1000000000LL);
+    msg->header.stamp = get_clock()->now();
     msg->header.frame_id = "camera_link";
     msg->width = static_cast<uint32_t>(width_);
     msg->height = static_cast<uint32_t>(height_);
     msg->encoding = "bgr8";
     msg->is_bigendian = false;
-    msg->step = static_cast<uint32_t>(width_ * 3);
+    msg->step = msg->width * 3;
 
     // Simulate image content — gradient pattern
-    size_t data_size = static_cast<size_t>(width_ * height_ * 3);
+    size_t data_size = static_cast<size_t>(msg->step) * msg->height;
     msg->data.resize(data_size);
     for (size_t i = 0; i < data_size; i += 3) {
       msg->data[i]     = static_cast<uint8_t>((i / 3) % 256);                   // B
@@ -141,16 +152,14 @@ private:
     int th = height_ / 8;
 
     auto msg = std::make_shared<sensor_msgs::msg::Image>();
-    auto now = get_clock()->now();
-    msg->header.stamp.sec = static_cast<int32_t>(now.nanoseconds() / 1000000000LL);
-    msg->header.stamp.nanosec = static_cast<uint32_t>(now.nanoseconds() % 1000000000LL);
+    msg->header.stamp = get_clock()->now();
     msg->header.frame_id = "camera_link";
     msg->width = static_cast<uint32_t>(tw);
     msg->height = static_cast<uint32_t>(th);
     msg->encoding = "bgr8";
     msg->is_bigendian = false;
-    msg->step = static_cast<uint32_t>(tw * 3);
-    msg->data.resize(static_cast<size_t>(tw * th * 3),
+    msg->step = msg->width * 3;
+    msg->data.resize(static_cast<size_t>(msg->step) * msg->height,
                        static_cast<uint8_t>(frame_count_ % 256));
 
     thumb_pub_->publish(msg);
@@ -199,14 +208,15 @@ public:
     wait_set.add_subscription(hq_sub_);
     wait_set.add_subscription(thumb_sub_);
 
+    // Reuse the destination buffer between waits for subscriptions that copy on take().
+    sensor_msgs::msg::Image msg;
+    rclcpp::MessageInfo info;
     while (rclcpp::ok()) {
       auto result = wait_set.wait(std::chrono::seconds(1));
 
       if (result.kind() == rclcpp::WaitResultKind::Ready) {
         // Try to take from HQ subscription
         {
-          sensor_msgs::msg::Image msg;
-          rclcpp::MessageInfo info;
           while (hq_sub_->take(msg, info)) {
             hq_count_++;
             hq_bytes_ += msg.data.size();
@@ -215,8 +225,6 @@ public:
 
         // Try to take from thumbnail subscription
         {
-          sensor_msgs::msg::Image msg;
-          rclcpp::MessageInfo info;
           while (thumb_sub_->take(msg, info)) {
             thumb_count_++;
             thumb_bytes_ += msg.data.size();
@@ -227,10 +235,10 @@ public:
       // Print stats periodically
       auto now = std::chrono::steady_clock::now();
       double elapsed = std::chrono::duration<double>(now - start_time_).count();
-      if (static_cast<int>(elapsed) % 3 == 0 && elapsed - last_print_ > 2.5) {
+      if (elapsed - last_print_ >= 3.0) {
         last_print_ = elapsed;
         RCLCPP_INFO(get_logger(),
-                    "WaitSet stats: HQ=%lu (%.1f MB), Thumb=%lu (%.1f KB), elapsed=%.0fs",
+                    "WaitSet stats: HQ=%" PRIu64 " (%.1f MiB), Thumb=%" PRIu64 " (%.1f KiB), elapsed=%.0fs",
                     hq_count_, hq_bytes_ / 1048576.0,
                     thumb_count_, thumb_bytes_ / 1024.0, elapsed);
       }
@@ -250,7 +258,7 @@ private:
 // ==========================================================================
 // Main
 // ==========================================================================
-int main(int argc, char *argv[])
+int main(int argc, char *argv[]) try
 {
   rclcpp::init(argc, argv);
 
@@ -263,9 +271,21 @@ int main(int argc, char *argv[])
   });
 
   // Publisher uses spin_some loop in main thread
-  publisher->run();
+  try {
+    publisher->run();
+  } catch (...) {
+    rclcpp::shutdown();
+    receiver_thread.join();
+    throw;
+  }
 
   receiver_thread.join();
   rclcpp::shutdown();
   return 0;
+}
+catch (const std::exception &error)
+{
+  RCLCPP_ERROR(rclcpp::get_logger("adaptive_image_pipeline"), "%s", error.what());
+  rclcpp::shutdown();
+  return 1;
 }

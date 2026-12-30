@@ -27,14 +27,22 @@
     template <typename BaseT, typename = std::enable_if_t<std::is_base_of<node_interfaces::NodeBaseInterface, BaseT>::value>>
     void add_node(const std::shared_ptr<BaseT> &node_ptr, bool notify = true)
     {
+      if (!node_ptr) throw std::invalid_argument("node_base is null");
       add_node(node_ptr->lwrcl_shared_node(), notify);
     }
     template <typename BaseT, typename = std::enable_if_t<std::is_base_of<node_interfaces::NodeBaseInterface, BaseT>::value>>
     void remove_node(const std::shared_ptr<BaseT> &node_ptr, bool notify = true)
     {
+      if (!node_ptr) throw std::invalid_argument("node_base is null");
       remove_node(node_ptr->lwrcl_shared_node(), notify);
     }
     virtual void add_callback_group(CallbackGroup::SharedPtr group_ptr, Node::SharedPtr node_ptr, bool notify = true);
+    template <typename BaseT, typename = std::enable_if_t<std::is_base_of<node_interfaces::NodeBaseInterface, BaseT>::value>>
+    void add_callback_group(CallbackGroup::SharedPtr group, const std::shared_ptr<BaseT> &node_base, bool notify = true)
+    {
+      if (!node_base) throw std::invalid_argument("node_base is null");
+      add_callback_group(std::move(group), node_base->lwrcl_shared_node(), notify);
+    }
     virtual void remove_callback_group(CallbackGroup::SharedPtr group_ptr, bool notify = true);
     virtual std::vector<CallbackGroup::WeakPtr> get_all_callback_groups();
     virtual std::vector<CallbackGroup::WeakPtr> get_manually_added_callback_groups();
@@ -45,16 +53,15 @@
     virtual void spin_some(std::chrono::nanoseconds max_duration = std::chrono::nanoseconds(0));
     // Runs work until none is ready or max_duration has passed (0: no limit). Does not wait.
     virtual void spin_all(std::chrono::nanoseconds max_duration);
-    // Waits up to timeout (negative: no limit) for work and runs the work that is ready (rclcpp
-    // runs one callback; LWRCL runs what one dispatch pass finds). Returns at timeout, after work,
-    // on cancel() or shutdown.
+    // Waits up to timeout (negative: no limit) and runs at most one callback.
+    // Returns at timeout, after work, on cancel() or shutdown.
     virtual void spin_once(std::chrono::nanoseconds timeout = std::chrono::nanoseconds(-1));
 
     template <typename RepT = int64_t, typename T = std::milli>
     void spin_node_once(Node::SharedPtr node, std::chrono::duration<RepT, T> timeout = std::chrono::duration<RepT, T>(-1))
     {
       NodeScope scope(*this, std::move(node));
-      spin_once(std::chrono::duration_cast<std::chrono::nanoseconds>(timeout));
+      spin_once(detail::spin_timeout(timeout));
     }
     void spin_node_some(Node::SharedPtr node)
     {
@@ -67,6 +74,21 @@
       spin_all(max_duration);
     }
 
+    template <typename BaseT, typename RepT = int64_t, typename T = std::milli,
+              typename = std::enable_if_t<std::is_base_of<node_interfaces::NodeBaseInterface, BaseT>::value>>
+    void spin_node_once(const std::shared_ptr<BaseT> &base,
+                        std::chrono::duration<RepT, T> timeout = std::chrono::duration<RepT, T>(-1))
+    {
+      if (!base) throw std::invalid_argument("node_base is null");
+      spin_node_once(base->lwrcl_shared_node(), timeout);
+    }
+    template <typename BaseT, typename = std::enable_if_t<std::is_base_of<node_interfaces::NodeBaseInterface, BaseT>::value>>
+    void spin_node_some(const std::shared_ptr<BaseT> &base)
+    {
+      if (!base) throw std::invalid_argument("node_base is null");
+      spin_node_some(base->lwrcl_shared_node());
+    }
+
     // Spins until the future is ready (SUCCESS), the timeout runs out (TIMEOUT) or cancel() /
     // shutdown (INTERRUPTED). Any future-like type with wait_for(): std::future,
     // std::shared_future, Client<T>::FutureAndRequestId and the other request futures.
@@ -75,23 +97,22 @@
         const FutureT &future, std::chrono::duration<TimeRepT, TimeT> timeout = std::chrono::duration<TimeRepT, TimeT>(-1))
     {
       if (future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) return SUCCESS;
-      const auto timeout_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(timeout);
-      const bool unlimited = timeout_ns.count() < 0 || timeout_ns > std::chrono::hours(24 * 365);
-      const auto deadline = std::chrono::steady_clock::now() + (unlimited ? std::chrono::nanoseconds(0) : timeout_ns);
+      const auto timeout_ns = detail::spin_timeout(timeout);
+      const auto start = std::chrono::steady_clock::now();
       SpinningScope spinning(*this, "spin_until_future_complete() called while already spinning");
       while (lwrcl::ok() && !cancel_requested_.load(std::memory_order_acquire))
       {
         auto slice = std::chrono::nanoseconds(std::chrono::milliseconds(1));
-        if (!unlimited)
+        if (timeout_ns.count() >= 0)
         {
-          const auto now = std::chrono::steady_clock::now();
-          if (now >= deadline) return TIMEOUT;
-          slice = std::min<std::chrono::nanoseconds>(slice, deadline - now);
+          const auto elapsed = std::chrono::steady_clock::now() - start;
+          slice = elapsed >= timeout_ns ? std::chrono::nanoseconds::zero()
+                                       : std::min<std::chrono::nanoseconds>(slice, timeout_ns - elapsed);
         }
         spin_once_impl(slice);
         if (future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) return SUCCESS;
+        if (timeout_ns.count() >= 0 && std::chrono::steady_clock::now() - start >= timeout_ns) return TIMEOUT;
       }
-      cancel_requested_.store(false, std::memory_order_release);
       return INTERRUPTED;
     }
 
@@ -109,6 +130,11 @@
       bool whole_node = false;                     // added with add_node()
       std::vector<CallbackGroup::WeakPtr> groups;  // added with add_callback_group()
     };
+    struct Target
+    {
+      Node::SharedPtr node;
+      bool whole_node;
+    };
     class SpinningScope
     {
     public:
@@ -116,7 +142,12 @@
       {
         if (executor_.spinning_.exchange(true, std::memory_order_acq_rel)) throw std::runtime_error(what);
       }
-      ~SpinningScope() { executor_.spinning_.store(false, std::memory_order_release); }
+      ~SpinningScope()
+      {
+        // A cancellation during this spin must not skip the next call.
+        executor_.cancel_requested_.store(false, std::memory_order_release);
+        executor_.spinning_.store(false, std::memory_order_release);
+      }
 
     private:
       Executor &executor_;
@@ -141,22 +172,24 @@
     std::vector<Entry> snapshot() const;
     uint64_t generation() const { return generation_.load(std::memory_order_acquire); }
     // One dispatch pass over all entries; true if any callback ran.
-    bool dispatch_once(const std::vector<Entry> &entries, bool try_lock);
+    bool dispatch_once(const std::vector<Entry> &entries, uint64_t synced);
     void spin_once_impl(std::chrono::nanoseconds timeout);
     void wake_nodes(const std::vector<Entry> &entries);
 
     ExecutorOptions options_;
     mutable std::mutex mutex_;
     std::vector<Entry> entries_;
+    std::shared_ptr<const std::vector<Target>> dispatch_cache_;
     std::atomic<uint64_t> generation_{0};
+    std::atomic<size_t> next_node_{0};
     std::atomic<bool> spinning_{false};
     std::atomic<bool> cancel_requested_{false};
   };
 
   namespace executors
   {
-    // rclcpp::executors::SingleThreadedExecutor. With one node, spin() is the node's own
-    // event-driven loop; with several, it polls them (1 ms when idle).
+    // rclcpp::executors::SingleThreadedExecutor. With one node, spin() waits on that node's
+    // events for up to 100 ms. With several, it polls them (1 ms when idle).
     class SingleThreadedExecutor : public Executor
     {
     public:
@@ -177,10 +210,10 @@
     };
 
     // rclcpp::executors::MultiThreadedExecutor: number_of_threads threads (0: as rclcpp,
-    // max(hardware threads, 2); at least one per node) run the nodes' dispatch loops. Callbacks
+    // max(hardware threads, 2)) run the nodes' dispatch loops. Callbacks
     // of a MutuallyExclusive group never overlap (a busy group is skipped, not waited for);
-    // callbacks of a Reentrant group run in parallel. yield_before_execute and timeout are not
-    // used.
+    // callbacks of a Reentrant group may run in parallel. A worker serving several nodes
+    // polls them in turn and sleeps at most 1 ms when idle.
     class MultiThreadedExecutor : public Executor
     {
     public:
@@ -197,6 +230,8 @@
 
     private:
       size_t number_of_threads_;
+      bool yield_before_execute_;
+      std::chrono::nanoseconds timeout_;
     };
   } // namespace executors
 

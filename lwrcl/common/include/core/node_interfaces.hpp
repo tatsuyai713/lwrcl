@@ -232,9 +232,12 @@ namespace lwrcl
       // The node runs the timer (with its other callbacks). The group is accepted (see CallbackGroup).
       void add_timer(TimerBase::SharedPtr timer, CallbackGroup::SharedPtr callback_group)
       {
-        (void)callback_group;
         if (!timer) throw std::invalid_argument("timer is null");
-        node_->lwrcl_add_timer(std::move(timer));
+        auto &owner = node_->lwrcl_entity_owner();
+        if (callback_group && !owner.lwrcl_has_callback_group(callback_group))
+          throw std::invalid_argument("Callback group does not belong to this node");
+        timer->lwrcl_bind_callback_group(owner.lwrcl_entity_group(callback_group), owner.lwrcl_callback_mutex());
+        owner.lwrcl_add_timer(std::move(timer));
       }
     };
 

@@ -1,3 +1,4 @@
+#include "core/entity_snapshot.hpp"
 #include "core/names.hpp"
 #include "core/executor.hpp"
 #include "lwrcl.hpp"
@@ -340,32 +341,12 @@ namespace lwrcl
 
   bool Node::try_spin_some()
   {
-    bool did_work = false;
-    std::vector<std::shared_ptr<ISubscription>> subs_snapshot;
-    {
-      std::lock_guard<std::mutex> lock(entity_list_mutex_);
-      for (auto &sub : subscription_list_)
-      {
-        if (sub) subs_snapshot.push_back(sub);
-      }
-    }
-    for (auto &sub : subs_snapshot)
-    {
-      if (sub->invoke_if_data()) did_work = true;
-    }
-    std::vector<std::shared_ptr<ITimerBase>> timers;
-    {
-      std::lock_guard<std::mutex> lock(timer_list_mutex_);
-      for (auto &timer : timer_list_)
-      {
-        if (timer) timers.push_back(timer);
-      }
-    }
-    for (auto &timer : timers)
-    {
-      if (timer->execute_if_ready()) did_work = true;
-    }
-    return did_work;
+    const bool received = core::dispatch_entities(entity_list_mutex_, subscription_list_,
+        [](ISubscription &sub) { return sub.invoke_if_data(); });
+    // Subscription callbacks may have registered new timers.
+    const bool fired = core::dispatch_entities(timer_list_mutex_, timer_list_,
+        [](ITimerBase &timer) { return timer.execute_if_ready(); });
+    return received || fired;
   }
 
   void Node::spin_some() { try_spin_some(); }
@@ -395,7 +376,7 @@ namespace lwrcl
     stop_spin();
 
     std::forward_list<std::shared_ptr<IPublisher>> pubs;
-    std::forward_list<std::shared_ptr<ISubscription>> subs;
+    core::EntityList<ISubscription> subs;
     std::forward_list<std::shared_ptr<IService>> srvs;
     std::forward_list<std::shared_ptr<IClient>> clis;
     {

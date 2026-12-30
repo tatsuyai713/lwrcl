@@ -9,6 +9,7 @@ namespace lwrcl {
 namespace pico {
 alignas(8) static uint8_t storage[MAX_FRAME + 4];
 uint8_t *const frame = storage + 4;
+size_t dirty_bytes = 0;
 static std::shared_ptr<Session> active;
 static unsigned node_id;
 Endpoint::Endpoint(pico_endpoint *ep) : session(active), handle(ep, pico_drop) {
@@ -64,15 +65,24 @@ pico_endpoint *Node::declare(const std::string &topic, const char *type, const Q
                         qos.get_depth(), sub, qos.get_reliability() == QoS::ReliabilityPolicy::BEST_EFFORT);
 }
 
-void spin_some(Node::SharedPtr node) {
-    for (auto &sub : node->subscription_list_) if (ok()) sub->poll();
-    for (auto &timer : node->timers_) if (ok()) timer->execute_if_ready();
+bool Node::poll_once() {
+    bool more = false;
+    for (auto &sub : subscription_list_) if (ok()) more |= sub->poll();
+    for (auto &timer : timers_) if (ok()) timer->execute_if_ready();
+    return more;
 }
+void spin_some(Node::SharedPtr node) { node->poll_once(); }
 void executors::SingleThreadedExecutor::spin() {
     canceled_ = false;
     while (ok() && !canceled_) {
-        spin_some();
-        usleep(1000);
+        // Drain bursts round-robin without sleeping between queued messages.
+        // Bound each burst so the Zephyr network task still gets CPU time.
+        for (unsigned pass = 0; pass < 8; ++pass) {
+            bool more = false;
+            for (auto &node : nodes_) more |= node->poll_once();
+            if (!more || !ok() || canceled_) break;
+        }
+        if (ok() && !canceled_) usleep(1000);
     }
 }
 void spin(Node::SharedPtr node) {

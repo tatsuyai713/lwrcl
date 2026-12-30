@@ -17,6 +17,15 @@ namespace lwrcl
 
   namespace
   {
+    // LWRCL accepts negative nanosecond timestamps. A jump across zero may
+    // exceed the range of rcl_duration_t even though both endpoints fit.
+    int64_t jump_delta(int64_t to, int64_t from)
+    {
+      if (from < 0 && to > INT64_MAX + from) return INT64_MAX;
+      if (from > 0 && to < INT64_MIN + from) return INT64_MIN;
+      return to - from;
+    }
+
     int64_t system_now_ns()
     {
       return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -51,10 +60,12 @@ namespace lwrcl
     bool changed = false;
     with_jump_callbacks(*ros_state_, jump, [&]() {
       std::lock_guard<std::mutex> lock(ros_state_->mutex);
-      if (ros_state_->active.exchange(true, std::memory_order_acq_rel)) return;
+      if (ros_state_->active.load(std::memory_order_acquire)) return;
       // Like rclcpp: simulation time reads zero until the first /clock message.
       ros_state_->nanoseconds.store(0, std::memory_order_release);
+      ros_state_->active.store(true, std::memory_order_release);
       callback = ros_state_->on_update;
+      ros_state_->source_changes.fetch_add(1, std::memory_order_release);
       changed = true;
     });
     if (!changed) return;
@@ -72,12 +83,13 @@ namespace lwrcl
     if (!ros_state_->active.load(std::memory_order_acquire)) return;
     rcl_time_jump_t jump;
     jump.clock_change = RCL_ROS_TIME_DEACTIVATED;
-    jump.delta.nanoseconds = system_now_ns() - ros_state_->nanoseconds.load(std::memory_order_acquire);
+    jump.delta.nanoseconds = jump_delta(system_now_ns(), ros_state_->nanoseconds.load(std::memory_order_acquire));
     bool changed = false;
     with_jump_callbacks(*ros_state_, jump, [&]() {
       std::lock_guard<std::mutex> lock(ros_state_->mutex);
       if (!ros_state_->active.exchange(false, std::memory_order_acq_rel)) return;
       callback = ros_state_->on_update;
+      ros_state_->source_changes.fetch_add(1, std::memory_order_release);
       changed = true;
     });
     if (!changed) return;
@@ -108,7 +120,7 @@ namespace lwrcl
     {
       rcl_time_jump_t jump;
       jump.clock_change = RCL_ROS_TIME_NO_CHANGE;
-      jump.delta.nanoseconds = time.nanoseconds() - ros_state_->nanoseconds.load(std::memory_order_acquire);
+      jump.delta.nanoseconds = jump_delta(time.nanoseconds(), ros_state_->nanoseconds.load(std::memory_order_acquire));
       with_jump_callbacks(*ros_state_, jump, store);
     }
     else

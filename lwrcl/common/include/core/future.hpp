@@ -5,8 +5,29 @@
 #include <memory>
 #include <utility>
 
+#include "clock_time_duration.hpp"
+
 namespace lwrcl
 {
+  namespace detail
+  {
+    // A negative wait is unbounded, even when smaller than a nanosecond.
+    // Positive overflow must never wrap around into an unbounded wait.
+    template <typename Rep, typename Period>
+    std::chrono::nanoseconds spin_timeout(std::chrono::duration<Rep, Period> timeout)
+    {
+      if (timeout < decltype(timeout)::zero()) return std::chrono::nanoseconds(-1);
+      try
+      {
+        return Duration(timeout).to_chrono<std::chrono::nanoseconds>();
+      }
+      catch (const std::overflow_error &)
+      {
+        return std::chrono::nanoseconds::max();
+      }
+    }
+  } // namespace detail
+
   enum FutureReturnCode
   {
     SUCCESS,

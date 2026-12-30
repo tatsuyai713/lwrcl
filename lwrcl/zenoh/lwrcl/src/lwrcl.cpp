@@ -1,13 +1,16 @@
+#include "core/entity_snapshot.hpp"
 #include "core/executor.hpp"
 #include "lwrcl.hpp"
 #include "runtime_features.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <set>
 #if defined(__unix__) || defined(__APPLE__)
@@ -15,6 +18,7 @@
 #endif
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -68,7 +72,8 @@ namespace lwrcl
       }
     }
 
-    std::chrono::nanoseconds timer_wait_timeout(const std::vector<std::shared_ptr<ITimerBase>> &timers)
+    template<class Timers>
+    std::chrono::nanoseconds timer_wait_timeout(const Timers &timers)
     {
       const auto max_wait = std::chrono::milliseconds(100);
       if (timers.empty()) return max_wait;
@@ -76,6 +81,7 @@ namespace lwrcl
       auto timeout = std::chrono::duration_cast<std::chrono::nanoseconds>(max_wait);
       for (const auto &timer : timers)
       {
+        if (!timer) continue;
         const auto until_next = timer->time_until_next_call();
         if (until_next <= std::chrono::nanoseconds::zero()) return std::chrono::nanoseconds::zero();
         if (until_next == std::chrono::nanoseconds::max()) continue;
@@ -513,36 +519,37 @@ namespace lwrcl
     }
   }
 
+  bool Node::try_spin_one()
+  {
+    if (closed_.load(std::memory_order_acquire)) return false;
+    const bool pending = node_data_pending_ && node_data_pending_->exchange(false, std::memory_order_acq_rel);
+    const core::EntitySnapshot<ISubscription> subs(entity_list_mutex_, subscription_list_);
+    const core::EntitySnapshot<ITimerBase> timers(timer_list_mutex_, timer_list_);
+    const auto count = subs.size() + timers.size() + (native_graph_ ? 1 : 0);
+    const bool ran = core::dispatch_one(next_entity_, count, [&](size_t index) {
+      if (index < subs.size()) return subs[index] && subs[index]->invoke_one();
+      index -= subs.size();
+      if (index < timers.size()) return timers[index] && timers[index]->execute_if_ready();
+      return native_graph_->dispatch_one();
+    });
+    // A partial pass may leave samples queued. Preserve their notification
+    // until the next full scan, including when the caller switches executors.
+    if (ran && pending) node_data_pending_->store(true, std::memory_order_release);
+    return ran;
+  }
+
   bool Node::try_spin_some()
   {
     if (closed_.load(std::memory_order_acquire)) return false;
     // As in spin(): data arriving from here on sets the flag again, so wait_for_work() wakes.
     if (node_data_pending_) node_data_pending_->store(false, std::memory_order_release);
     bool did_work = native_graph_ && native_graph_->dispatch();
-    std::vector<std::shared_ptr<ISubscription>> subs;
-    {
-      std::lock_guard<std::mutex> lock(entity_list_mutex_);
-      for (auto &s : subscription_list_)
-      {
-        if (s) subs.push_back(s);
-      }
-    }
-    for (auto &s : subs)
-    {
-      if (s->invoke_pending()) did_work = true;
-    }
-    std::vector<std::shared_ptr<ITimerBase>> timers;
-    {
-      std::lock_guard<std::mutex> lock(timer_list_mutex_);
-      for (auto &t : timer_list_)
-      {
-        if (t) timers.push_back(t);
-      }
-    }
-    for (auto &t : timers)
-    {
-      if (t->execute_if_ready()) did_work = true;
-    }
+    const core::EntitySnapshot<ISubscription> subs(entity_list_mutex_, subscription_list_);
+    for (const auto &s : subs)
+      if (s && s->invoke_pending()) did_work = true;
+    const core::EntitySnapshot<ITimerBase> timers(timer_list_mutex_, timer_list_);
+    for (const auto &t : timers)
+      if (t && t->execute_if_ready()) did_work = true;
     return did_work;
   }
 
@@ -554,14 +561,7 @@ namespace lwrcl
   void Node::wait_for_work(std::chrono::nanoseconds timeout)
   {
     if (closed_.load(std::memory_order_acquire) || global_stop_flag.load(std::memory_order_acquire)) return;
-    std::vector<std::shared_ptr<ITimerBase>> timers;
-    {
-      std::lock_guard<std::mutex> lock(timer_list_mutex_);
-      for (auto &t : timer_list_)
-      {
-        if (t) timers.push_back(t);
-      }
-    }
+    const core::EntitySnapshot<ITimerBase> timers(timer_list_mutex_, timer_list_);
     const auto wait_dur = std::min(timeout, timer_wait_timeout(timers));
     if (native_graph_) return native_graph_->wait(wait_dur);  // returns on a sample or a wakeup
     if (wait_dur <= std::chrono::nanoseconds::zero() || !node_cv_ || !node_cv_mutex_) return;

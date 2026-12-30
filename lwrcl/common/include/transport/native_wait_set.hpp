@@ -2,6 +2,8 @@
 
 #include "core/subscription_types.hpp"
 #include "memory/linux_buffer.hpp"
+#include <atomic>
+#include <mutex>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 
@@ -17,7 +19,42 @@ namespace lwrcl::native
 #endif
     Fd wake_{checked(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC), "eventfd")};
 
+    // Until a caller waits or takes the descriptor, spin_some/spin_one
+    // consume local work synchronously. Keep their wakeups in memory and
+    // transfer any pending notification to eventfd on first observation.
+    mutable std::mutex activation_mutex_;
+    mutable std::atomic<bool> active_{false};
+    mutable bool pending_ = false;
+
+    void signal() const
+    {
+      uint64_t one = 1;
+      while (write(wake_.get(), &one, sizeof(one)) < 0 && errno == EINTR) {}
+    }
+
+    void activate() const
+    {
+      if (active_.load(std::memory_order_acquire)) return;
+      std::lock_guard<std::mutex> lock(activation_mutex_);
+      if (active_.load(std::memory_order_relaxed)) return;
+      if (pending_) signal();
+      active_.store(true, std::memory_order_release);
+    }
+
+    bool update_pending(bool pending) const
+    {
+      if (active_.load(std::memory_order_acquire)) return false;
+      std::lock_guard<std::mutex> lock(activation_mutex_);
+      if (active_.load(std::memory_order_relaxed)) return false;
+      pending_ = pending;
+      return true;
+    }
+
   public:
+    WaitSet(WaitSet &&other) noexcept
+        : poll_(std::move(other.poll_)), wake_(std::move(other.wake_)),
+          active_(other.active_.load()), pending_(other.pending_) {}
+
     WaitSet()
     {
 #if defined(__ANDROID__) && __ANDROID_API__ < 21
@@ -25,7 +62,11 @@ namespace lwrcl::native
 #endif
       add(wake_.get());
     }
-    int descriptor() const { return poll_.get(); }
+    int descriptor() const
+    {
+      activate();
+      return poll_.get();
+    }
     void add(int fd)
     {
       epoll_event event{};
@@ -35,17 +76,18 @@ namespace lwrcl::native
     }
     void notify() const
     {
-      uint64_t one = 1;
-      while (write(wake_.get(), &one, sizeof(one)) < 0 && errno == EINTR) {}
+      if (!update_pending(true)) signal();
     }
     void drain() const
     {
+      if (update_pending(false)) return;
       uint64_t count;
       while (read(wake_.get(), &count, sizeof(count)) < 0 && errno == EINTR) {}
     }
     WaitResult wait(std::chrono::milliseconds timeout = std::chrono::milliseconds(-1),
                     bool *wake_only = nullptr) const
     {
+      activate();
       // A second slot distinguishes a local wake from a simultaneous IPC
       // notification. Level-triggered sockets stay ready until drained.
       epoll_event events[2]{};

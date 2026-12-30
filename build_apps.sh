@@ -12,6 +12,7 @@ elif [ "$(uname -s)" = "Darwin" ]; then
 else
     JOBS=4
 fi
+JOBS="${CMAKE_BUILD_PARALLEL_LEVEL:-$JOBS}"
 BREW_PREFIX="$(brew --prefix 2>/dev/null || true)"
 
 ensure_dir() {

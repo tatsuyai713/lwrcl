@@ -14,13 +14,13 @@
       *serialized_message = *message;
     }
 
-    static size_t serialized_size(const SerializedMessage &message) { return message.size(); }
+    static size_t serialized_size(const SerializedMessage &message) { return message.checked_buffer().length; }
 
     static void serialize_into(const SerializedMessage &message, char *buffer, size_t total)
     {
-      const auto &raw = message.get_rcl_serialized_message();
+      const auto &raw = message.checked_buffer();
       if (!buffer || total != raw.length) throw std::invalid_argument("Invalid CDR buffer");
-      if (total) std::memcpy(buffer, raw.buffer, total);
+      if (total) std::memmove(buffer, raw.buffer, total);
     }
 
     static void deserialize_message(const SerializedMessage *serialized_message, SerializedMessage *message)
@@ -30,7 +30,7 @@
 
     static std::vector<uint8_t> serialize_to_vector(const SerializedMessage &message)
     {
-      const auto &raw = message.get_rcl_serialized_message();
+      const auto &raw = message.checked_buffer();
       if (!raw.buffer || raw.length == 0) return {};
       return std::vector<uint8_t>(raw.buffer, raw.buffer + raw.length);
     }
@@ -41,7 +41,7 @@
       if (data == nullptr || length < 4) throw std::runtime_error("CDR buffer is empty or truncated");
       message->reserve(length);
       auto &raw = message->get_rcl_serialized_message();
-      std::memcpy(raw.buffer, data, length);
+      std::memmove(raw.buffer, data, length);
       raw.length = length;
     }
   };

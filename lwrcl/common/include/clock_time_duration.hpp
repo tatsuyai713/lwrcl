@@ -11,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <ratio>
 #include <stdexcept>
 #include <vector>
 #include <type_traits>
@@ -238,6 +239,11 @@ namespace lwrcl
     ClockType clock_type_;
   };
 
+  struct rcl_duration_t
+  {
+    int64_t nanoseconds = 0;
+  };
+
   class Duration
   {
   public:
@@ -246,6 +252,7 @@ namespace lwrcl
     Duration();
     Duration(int64_t nanoseconds);
     Duration(int32_t seconds, uint32_t nanoseconds);
+    explicit Duration(const rcl_duration_t &duration) : nanoseconds_(duration.nanoseconds) {}
 
     static Duration from_seconds(double seconds)
     {
@@ -270,7 +277,7 @@ namespace lwrcl
 
     template <typename Rep, typename Period>
     Duration(const std::chrono::duration<Rep, Period> &duration)
-        : nanoseconds_(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count())
+        : nanoseconds_(chrono_nanoseconds(duration))
     {
     }
 
@@ -312,18 +319,18 @@ namespace lwrcl
     Duration operator-(const Duration &rhs) const;
     Duration operator-() const
     {
+      if (nanoseconds_ == std::numeric_limits<int64_t>::min())
+        throw std::overflow_error("duration negation leads to int64_t overflow");
       return Duration(-nanoseconds_);
     }
-    // As rclcpp: a non-finite scale throws std::runtime_error, an overflow std::overflow_error.
+    // rclcpp truncates fractional nanoseconds toward zero.
     Duration operator*(double scale) const
     {
       if (!std::isfinite(scale)) throw std::runtime_error("abnormal scale in rclcpp::Duration");
-      const long double product = static_cast<long double>(nanoseconds_) * static_cast<long double>(scale);
-      if (product > static_cast<long double>(std::numeric_limits<int64_t>::max()))
-        throw std::overflow_error("duration scaling leads to int64_t overflow");
-      if (product < static_cast<long double>(std::numeric_limits<int64_t>::min()))
-        throw std::overflow_error("duration scaling leads to int64_t underflow");
-      return Duration(static_cast<int64_t>(std::llround(static_cast<double>(product))));
+      // Preserve every bit even when long double has only 53 bits of precision.
+      if (scale == 1.0) return *this;
+      if (scale == -1.0) return -(*this);
+      return Duration(checked_nanoseconds(static_cast<long double>(nanoseconds_) * scale));
     }
     Duration &operator*=(double scale)
     {
@@ -349,14 +356,59 @@ namespace lwrcl
     bool operator>=(const Duration &rhs) const;
 
   private:
+    static int64_t checked_nanoseconds(long double value)
+    {
+      // 2^63 is exactly representable even when INT64_MAX rounds up to it.
+      if (std::isnan(value)) throw std::runtime_error("invalid duration");
+      if (value >= 0x1p63L) throw std::overflow_error("duration exceeds int64_t range");
+      if (value < -0x1p63L) throw std::underflow_error("duration below int64_t range");
+      return static_cast<int64_t>(value);
+    }
+
+    template <typename Rep, typename Period>
+    static int64_t chrono_nanoseconds(const std::chrono::duration<Rep, Period> &duration)
+    {
+      if constexpr (std::is_floating_point_v<Rep>)
+      {
+        using FloatingNs = std::chrono::duration<Rep, std::nano>;
+        return checked_nanoseconds(std::chrono::duration_cast<FloatingNs>(duration).count());
+      }
+      else if constexpr (std::is_integral_v<Rep>)
+      {
+        // duration_cast multiplies before dividing, so its intermediate can
+        // overflow even when the result fits (for example, a 3 Hz clock).
+        using Ratio = std::ratio_divide<Period, std::nano>;
+        const auto ticks = duration.count();
+        if constexpr (Ratio::den == 1)
+        {
+          if (ticks > std::numeric_limits<int64_t>::max() / Ratio::num)
+            throw std::overflow_error("duration exceeds int64_t range");
+          if constexpr (std::is_signed_v<Rep>)
+            if (ticks < std::numeric_limits<int64_t>::min() / Ratio::num)
+              throw std::underflow_error("duration below int64_t range");
+          return static_cast<int64_t>(ticks) * Ratio::num;
+        }
+#if defined(__SIZEOF_INT128__)
+        const auto ns = static_cast<__int128_t>(ticks) * Ratio::num / Ratio::den;
+        if (ns > std::numeric_limits<int64_t>::max())
+          throw std::overflow_error("duration exceeds int64_t range");
+        if (ns < std::numeric_limits<int64_t>::min())
+          throw std::underflow_error("duration below int64_t range");
+        return static_cast<int64_t>(ns);
+#else
+        return checked_nanoseconds(static_cast<long double>(ticks) * Ratio::num / Ratio::den);
+#endif
+      }
+      else
+      {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count();
+      }
+    }
+
     int64_t nanoseconds_;
   };
 
   // rcl's time jump types (rcl/time.h) for Clock::create_jump_callback().
-  struct rcl_duration_t
-  {
-    int64_t nanoseconds = 0;
-  };
   enum rcl_clock_change_t
   {
     RCL_ROS_TIME_NO_CHANGE = 1,
@@ -403,6 +455,8 @@ namespace lwrcl
     struct RosTimeState
     {
       std::atomic<bool> active{false};
+      // Detect even a rapid disable/enable pair while a sleeper is waiting.
+      std::atomic<uint64_t> source_changes{0};
       std::atomic<int64_t> nanoseconds{0};
       std::mutex mutex;
       std::condition_variable cv;
@@ -469,7 +523,7 @@ namespace lwrcl
     bool started() const;
 
     // Block until now() >= until. Follows simulation time while it is active.
-    // Returns false if lwrcl was shut down before the time was reached.
+    // Returns false on shutdown or a switch between simulated and system time.
     bool sleep_until(const Time &until);
     bool sleep_for(const Duration &rel);
 
@@ -494,6 +548,14 @@ namespace lwrcl
     void set_ros_time_update_callback(std::function<void()> callback);
 
   private:
+#ifndef LWRCL_ZENOH_PICO
+    friend class Rate;
+    uint64_t source_generation() const
+    {
+      return ros_state_ ? ros_state_->source_changes.load(std::memory_order_acquire) : 0;
+    }
+    bool sleep_until_impl(const Time &until, uint64_t source);
+#endif
     ClockType type_;
     std::shared_ptr<detail::RosTimeState> ros_state_;
   };

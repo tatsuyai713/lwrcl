@@ -529,6 +529,8 @@ LWRCL_LOG_LEVEL=debug ./my_node                 # default level from the environ
 
 `Logger::set_level()` changes it in code. printf-style arguments must be trivially copyable: pass `std::string` as `.c_str()`.
 
+The common runtime writes to stdout by default. Set `RCUTILS_LOGGING_USE_STDOUT=0` for stderr. Color is automatic on terminals. Set `RCUTILS_COLORIZED_OUTPUT=0` to disable it or `1` to force it.
+
 ### Executors
 
 ```cpp
@@ -539,7 +541,11 @@ executor.spin();
 
 `SingleThreadedExecutor`, `spin_some()` and `WaitSet` are also available.
 
-Callback groups (`create_callback_group`, `MutuallyExclusive` / `Reentrant`) are accepted by every factory, but each node's callbacks run one at a time, so a Reentrant group is not parallel. Executors take nodes, not groups. In `all`, graph queries (`count_publishers`, `count_subscribers`, `get_topic_names_and_types`, `get_node_names`) use the ROS 2 graph on Zenoh. Native discovers LWRCL peers in the same IPC directory. DDS, vsomeip and Adaptive AUTOSAR discover LWRCL peers sharing the same backend, domain and discovery directory. See [docs/api_specification.md](docs/api_specification.md#49-executors).
+Native and Zenoh executors support `add_callback_group()` and `remove_callback_group()`. Their multithreaded executors can run Reentrant callbacks concurrently. Other backends accept callback group options but may serialize callbacks across the node.
+
+Fast DDS, Cyclone DDS, RTI and vSomeIP share an executor implementation. After `cancel()` ends the current spin, you can call `spin()` again. Rebuild applications and libraries together when upgrading because the executor layout has changed.
+
+In `all`, graph queries (`count_publishers`, `count_subscribers`, `get_topic_names_and_types`, `get_node_names`) use the ROS 2 graph on Zenoh. Native discovers LWRCL peers in the same IPC directory. DDS, vsomeip and Adaptive AUTOSAR discover LWRCL peers sharing the same backend, domain and discovery directory. See [docs/api_specification.md](docs/api_specification.md#49-executors).
 
 ---
 
@@ -653,6 +659,17 @@ Generated types follow the ROS 2 conventions on every backend:
 
 Generated types and libraries are not compatible across backends, so don't mix headers or libraries from different backends in one application.
 
+### Fast DDS service compatibility
+
+Upgrade Fast DDS servers before clients. Clients match each reply by writer GUID and sequence number, so clients can share a service and deferred requests can complete out of order. Older servers omit this metadata and their replies are ignored. After a timeout, `client->prune_pending_requests()` releases **all** outstanding requests for that client.
+
+### Serialized buffer ownership
+
+The layout of `SerializedMessage` has changed. Rebuild the library and applications together when upgrading.
+
+- Use the reference from `get_rcl_serialized_message()` to write bytes and set `buffer_length` within capacity. Use `reserve()` to change capacity.
+- Keep memory borrowed through `set_buffer()` alive while the message uses it. To transfer ownership to another message, call `release_rcl_serialized_message()`. Releasing a borrowed view copies the data.
+
 ### QoS Coverage
 
 | QoS | Native | FastDDS | CycloneDDS / RTI | Zenoh | vsomeip | Adaptive AUTOSAR |
@@ -661,6 +678,10 @@ Generated types and libraries are not compatible across backends, so don't mix h
 | Reliability | Best effort | ✅ | ✅ | ✅ (block or drop under congestion) | Not applied | Depends on the binding / deployment |
 | Durability | Volatile | ✅ | ✅ | ✅ (`TRANSIENT_LOCAL` via the advanced publisher cache) | Not applied | Depends on the binding / deployment |
 | Deadline / Lifespan / Liveliness | Unsupported | ✅ | ✅ | Stored by the API only | Stored by the API only | Depends on the deployment |
+
+`SystemDefaultsQoS().depth()` returns the RMW default value of 0. LWRCL transports resolve a `KEEP_LAST` depth of 0 to 10 samples. With `KEEP_ALL` and `TRANSIENT_LOCAL`, in-process publishers and Zenoh advanced publishers cache up to 100 recent samples for late joiners.
+
+FastDDS and CycloneDDS accept finite deadlines, liveliness leases and publisher lifespans with seconds from 0 to 2,147,483,647 and nanoseconds from 0 to 999,999,999. Creating an endpoint with a value outside these ranges throws `std::invalid_argument`.
 
 ### Loaned Messages and Zero Copy
 

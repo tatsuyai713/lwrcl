@@ -1,3 +1,4 @@
+#include "core/entity_snapshot.hpp"
 #include "core/names.hpp"
 #include "core/executor.hpp"
 #include "lwrcl.hpp"
@@ -333,13 +334,15 @@ namespace lwrcl
 
   void Node::spin()
   {
-    stop_flag_.store(false, std::memory_order_release);
-
-    eprosima::fastdds::dds::WaitSet unified_ws;
+    if (detail::DdsCallbackScope::holds(callback_mutex_.get()))
+      throw std::runtime_error("Cannot spin a node from its own callback");
     eprosima::fastdds::dds::GuardCondition wakeup_cond;
-    unified_ws.attach_condition(wakeup_cond);
+    eprosima::fastdds::dds::WaitSet unified_ws;
     {
       std::lock_guard<std::mutex> lock(stop_guard_mutex_);
+      if (stop_guard_) throw std::runtime_error("Node is already spinning");
+      unified_ws.attach_condition(wakeup_cond);
+      stop_flag_.store(false, std::memory_order_release);
       stop_guard_ = &wakeup_cond;
     }
 
@@ -353,20 +356,27 @@ namespace lwrcl
       }
       for (auto &sub : attached_subs)
       {
-        sub->detach_from_waitset(unified_ws);
+        if (sub) sub->detach_from_waitset(unified_ws);
       }
       (void)unified_ws.detach_condition(wakeup_cond);
     };
 
     auto sync_subscriptions = [&]() {
-      std::lock_guard<std::mutex> lock(entity_list_mutex_);
-      for (auto &sub : subscription_list_)
+      const auto first_new = attached_subs.size();
       {
-        if (sub && attached_set.insert(sub.get()).second)
+        std::lock_guard<std::mutex> lock(entity_list_mutex_);
+        for (auto &sub : subscription_list_)
         {
-          sub->add_to_waitset(unified_ws);
-          attached_subs.push_back(sub);
+          if (sub && attached_set.insert(sub.get()).second)
+          {
+            attached_subs.push_back(sub);
+          }
         }
+      }
+      // Joining a receive thread can wait for a callback that creates another entity.
+      for (auto i = first_new; i < attached_subs.size(); ++i)
+      {
+        attached_subs[i]->add_to_waitset(unified_ws);
       }
     };
 
@@ -381,6 +391,7 @@ namespace lwrcl
       {
         // Reset the wakeup first so an entity added after the generation check still wakes the wait below.
         wakeup_cond.set_trigger_value(false);
+        if (closed_.load() || global_stop_flag.load() || stop_flag_.load()) break;
         const uint64_t gen = entity_generation_.load(std::memory_order_acquire);
         if (gen != synced_gen)
         {
@@ -406,6 +417,14 @@ namespace lwrcl
           {
             for (auto &sub : attached_subs)
             {
+              if (!sub) continue;
+              if (sub->is_stopped())
+              {
+                // An unread sample would otherwise keep waking this wait set.
+                sub->detach_from_waitset(unified_ws);
+                sub.reset();
+                continue;
+              }
               (void)sub->invoke_if_data();
             }
           }
@@ -457,38 +476,12 @@ namespace lwrcl
 
   bool Node::try_spin_some()
   {
-    bool did_work = false;
-    std::vector<std::shared_ptr<ISubscription>> subs_snapshot;
-    {
-      std::lock_guard<std::mutex> lock(entity_list_mutex_);
-      for (auto &sub : subscription_list_)
-      {
-        if (sub) subs_snapshot.push_back(sub);
-      }
-    }
-    for (auto &sub : subs_snapshot)
-    {
-      if (sub->invoke_if_data())
-      {
-        did_work = true;
-      }
-    }
-    std::vector<std::shared_ptr<ITimerBase>> timers;
-    {
-      std::lock_guard<std::mutex> lock(timer_list_mutex_);
-      for (auto &timer : timer_list_)
-      {
-        if (timer) timers.push_back(timer);
-      }
-    }
-    for (auto &timer : timers)
-    {
-      if (timer->execute_if_ready())
-      {
-        did_work = true;
-      }
-    }
-    return did_work;
+    const bool received = core::dispatch_entities(entity_list_mutex_, subscription_list_,
+        [](ISubscription &sub) { return sub.invoke_if_data(); });
+    // Subscription callbacks may have registered new timers.
+    const bool fired = core::dispatch_entities(timer_list_mutex_, timer_list_,
+        [](ITimerBase &timer) { return timer.execute_if_ready(); });
+    return received || fired;
   }
 
   void Node::spin_some()
@@ -521,7 +514,7 @@ namespace lwrcl
     stop_spin();
 
     std::forward_list<std::shared_ptr<IPublisher>> pubs;
-    std::forward_list<std::shared_ptr<ISubscription>> subs;
+    core::EntityList<ISubscription> subs;
     std::forward_list<std::shared_ptr<IService>> srvs;
     std::forward_list<std::shared_ptr<IClient>> clis;
     {

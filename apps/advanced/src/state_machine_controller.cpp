@@ -3,7 +3,7 @@
  * @brief Advanced example: Timer-driven state machine with service control
  *
  * Demonstrates:
- *  - Timer control: cancel(), reset(), is_canceled(), is_ready()
+ *  - Timer control: cancel(), reset(), is_canceled()
  *  - Service-based state transitions (external commands)
  *  - State machine pattern with multiple states
  *  - Multiple publishers for different data depending on state
@@ -13,11 +13,14 @@
  */
 
 #include <chrono>
+#include <cinttypes>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <string>
 
 #include "rclcpp/rclcpp.hpp"
+#include "service_request.hpp"
 #include "rclcpp/qos.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "sensor_msgs/msg/image.hpp"
@@ -117,9 +120,7 @@ private:
 
     // Simulate LIDAR scan data
     auto scan = std::make_shared<sensor_msgs::msg::Image>();
-    auto now = get_clock()->now();
-    scan->header.stamp.sec = static_cast<int32_t>(now.nanoseconds() / 1000000000LL);
-    scan->header.stamp.nanosec = static_cast<uint32_t>(now.nanoseconds() % 1000000000LL);
+    scan->header.stamp = get_clock()->now();
     scan->header.frame_id = "lidar_link";
     scan->width = 360;
     scan->height = 1;
@@ -136,7 +137,7 @@ private:
     scan_pub_->publish(scan);
 
     if (scan_count_ % 50 == 0) {
-      RCLCPP_INFO(get_logger(), "SCANNING: %lu scans completed", scan_count_);
+      RCLCPP_INFO(get_logger(), "SCANNING: %" PRIu64 " scans completed", scan_count_);
     }
 
     // Auto-transition to tracking after 200 scans (20 seconds at 10Hz)
@@ -162,7 +163,7 @@ private:
     track_pub_->publish(msg);
 
     if (track_count_ % 100 == 0) {
-      RCLCPP_INFO(get_logger(), "TRACKING: %lu updates, target at (%.2f, %.2f)",
+      RCLCPP_INFO(get_logger(), "TRACKING: %" PRIu64 " updates, target at (%.2f, %.2f)",
                   track_count_, x, y);
     }
 
@@ -179,9 +180,9 @@ private:
     RCLCPP_INFO(get_logger(), "Heartbeat — state: %s for %.1fs | timers: idle=%s scan=%s track=%s",
                 state_name(state_),
                 elapsed.seconds(),
-                idle_timer_->is_ready() ? "ON" : "OFF",
-                scan_timer_->is_ready() ? "ON" : "OFF",
-                track_timer_->is_ready() ? "ON" : "OFF");
+                idle_timer_->is_canceled() ? "OFF" : "ON",
+                scan_timer_->is_canceled() ? "OFF" : "ON",
+                track_timer_->is_canceled() ? "OFF" : "ON");
   }
 
   // --- Service handler ---
@@ -263,10 +264,8 @@ class CommandSender : public rclcpp::Node
 {
 public:
   CommandSender()
-    : Node("command_sender"), cmd_index_(0)
+    : Node("command_sender"), client_(*this, "robot/control"), cmd_index_(0)
   {
-    client_ = create_client<sensor_msgs::srv::SetCameraInfo>("robot/control");
-
     // Send commands on a schedule
     cmd_timer_ = create_wall_timer(8s, std::bind(&CommandSender::send_next_command, this));
 
@@ -280,29 +279,15 @@ private:
     std::string cmd = commands[cmd_index_ % 4];
     cmd_index_++;
 
-    if (!client_->wait_for_service(2s)) {
-      RCLCPP_WARN(get_logger(), "robot/control service not available");
-      return;
-    }
-
     auto request = std::make_shared<sensor_msgs::srv::SetCameraInfo::Request>();
     request->camera_info.distortion_model = cmd;
-
-    auto future = client_->async_send_request(request);
-    auto rc = rclcpp::spin_until_future_complete(shared_from_this(), future, 5s);
-
-    if (rc == rclcpp::FutureReturnCode::SUCCESS) {
-      auto resp = future.get();
-      RCLCPP_INFO(get_logger(), "Command '%s': %s — %s",
-                  cmd.c_str(),
-                  resp->success ? "OK" : "FAIL",
-                  resp->status_message.c_str());
-    } else {
-      RCLCPP_ERROR(get_logger(), "Command '%s' timed out", cmd.c_str());
-    }
+    client_.send(request, [logger = get_logger(), cmd](const auto &resp) {
+      RCLCPP_INFO(logger, "Command '%s': %s — %s", cmd.c_str(),
+                  resp->success ? "OK" : "FAIL", resp->status_message.c_str());
+    });
   }
 
-  rclcpp::Client<sensor_msgs::srv::SetCameraInfo>::SharedPtr client_;
+  pipeline::ServiceRequest<sensor_msgs::srv::SetCameraInfo> client_;
   rclcpp::TimerBase::SharedPtr cmd_timer_;
   size_t cmd_index_;
 };

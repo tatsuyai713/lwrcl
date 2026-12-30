@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -23,6 +24,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <unistd.h>
 
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -125,49 +127,39 @@ namespace lwrcl
         std::vsnprintf(&formatted[0], static_cast<size_t>(needed) + 1, format, args);
       }
 
-      std::ostringstream msg;
+      const char *label = "Unknown log level";
+      const char *color = "";
       switch (level)
       {
-      case DEBUG:
-        msg << "\033[0;36m[DEBUG]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-            << std::setw(3) << ms.count() << "] ";
-        break;
-      case INFO:
-        msg << "\033[0;37m[INFO]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-            << std::setw(3) << ms.count() << "] ";
-        break;
-      case WARN:
-        msg << "\033[0;33m[WARN]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-            << std::setw(3) << ms.count() << "] ";
-        break;
-      case ERROR:
-        msg << "\033[0;31m[ERROR]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-            << std::setw(3) << ms.count() << "] ";
-        break;
-      case FATAL:
-        msg << "\033[0;35m[FATAL]\033[0m [" << timestamp_buf << "." << std::setfill('0')
-            << std::setw(3) << ms.count() << "] ";
-        break;
-      default:
-        msg << "[Unknown log level] [" << timestamp_buf << "." << std::setfill('0') << std::setw(3)
-            << ms.count() << "] ";
-        break;
+      case DEBUG: label = "DEBUG"; color = "\033[0;36m"; break;
+      case INFO: label = "INFO"; color = "\033[0;37m"; break;
+      case WARN: label = "WARN"; color = "\033[0;33m"; break;
+      case ERROR: label = "ERROR"; color = "\033[0;31m"; break;
+      case FATAL: label = "FATAL"; color = "\033[0;35m"; break;
       }
 
+      // Keep stdout as the LWRCL default. Do not put escape codes in pipes or files.
+      const auto *use_stdout = std::getenv("RCUTILS_LOGGING_USE_STDOUT");
+      auto *stream = use_stdout && std::strcmp(use_stdout, "0") == 0 ? stderr : stdout;
+      const auto *setting = std::getenv("RCUTILS_COLORIZED_OUTPUT");
+      const bool colored = setting && *setting ? std::strcmp(setting, "1") == 0
+                                             : ::isatty(::fileno(stream)) == 1;
+      std::ostringstream msg;
+      if (colored) msg << color;
+      msg << '[' << label << ']';
+      if (colored) msg << "\033[0m";
+      msg << " [" << timestamp_buf << "." << std::setfill('0') << std::setw(3) << ms.count() << "]";
       if (node_name != nullptr && !node_name->empty())
       {
-        msg << "[" << *node_name << "]: ";
+        msg << " [" << *node_name << "]";
       }
-      else
-      {
-        msg << ": ";
-      }
-      msg << formatted << '\n';
+      msg << ": " << formatted;
+      if (formatted.empty() || formatted.back() != '\n') msg << '\n';
 
       const std::string line = msg.str();
       std::lock_guard<std::mutex> lock(logger_mutex());
-      std::fwrite(line.data(), 1, line.size(), stdout);
-      std::fflush(stdout);
+      std::fwrite(line.data(), 1, line.size(), stream);
+      std::fflush(stream);
 #if defined(__ANDROID__)
       // stdout is discarded for Android apps: mirror every log line to logcat.
       int priority = ANDROID_LOG_INFO;
@@ -184,37 +176,6 @@ namespace lwrcl
 #endif
     }
 
-    bool sleep_interruptible(int64_t sleep_ns)
-    {
-      if (sleep_ns <= 0)
-      {
-        return true;
-      }
-      const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(sleep_ns);
-      const auto slice = std::chrono::milliseconds(10);
-      while (true)
-      {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline)
-        {
-          return true;
-        }
-        auto remaining = deadline - now;
-        if (remaining > slice)
-        {
-          std::this_thread::sleep_for(slice);
-          if (!ok())
-          {
-            return false;
-          }
-        }
-        else
-        {
-          std::this_thread::sleep_for(remaining);
-          return true;
-        }
-      }
-    }
   } // namespace
 
   // -------------------------------------------------------------------------
@@ -496,8 +457,9 @@ namespace lwrcl
   // -------------------------------------------------------------------------
   void log(LogLevel level, const char *format, ...)
   {
-    static const Logger unnamed("");
-    if (!unnamed.is_enabled_for(level)) return;
+    // Match the registry and console mutex lifetime for logging during static teardown.
+    static const Logger *const unnamed = new Logger("");
+    if (!unnamed->is_enabled_for(level)) return;
     va_list args;
     va_start(args, format);
     format_and_print_log(level, nullptr, format, args);
@@ -507,10 +469,9 @@ namespace lwrcl
   void Logger::log(LogLevel level, const char *format, ...) const
   {
     if (!is_enabled_for(level)) return;
-    const std::string name(get_name());
     va_list args;
     va_start(args, format);
-    format_and_print_log(level, &name, format, args);
+    format_and_print_log(level, &entry_->name, format, args);
     va_end(args);
   }
 
@@ -564,57 +525,71 @@ namespace lwrcl
 
   bool Clock::sleep_until(const Time &until)
   {
-    const auto slice = std::chrono::milliseconds(10);
-    while (true)
+    return sleep_until_impl(until, source_generation());
+  }
+
+  bool Clock::sleep_until_impl(const Time &until, uint64_t source)
+  {
+    if (until.get_clock_type() != type_)
+      throw std::runtime_error("cannot sleep until a time from a different clock");
+    const auto slice = std::chrono::nanoseconds(std::chrono::milliseconds(10));
+    while (ok())
     {
-      if (!ok())
-      {
-        return false;
-      }
       const Time current = now();
-      if (current >= until)
+      if (source_generation() != source) return false;
+      if (current >= until) return true;
+      if (ros_state_)
       {
-        return true;
-      }
-      if (ros_time_is_active())
-      {
-        // Simulation time only moves when /clock arrives: wait for an update
-        // (or re-check shutdown and override state every slice).
+        // Wake on a time-source change even if /clock is currently disabled.
         std::unique_lock<std::mutex> lock(ros_state_->mutex);
-        ros_state_->cv.wait_for(lock, slice, [this, &until]() {
-          return !ros_state_->active.load(std::memory_order_acquire) ||
-                 ros_state_->nanoseconds.load(std::memory_order_acquire) >= until.nanoseconds();
+        if (source_generation() != source) return false;
+        const auto delay = ros_time_is_active() ? slice :
+            std::min(slice, std::chrono::nanoseconds((until - current).nanoseconds()));
+        ros_state_->cv.wait_for(lock, delay, [this, source, &until]() {
+          return source_generation() != source ||
+                 (ros_time_is_active() &&
+                  ros_state_->nanoseconds.load(std::memory_order_acquire) >= until.nanoseconds());
         });
-        continue;
       }
-      const auto remaining = std::chrono::nanoseconds((until - current).nanoseconds());
-      std::this_thread::sleep_for(remaining < slice ? remaining : std::chrono::nanoseconds(slice));
+      else
+      {
+        std::this_thread::sleep_for(std::min(slice, std::chrono::nanoseconds((until - current).nanoseconds())));
+      }
     }
+    return false;
   }
 
   bool Clock::sleep_for(const Duration &rel)
   {
-    return sleep_until(now() + rel);
+    const auto source = source_generation();
+    return sleep_until_impl(now() + rel, source);
   }
 
   bool Clock::wait_until_started()
   {
-    while (!started())
-    {
-      if (!ok()) return false;
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    return true;
+    return started() || sleep_until(Time(1, type_));
   }
 
   bool Clock::wait_until_started(const Duration &timeout, const Duration &wait_tick_ns)
   {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout.nanoseconds());
-    const auto tick = std::chrono::nanoseconds(wait_tick_ns.nanoseconds() > 0 ? wait_tick_ns.nanoseconds() : 10000000);
+    using namespace std::chrono;
+    const auto start = steady_clock::now();
+    const auto limit = nanoseconds(timeout.nanoseconds());
+    const auto tick = nanoseconds(wait_tick_ns.nanoseconds() > 0 ? wait_tick_ns.nanoseconds() : 10000000);
     while (!started())
     {
-      if (!ok() || std::chrono::steady_clock::now() >= end) return started();
-      std::this_thread::sleep_for(tick);
+      const auto elapsed = duration_cast<nanoseconds>(steady_clock::now() - start);
+      if (!ok() || elapsed >= limit) return started();
+      const auto delay = std::min(tick, limit - elapsed);
+      if (ros_state_)
+      {
+        std::unique_lock<std::mutex> lock(ros_state_->mutex);
+        ros_state_->cv.wait_for(lock, std::min(delay, nanoseconds(milliseconds(10))), [this] { return started(); });
+      }
+      else
+      {
+        std::this_thread::sleep_for(delay);
+      }
     }
     return true;
   }

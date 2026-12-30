@@ -41,42 +41,32 @@ int main(int argc, char *argv[])
     return 1;
   }
 
-  int data_value = 0;
+  uint8_t data_value = 0;
   rclcpp::WallRate rate(rclcpp::Duration(std::chrono::milliseconds(100))); // Set rate to 100 milliseconds
 
-  struct timespec curTime, lastTime;
-  clock_gettime(CLOCK_REALTIME, &lastTime);
+  auto last_time = std::chrono::steady_clock::now();
 
   // Main application loop
   while (rclcpp::ok())
   {
     // Check the number of publishers
-    int32_t publisher_count = subscriber_ptr->get_publisher_count();
-    std::cout << "Number of publishers: " << publisher_count << std::endl;
-
-    clock_gettime(CLOCK_REALTIME, &curTime);
-    // Print the interval between the last two messages
-    if (curTime.tv_nsec < lastTime.tv_nsec)
-    {
-      printf("Interval = %10ld.%09ld\n", curTime.tv_sec - lastTime.tv_sec - 1, curTime.tv_nsec + 1000000000 - lastTime.tv_nsec);
-    }
-    else
-    {
-      printf("Interval = %10ld.%09ld\n", curTime.tv_sec - lastTime.tv_sec, curTime.tv_nsec - lastTime.tv_nsec);
-    }
-    lastTime = curTime;
+    const auto now = std::chrono::steady_clock::now();
+    RCLCPP_INFO(node->get_logger(), "Number of publishers: %zu, interval: %.9f s",
+                static_cast<size_t>(subscriber_ptr->get_publisher_count()),
+                std::chrono::duration<double>(now - last_time).count());
+    last_time = now;
 
     // Simulate sending data periodically
     sensor_msgs::msg::Image pub_message;
-    pub_message.header.stamp.sec = data_value;
-    pub_message.header.stamp.nanosec = data_value;
+    pub_message.header.stamp = node->get_clock()->now();
     pub_message.header.frame_id = "TEST";
-    pub_message.height = 100;
-    pub_message.width = 200;
-    pub_message.encoding = "H265";
+    // Keep the serialized image below the 2048-byte zenoh-pico frame limit.
+    pub_message.height = 32;
+    pub_message.width = 32;
+    pub_message.encoding = "mono8";
     pub_message.is_bigendian = false;
-    pub_message.step = 1;
-    pub_message.data = {0, 0, 0, 0, 0, 0};
+    pub_message.step = pub_message.width;
+    pub_message.data.assign(pub_message.step * pub_message.height, data_value);
 
     // Publish the data
     publisher_ptr->publish(pub_message);
@@ -84,7 +74,7 @@ int main(int argc, char *argv[])
     // Handle incoming messages
     rclcpp::spin_some(node);
 
-    RCLCPP_WARN(node->get_logger(), "Publishing: '%s'", pub_message.encoding.c_str());
+    RCLCPP_INFO(node->get_logger(), "Publishing: '%s'", pub_message.encoding.c_str());
 
     data_value++;
     rate.sleep();

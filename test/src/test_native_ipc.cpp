@@ -21,6 +21,42 @@ struct Echo
   using Response = std::string;
 };
 
+TEST(NativeIpc, FirstWaitTransfersOnlyPendingLocalNotifications)
+{
+  WaitSet wake;
+  wake.notify();
+  wake.notify();
+  wake.drain();
+  EXPECT_EQ(wake.wait(0ms).kind(), lwrcl::WaitResultKind::Timeout);
+  wake.notify();
+  EXPECT_EQ(wake.wait(0ms).kind(), lwrcl::WaitResultKind::Ready);
+  wake.drain();
+  EXPECT_EQ(wake.wait(0ms).kind(), lwrcl::WaitResultKind::Timeout);
+
+  WaitSet child, parent;
+  child.notify();
+  parent.add(child.descriptor());
+  EXPECT_EQ(parent.wait(0ms).kind(), lwrcl::WaitResultKind::Ready);
+  child.drain();
+  EXPECT_EQ(parent.wait(0ms).kind(), lwrcl::WaitResultKind::Timeout);
+  child.notify();
+  EXPECT_EQ(parent.wait(0ms).kind(), lwrcl::WaitResultKind::Ready);
+}
+
+TEST(NativeIpc, FirstWaitAndConcurrentNotificationCannotLoseWake)
+{
+  for (int i = 0; i < 64; ++i)
+  {
+    WaitSet wake;
+    std::thread writer([&] { wake.notify(); });
+    auto result = wake.wait(1s);
+    writer.join();
+    ASSERT_EQ(result.kind(), lwrcl::WaitResultKind::Ready);
+    wake.drain();
+    ASSERT_EQ(wake.wait(0ms).kind(), lwrcl::WaitResultKind::Timeout);
+  }
+}
+
 TEST(NativeIpc, ProcessFanOutAndRecovery)
 {
   DomainDir dir;
@@ -141,6 +177,63 @@ TEST(NativeIpc, ReplacedDirectoryDoesNotLeaveCachedDestinations)
   EXPECT_NE(current->front(), snapshot->front());
   replacement.reset();
   EXPECT_TRUE(publisher.destinations("key", cache)->empty());
+}
+
+TEST(NativeIpc, SendMetadataIsPrivateAndReusedAfterExceptions)
+{
+  MetadataCache cache;
+  const uint8_t *first_storage = nullptr;
+  try
+  {
+    Packet first;
+    MetadataCache::Lease lease(cache, first.metadata);
+    first.metadata.reserve(128);
+    first.put<uint32_t>(42);
+    first_storage = first.metadata.data();
+    // A nested encode must not overwrite the unfinished packet.
+    Packet nested;
+    MetadataCache::Lease nested_lease(cache, nested.metadata);
+    nested.put<uint32_t>(11);
+    EXPECT_NE(nested.metadata.data(), first_storage);
+    EXPECT_EQ(Reader(first.metadata).get<uint32_t>(), 42u);
+    throw std::runtime_error("encode failed");
+  }
+  catch (const std::runtime_error &) {}
+  Packet next;
+  MetadataCache::Lease lease(cache, next.metadata);
+  EXPECT_TRUE(next.metadata.empty());
+  next.put<uint32_t>(99);
+  EXPECT_EQ(next.metadata.data(), first_storage);
+  EXPECT_EQ(Reader(next.metadata).get<uint32_t>(), 99u);
+}
+
+TEST(NativeIpc, BytewiseDecodingRetainsValuesAcrossDatagramReuse)
+{
+  static_assert(consumes_inline<uint64_t> && unaligned_inline<uint64_t>);
+  static_assert(consumes_inline<std::string> && unaligned_inline<std::string>);
+  static_assert(consumes_inline<Bytes> && unaligned_inline<Bytes>);
+  static_assert(!consumes_inline<lwrcl::BufferHandle>);
+  DomainDir dir;
+  auto source = std::make_shared<Context>(dir.path);
+  auto target = std::make_shared<Context>(dir.path);
+  auto check = [&](auto first, auto second) {
+    using T = decltype(first);
+    std::vector<std::shared_ptr<const T>> retained;
+    Node sender(source), receiver(target);
+    auto pub = sender.create_publisher<T>("unaligned", 2);
+    receiver.create_subscription<T>("unaligned", 2,
+        [&](std::shared_ptr<const T> value) { retained.push_back(std::move(value)); });
+    pub->publish(first);
+    pub->publish(second);
+    ASSERT_EQ(receiver.spin_some(), 1u);
+    ASSERT_EQ(receiver.spin_some(), 1u);
+    ASSERT_EQ(retained.size(), 2u);
+    EXPECT_EQ(*retained[0], first);
+    EXPECT_EQ(*retained[1], second);
+  };
+  check(uint64_t{0x123456789abcdef0ULL}, uint64_t{9});
+  check(std::string(4096, 'a'), std::string("b\0c", 3));
+  check(Bytes(4096, 0x5a), Bytes{0, 1, 2});
 }
 
 TEST(NativeIpc, InlineBytesSurviveScratchReuseAndShortDatagrams)
@@ -321,4 +414,169 @@ TEST(NativeIpc, SharedInlineStorageOutlivesReceiver)
   EXPECT_EQ(reinterpret_cast<uintptr_t>(in.payload.data()) % alignof(uint32_t), 0u);
   EXPECT_EQ(first.data()[0], 'a');
   EXPECT_EQ(in.payload.data()[0], 'b');
+}
+
+TEST(NativeIpc, ConcurrentRequestsRespectLimitAndReleaseCapacity)
+{
+  Node node(std::make_shared<Context>());
+  auto server = node.create_service<Echo>("bounded", [](auto, auto) {});
+  auto client = node.create_client<Echo>("bounded");
+  ASSERT_TRUE(client->wait_for_service(std::chrono::seconds::max()));
+  std::atomic<int> accepted{0};
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 8; ++i)
+  {
+    threads.emplace_back([&] {
+      for (int n = 0; n < 8; ++n)
+      {
+        try
+        {
+          client->async_send_request(std::make_shared<std::string>("hello"));
+          ++accepted;
+        }
+        catch (const std::runtime_error &err)
+        {
+          EXPECT_STREQ(err.what(), "Too many outstanding requests");
+        }
+      }
+    });
+  }
+  for (auto &thread : threads) thread.join();
+  EXPECT_EQ(accepted.load(), 32);
+  EXPECT_EQ(client->prune_pending_requests(), 32u);
+  auto token = client->async_send_request(std::make_shared<std::string>("again"));
+  Client<Echo>::Future future = token;
+  EXPECT_FALSE(token.valid());
+  EXPECT_TRUE(future.valid());
+  EXPECT_TRUE(client->remove_pending_request(token));
+  EXPECT_THROW(future.get(), std::future_error);
+  struct Header { int64_t sequence_number = 1; } header;
+  std::string response;
+  EXPECT_THROW(server->send_response(header, response), std::logic_error);
+}
+
+TEST(NativeIpc, FailedDeferredCallbackReleasesRequest)
+{
+  Node node(std::make_shared<Context>());
+  int64_t sequence = 0;
+  auto server = node.create_deferred_service<Echo>("deferred", [&](int64_t id, auto) {
+    sequence = id;
+    throw std::runtime_error("failed callback");
+  });
+  auto client = node.create_client<Echo>("deferred");
+  client->async_send_request(std::make_shared<std::string>("request"));
+  EXPECT_THROW(node.spin_one(), std::runtime_error);
+  ASSERT_NE(sequence, 0);
+  struct Header { int64_t sequence_number; } header{sequence};
+  std::string response;
+  EXPECT_THROW(server->send_response(header, response), std::runtime_error);
+}
+
+TEST(NativeIpc, ReleasedServiceDoesNotRunFromOlderDispatchSnapshot)
+{
+  auto node = std::make_shared<Node>(std::make_shared<Context>());
+  int calls = 0;
+  auto regular = node->create_service<Echo>("regular", [&](auto, auto) { ++calls; });
+  auto deferred = node->create_deferred_service<Echo>("delayed", [&](auto, auto) { ++calls; });
+  regular->bind_transport(node, [] { return true; });
+  deferred->bind_transport(node, [] { return true; });
+  auto first = node->create_client<Echo>("regular");
+  auto second = node->create_client<Echo>("delayed");
+  // New readers run first. Both service subscriptions are still in the
+  // snapshot when this callback releases the facade handles.
+  auto stop = node->create_publisher<int>("stop", 1);
+  node->create_subscription<int>("stop", 1, [&](int) {
+    regular.reset();
+    deferred.reset();
+  });
+  first->async_send_request(std::make_shared<std::string>("one"));
+  second->async_send_request(std::make_shared<std::string>("two"));
+  stop->publish(1);
+  node->spin_some();
+  EXPECT_FALSE(regular);
+  EXPECT_FALSE(deferred);
+  EXPECT_EQ(calls, 0);
+  EXPECT_FALSE(first->service_is_ready());
+  EXPECT_FALSE(second->service_is_ready());
+}
+
+TEST(NativeIpc, BoundClientRejectsRequestsAfterNodeDestruction)
+{
+  auto context = std::make_shared<Context>();
+  Node server(context);
+  server.create_service<Echo>("persistent", [](auto, auto) {});
+  auto node = std::make_shared<Node>(context);
+  auto client = node->create_client<Echo>("persistent");
+  client->bind_transport(node, [] { return true; });
+  ASSERT_TRUE(client->service_is_ready());
+  auto pending = client->async_send_request(std::make_shared<std::string>("before shutdown"));
+  using Call = rpc::Envelope<std::string>;
+  EXPECT_EQ(context->publisher_count<Call>("/_rpc/persistent/request"), 1);
+  node.reset();
+  EXPECT_EQ(context->publisher_count<Call>("/_rpc/persistent/request"), 0);
+  ASSERT_EQ(pending.wait_for(0s), std::future_status::ready);
+  EXPECT_THROW(pending.get(), std::future_error);
+  EXPECT_FALSE(client->wait_for_service(0s));
+  EXPECT_FALSE(client->service_is_ready());
+  EXPECT_THROW(client->async_send_request(std::make_shared<std::string>("request")), std::runtime_error);
+  EXPECT_EQ(client->prune_pending_requests(), 0u);
+}
+
+TEST(NativeIpc, ServiceHandleDoesNotKeepDestroyedNodeDiscoverable)
+{
+  static_assert(!std::is_copy_constructible_v<Service<Echo>>);
+  static_assert(!std::is_copy_assignable_v<Service<Echo>>);
+  auto context = std::make_shared<Context>();
+  auto server = std::make_shared<Node>(context);
+  auto service = server->create_service<Echo>("replace", [](auto, auto) {});
+  service->bind_transport(server, [] { return true; });
+  Node caller(context);
+  auto client = caller.create_client<Echo>("replace");
+  ASSERT_TRUE(client->service_is_ready());
+  server.reset();
+  EXPECT_FALSE(client->service_is_ready());
+  EXPECT_THROW(client->async_send_request(std::make_shared<std::string>("lost")), std::runtime_error);
+
+  auto replacement = std::make_shared<Node>(context);
+  auto live = replacement->create_service<Echo>("replace", [](auto req, auto res) { *res = *req; });
+  live->bind_transport(replacement, [] { return true; });
+  service.reset();
+  ASSERT_TRUE(client->service_is_ready());
+  auto result = client->async_send_request(std::make_shared<std::string>("received"));
+  ASSERT_TRUE(replacement->spin_one());
+  ASSERT_TRUE(caller.spin_one());
+  ASSERT_EQ(result.wait_for(0s), std::future_status::ready);
+  EXPECT_EQ(*result.get(), "received");
+}
+
+TEST(NativeIpc, SpinOneRoutesRequestsAndRepliesToTheirOwnGroups)
+{
+  Node node(std::make_shared<Context>());
+  auto request_group = std::make_shared<lwrcl::CallbackGroup>(lwrcl::CallbackGroupType::MutuallyExclusive, false);
+  auto reply_group = std::make_shared<lwrcl::CallbackGroup>(lwrcl::CallbackGroupType::MutuallyExclusive, false);
+  int requesting, replying;
+  request_group->lwrcl_set_owner(&requesting);
+  reply_group->lwrcl_set_owner(&replying);
+  int calls = 0;
+  auto server = node.create_service<Echo>("groups", [&](auto request, auto response) {
+    ++calls;
+    *response = *request;
+  }, {request_group, request_group->lwrcl_callback_mutex()});
+  auto client = node.create_client<Echo>("groups", {reply_group, reply_group->lwrcl_callback_mutex()});
+  auto future = client->async_send_request(std::make_shared<std::string>("work"));
+  EXPECT_FALSE(node.spin_one());
+  EXPECT_EQ(calls, 0);
+  {
+    lwrcl::detail::DispatchScope scope(&requesting, false, true);
+    ASSERT_TRUE(node.spin_one());
+    EXPECT_EQ(calls, 1);
+    EXPECT_FALSE(node.spin_one());
+  }
+  EXPECT_EQ(future.wait_for(0s), std::future_status::timeout);
+  {
+    lwrcl::detail::DispatchScope scope(&replying, false, true);
+    ASSERT_TRUE(node.spin_one());
+  }
+  ASSERT_EQ(future.wait_for(0s), std::future_status::ready);
+  EXPECT_EQ(*future.get(), "work");
 }
