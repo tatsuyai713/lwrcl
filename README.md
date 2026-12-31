@@ -808,26 +808,45 @@ With iceoryx, trivially copyable types go over the iceoryx path. Other types aut
 
 ### ROS 2 Jazzy and LWRCL measurements
 
-Each cell shows **ROS 2 → LWRCL** with the lower value in bold. We report medians of five trials per condition on logical CPUs 0–15 of an Intel Core i7-14700K, each with one second of warmup and four timed seconds. Latency runs from immediately before publish to callback entry. One publisher and one subscriber use Best Effort, depth 10. String is 64 bytes at 1 kHz and Image is 640×480 mono8 at 30 Hz. IPC uses separate processes on the same host.
+The tables compare ROS 2 and LWRCL side by side. The lower value in each pair is bold. We report medians of five trials per condition on logical CPUs 0–15 of an Intel Core i7-14700K, each with one second of warmup and four timed seconds. Latency runs from immediately before publish to callback entry. One publisher and one subscriber use Best Effort, depth 10. String is 64 bytes at 1 kHz and Image is 640×480 mono8 at 30 Hz. IPC uses separate processes on the same host.
 
 CPU and PSS cover the applications. [Zenoh router and RouDi usage](benchmarks/latency/results/final-2026-12-31/summary.md#external-processes) is listed separately. LWRCL and ROS 2 use different Cyclone DDS versions (11.1.0 and 0.10.5) and Fast DDS versions (3.6.3 and 2.14.8).
 
 For Zenoh IPC images, PSS fell from 42.45 to 15.99 MiB and p50 from 1,318 to 1,155 µs. The p99 rose from 2,152 to 2,282 µs. The buffer reuse change added 12,368 bytes to the library. These are medians of three previous and five current runs.
 
-| Backend | Workload | p50 µs | p99 µs | CPU % | PSS MiB |
-|---|---:|---:|---:|---:|---:|
-| Cyclone DDS | Local String | 27.2 → **23.0** | 84.3 → **68.9** | 4.49 → **3.57** | 12.00 → **5.98** |
-| Cyclone DDS | Local Image | **751.7** → 932.1 | **1110.0** → 1178.5 | **2.99** → 3.06 | 12.83 → **7.72** |
-| Cyclone DDS | IPC String | 59.8 → **58.5** | **137.3** → 154.8 | **7.73** → 8.65 | 15.38 → **7.50** |
-| Cyclone DDS | IPC Image | 1195.0 → **915.3** | 1460.8 → **1180.1** | 5.40 → **3.63** | 18.09 → **11.21** |
-| Fast DDS | Local String | 38.8 → **26.2** | 87.4 → **85.7** | 6.57 → **3.94** | 23.12 → **17.56** |
-| Fast DDS | Local Image | 224.0 → **199.6** | 372.8 → **322.7** | 1.00 → **0.78** | 24.48 → **18.44** |
-| Fast DDS | IPC String | 63.8 → **52.0** | 177.5 → **131.8** | 9.33 → **6.42** | 31.56 → **21.85** |
-| Fast DDS | IPC Image | 427.4 → **370.4** | 626.6 → **535.1** | 1.85 → **1.47** | 33.35 → **22.98** |
-| Zenoh | Local String | 35.4 → **19.7** | 97.9 → **55.4** | 5.57 → **3.14** | 15.15 → **11.57** |
-| Zenoh | Local Image | 222.9 → **166.6** | 368.9 → **307.7** | 0.94 → **0.66** | 43.10 → **12.37** |
-| Zenoh | IPC String | **246.1** → 254.5 | **494.7** → 506.9 | 15.25 → **14.79** | 20.07 → **13.08** |
-| Zenoh | IPC Image | 1233.6 → **1155.0** | **2245.5** → 2281.6 | 3.71 → **3.26** | 49.33 → **15.99** |
+### Latency (µs)
+
+| Backend | Workload | ROS 2 p50 | LWRCL p50 | ROS 2 p99 | LWRCL p99 |
+|---|---|---:|---:|---:|---:|
+| Cyclone DDS | Local String | 27.2 | **23.0** | 84.3 | **68.9** |
+| Cyclone DDS | Local Image | **751.7** | 932.1 | **1110.0** | 1178.5 |
+| Cyclone DDS | IPC String | 59.8 | **58.5** | **137.3** | 154.8 |
+| Cyclone DDS | IPC Image | 1195.0 | **915.3** | 1460.8 | **1180.1** |
+| Fast DDS | Local String | 38.8 | **26.2** | 87.4 | **85.7** |
+| Fast DDS | Local Image | 224.0 | **199.6** | 372.8 | **322.7** |
+| Fast DDS | IPC String | 63.8 | **52.0** | 177.5 | **131.8** |
+| Fast DDS | IPC Image | 427.4 | **370.4** | 626.6 | **535.1** |
+| Zenoh | Local String | 35.4 | **19.7** | 97.9 | **55.4** |
+| Zenoh | Local Image | 222.9 | **166.6** | 368.9 | **307.7** |
+| Zenoh | IPC String | **246.1** | 254.5 | **494.7** | 506.9 |
+| Zenoh | IPC Image | 1233.6 | **1155.0** | **2245.5** | 2281.6 |
+
+### CPU usage (%) and memory (MiB)
+
+| Backend | Workload | ROS 2 CPU | LWRCL CPU | ROS 2 PSS | LWRCL PSS |
+|---|---|---:|---:|---:|---:|
+| Cyclone DDS | Local String | 4.49 | **3.57** | 12.00 | **5.98** |
+| Cyclone DDS | Local Image | **2.99** | 3.06 | 12.83 | **7.72** |
+| Cyclone DDS | IPC String | **7.73** | 8.65 | 15.38 | **7.50** |
+| Cyclone DDS | IPC Image | 5.40 | **3.63** | 18.09 | **11.21** |
+| Fast DDS | Local String | 6.57 | **3.94** | 23.12 | **17.56** |
+| Fast DDS | Local Image | 1.00 | **0.78** | 24.48 | **18.44** |
+| Fast DDS | IPC String | 9.33 | **6.42** | 31.56 | **21.85** |
+| Fast DDS | IPC Image | 1.85 | **1.47** | 33.35 | **22.98** |
+| Zenoh | Local String | 5.57 | **3.14** | 15.15 | **11.57** |
+| Zenoh | Local Image | 0.94 | **0.66** | 43.10 | **12.37** |
+| Zenoh | IPC String | 15.25 | **14.79** | 20.07 | **13.08** |
+| Zenoh | IPC Image | 3.71 | **3.26** | 49.33 | **15.99** |
 
 ### Dependencies and file sizes
 
