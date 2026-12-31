@@ -36,6 +36,14 @@ namespace lwrcl::native
 
   inline constexpr int seals = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
 
+  inline std::shared_ptr<Fd> create_loan_fd()
+  {
+    // Take ownership before allocating the control block, which may throw.
+    Fd fd(checked(syscall(SYS_memfd_create, "lwrcl", MFD_CLOEXEC | MFD_ALLOW_SEALING),
+                  "memfd_create"));
+    return std::make_shared<Fd>(std::move(fd));
+  }
+
   // A writable loan is never exported. After commit even the sender cannot
   // truncate the backing object while another process is reading it.
   class SharedLoan
@@ -46,8 +54,7 @@ namespace lwrcl::native
 
   public:
     explicit SharedLoan(size_t size)
-        : fd_(std::make_shared<Fd>(checked(syscall(SYS_memfd_create, "lwrcl",
-              MFD_CLOEXEC | MFD_ALLOW_SEALING), "memfd_create"))), size_(size)
+        : fd_(create_loan_fd()), size_(size)
     {
       if (!size || size > INT32_MAX) throw std::invalid_argument("Invalid loan size");
       checked(ftruncate(fd_->get(), size), "ftruncate");
@@ -64,6 +71,9 @@ namespace lwrcl::native
     SharedLoan &operator=(const SharedLoan &) = delete;
     ~SharedLoan() { if (ptr_) munmap(ptr_, size_); }
     uint8_t *data() const { return ptr_; }
+    // The IPC sender only needs a descriptor when a separate local sample
+    // already exists. Never hand out this descriptor until sealing succeeds.
+    std::shared_ptr<Fd> seal();
     BufferHandle commit();
   };
 
@@ -105,8 +115,7 @@ namespace lwrcl::native
   inline BufferHandle sealed_copy(const uint8_t *data, size_t size)
   {
     if (!data || !size || size > INT32_MAX) throw std::invalid_argument("Invalid shared copy");
-    auto fd = std::make_shared<Fd>(checked(syscall(SYS_memfd_create, "lwrcl",
-        MFD_CLOEXEC | MFD_ALLOW_SEALING), "memfd_create"));
+    auto fd = create_loan_fd();
     size_t offset = 0;
     while (offset < size)
     {
@@ -120,13 +129,18 @@ namespace lwrcl::native
     return map_readonly(std::move(fd), size);
   }
 
-  inline BufferHandle SharedLoan::commit()
+  inline std::shared_ptr<Fd> SharedLoan::seal()
   {
     if (!ptr_) throw std::logic_error("Loan already committed");
     checked(munmap(ptr_, size_), "unmap loan");
     ptr_ = nullptr;
     checked(fcntl(fd_->get(), F_ADD_SEALS, seals), "seal loan");
-    return map_readonly(std::move(fd_), size_);
+    return std::move(fd_);
+  }
+
+  inline BufferHandle SharedLoan::commit()
+  {
+    return map_readonly(seal(), size_);
   }
 
   inline BufferHandle import_dmabuf(int fd, size_t size)

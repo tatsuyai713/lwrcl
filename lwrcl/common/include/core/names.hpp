@@ -10,6 +10,7 @@
 #include <cctype>
 #include <memory>
 #include <mutex>
+#include "core/platform_mutex.hpp"
 #include <string>
 #include <utility>
 #include <vector>
@@ -147,7 +148,7 @@ namespace lwrcl
     // The arguments given to rclcpp::init() (used by nodes whose NodeOptions::use_global_arguments() is true).
     struct GlobalArguments
     {
-      std::mutex mutex;
+      PlatformMutex mutex;
       std::shared_ptr<const RosArguments> args = std::make_shared<RosArguments>();
     };
     inline GlobalArguments &global_arguments_storage()
@@ -158,7 +159,7 @@ namespace lwrcl
     inline std::shared_ptr<const RosArguments> global_arguments()
     {
       auto &g = global_arguments_storage();
-      std::lock_guard<std::mutex> lock(g.mutex);
+      std::lock_guard<PlatformMutex> lock(g.mutex);
       return g.args;
     }
     inline void set_global_arguments(int argc, const char *const *argv)
@@ -176,7 +177,7 @@ namespace lwrcl
         parsed = std::make_shared<RosArguments>();
       }
       auto &g = global_arguments_storage();
-      std::lock_guard<std::mutex> lock(g.mutex);
+      std::lock_guard<PlatformMutex> lock(g.mutex);
       g.args = std::move(parsed);
     }
 

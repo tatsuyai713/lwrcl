@@ -1,0 +1,34 @@
+mode,kind,file,bytes,stripped_bytes,needed
+cyclone,exe,delivery_cyclonedds_normal,629872,428440,libbuiltin_interfaces.so libc.so.6 libddsc.so.11 libddscxx.so.11 libgcc_s.so.1 liblwrcl.so librcl_interfaces.so libsensor_msgs.so libstd_msgs.so libstdc++.so.6
+cyclone,so,ld-linux-x86-64.so.2,236616,236616,
+cyclone,so,libbuiltin_interfaces.so,27904,22824,libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+cyclone,so,libc.so.6,2125328,2125328,ld-linux-x86-64.so.2
+cyclone,so,libcrypto.so.3,5309400,5309400,libc.so.6
+cyclone,so,libddsc.so.11.1.0,1973960,1754152,ld-linux-x86-64.so.2 libc.so.6 libcrypto.so.3 libssl.so.3
+cyclone,so,libddscxx.so.11.1.0,1636328,1226056,libc.so.6 libddsc.so.11 libgcc_s.so.1 libstdc++.so.6
+cyclone,so,libgcc_s.so.1,183024,183024,ld-linux-x86-64.so.2 libc.so.6
+cyclone,so,libgeometry_msgs.so,184896,146064,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstd_msgs.so libstdc++.so.6
+cyclone,so,liblwrcl.so,2177552,1325208,ld-linux-x86-64.so.2 libbuiltin_interfaces.so libc.so.6 libddsc.so.11 libddscxx.so.11 libgcc_s.so.1 libm.so.6 librcl_interfaces.so librosgraph_msgs.so libstdc++.so.6 libyaml-cpp.so.0.9
+cyclone,so,libm.so.6,952616,952616,ld-linux-x86-64.so.2 libc.so.6
+cyclone,so,librcl_interfaces.so,121992,92712,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+cyclone,so,librosgraph_msgs.so,22848,18728,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+cyclone,so,libsensor_msgs.so,205680,166616,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libgeometry_msgs.so libstd_msgs.so libstdc++.so.6
+cyclone,so,libssl.so.3,696512,696512,libc.so.6 libcrypto.so.3
+cyclone,so,libstd_msgs.so,206608,162440,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+cyclone,so,libstdc++.so.6.0.33,2592224,2592224,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+cyclone,so,libyaml-cpp.so.0.9.0,618464,546160,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+zenoh,exe,delivery_zenoh_normal,654064,469480,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 liblwrcl.so librcl_interfaces.so libsensor_msgs.so libstd_msgs.so libstdc++.so.6 libzenohc.so
+zenoh,so,ld-linux-x86-64.so.2,236616,236616,
+zenoh,so,libbuiltin_interfaces.so,43760,35232,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+zenoh,so,libc.so.6,2125328,2125328,ld-linux-x86-64.so.2
+zenoh,so,libgcc_s.so.1,183024,183024,ld-linux-x86-64.so.2 libc.so.6
+zenoh,so,libgeometry_msgs.so,204792,162576,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstd_msgs.so libstdc++.so.6
+zenoh,so,liblwrcl.so,954440,645304,ld-linux-x86-64.so.2 libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libm.so.6 librcl_interfaces.so librosgraph_msgs.so libstdc++.so.6 libyaml-cpp.so.0.9 libzenohc.so
+zenoh,so,libm.so.6,952616,952616,ld-linux-x86-64.so.2 libc.so.6
+zenoh,so,librcl_interfaces.so,145864,113304,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstdc++.so.6
+zenoh,so,librosgraph_msgs.so,42744,35240,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstdc++.so.6
+zenoh,so,libsensor_msgs.so,229544,187208,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libgeometry_msgs.so libstd_msgs.so libstdc++.so.6
+zenoh,so,libstd_msgs.so,230472,183032,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstdc++.so.6
+zenoh,so,libstdc++.so.6.0.33,2592224,2592224,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+zenoh,so,libyaml-cpp.so.0.9.0,618464,546160,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+zenoh,so,libzenohc.so,18076456,15109360,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6

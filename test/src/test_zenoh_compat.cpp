@@ -15,6 +15,7 @@
 #include <zenoh.hxx>
 #include "rclcpp/rclcpp.hpp"
 #include "std_msgs/msg/string.hpp"
+#include "sensor_msgs/msg/image.hpp"
 
 using namespace std::chrono_literals;
 
@@ -128,4 +129,156 @@ TEST_F(ZenohCompatTest, ReceivesFromRawRmwZenohPublisher) {
 
   EXPECT_TRUE(received.load());
   EXPECT_EQ(received_data, "from_rmw_zenoh");
+}
+
+TEST(ZenohPayload, DecodesUnalignedAndFragmentedCdr) {
+  using Message = std_msgs::msg::String;
+  for (const size_t length : {17u, 128u, 307200u}) {
+    Message msg;
+    msg.data.assign(length, 'x');
+    msg.data.back() = 'z';
+    lwrcl::SerializedMessage sm;
+    lwrcl::Serialization<Message>::serialize_message(&msg, &sm);
+    const auto &raw = sm.get_rcl_serialized_message();
+    std::vector<uint8_t> data(raw.length + 1);
+    std::memcpy(data.data() + 1, raw.buffer, raw.length);
+    zenoh::Bytes unaligned(data.data() + 1, raw.length, [](uint8_t *) {});
+    auto decoded = lwrcl::zenoh_compat::decode_payload<Message>(unaligned);
+    ASSERT_TRUE(decoded);
+    EXPECT_EQ(decoded->data, msg.data);
+
+    zenoh::Bytes::Writer writer;
+    writer.append(zenoh::Bytes(std::vector<uint8_t>(raw.buffer, raw.buffer + 3)));
+    writer.append(zenoh::Bytes(std::vector<uint8_t>(raw.buffer + 3, raw.buffer + raw.length)));
+    decoded = lwrcl::zenoh_compat::decode_payload<Message>(std::move(writer).finish());
+    ASSERT_TRUE(decoded);
+    EXPECT_EQ(decoded->data, msg.data);
+  }
+  EXPECT_FALSE(lwrcl::zenoh_compat::decode_payload<Message>(zenoh::Bytes("abc")));
+}
+
+TEST(ZenohPayload, HeapCdrMatchesGeneratedBytesAndOutlivesPublisherStorage) {
+  using Image = sensor_msgs::msg::Image;
+  auto message = std::make_unique<Image>();
+  message->header.frame_id = "cam";
+  message->width = message->step = 640;
+  message->height = 480;
+  message->encoding = "mono8";
+  message->data.assign(640 * 480, 0x5a);
+  const auto expected = lwrcl::Serialization<Image>::serialize_to_vector(*message);
+  auto payload = lwrcl::zenoh_compat::encode_heap_payload(*message, expected.size());
+  auto clone = payload.clone();
+  message.reset();
+  payload = zenoh::Bytes();
+  EXPECT_EQ(clone.as_vector(), expected);
+}
+
+TEST(ZenohPayload, HeapCdrHandlesSerializationFailure) {
+  std_msgs::msg::String message;
+  message.data = "sample";
+  EXPECT_THROW(lwrcl::zenoh_compat::encode_heap_payload(message, 3), std::invalid_argument);
+  EXPECT_EQ(lwrcl::zenoh_compat::encode_heap_payload(message, 0).size(), 0u);
+}
+
+#if defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API)
+TEST(ZenohTransport, RechecksMixedAndDisconnectedPeersWithoutPollingEverySend) {
+  struct Peer {
+    bool shared;
+    bool is_shm() const { return shared; }
+  };
+  struct Session {
+    mutable int probes = 0;
+    std::vector<Peer> peers = {{false}, {false}};
+    bool fail = false;
+    std::vector<Peer> get_transports(zenoh::ZResult *status) const {
+      ++probes;
+      if (fail) throw std::runtime_error("transport query failed");
+      *status = Z_OK;
+      return peers;
+    }
+  } session;
+  lwrcl::zenoh_shm::TransportSupport<Session> hint;
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(hint.may_use_shm(session, start));
+  session.peers.push_back({true});
+  EXPECT_FALSE(hint.may_use_shm(session, start + 100ms));
+  EXPECT_EQ(session.probes, 1);
+  EXPECT_TRUE(hint.may_use_shm(session, start + 250ms));
+  EXPECT_EQ(session.probes, 2);
+  session.peers.clear();
+  EXPECT_TRUE(hint.may_use_shm(session, start + 500ms));
+  session.peers.push_back({false});
+  EXPECT_FALSE(hint.may_use_shm(session, start + 750ms));
+  session.fail = true;
+  EXPECT_TRUE(hint.may_use_shm(session, start + 1s));
+
+  struct LegacySession {};
+  lwrcl::zenoh_shm::TransportSupport<LegacySession> legacy;
+  EXPECT_TRUE(legacy.may_use_shm(LegacySession{}));
+}
+#endif
+
+namespace {
+struct SparseSample {
+  uint8_t value;
+  bool fill;
+};
+}
+
+namespace lwrcl {
+template<>
+class Serialization<SparseSample> {
+public:
+  static void serialize_into(const SparseSample &sample, char *out, size_t size) {
+    if (sample.fill) std::memset(out, sample.value, size);
+    else out[0] = static_cast<char>(sample.value);  // Leave padding untouched.
+  }
+};
+}
+
+TEST(ZenohHeapCache, ReusesOnlyAfterFinalCloneAndClearsPadding) {
+  using namespace lwrcl::zenoh_compat;
+  constexpr size_t size = 64 * 1024;
+  auto cache = std::make_shared<HeapCache>();
+  auto bytes = encode_heap_payload(SparseSample{5, true}, size, cache);
+  auto clone = bytes.clone();
+  const auto *first = bytes.slice_iter().next()->data;
+  bytes = zenoh::Bytes();
+  EXPECT_FALSE(cache->take(size));
+  auto simultaneous = encode_heap_payload(SparseSample{6, true}, size, cache);
+  EXPECT_NE(simultaneous.slice_iter().next()->data, first);
+  EXPECT_EQ(clone.as_vector().back(), 5);
+  clone = zenoh::Bytes();
+  EXPECT_FALSE(cache->take(size + 1));
+  auto reused = encode_heap_payload(SparseSample{7, false}, size, cache);
+  EXPECT_EQ(reused.slice_iter().next()->data, first);
+  std::vector<uint8_t> expected(size);
+  expected.front() = 7;
+  EXPECT_EQ(reused.as_vector(), expected);
+  std::weak_ptr<HeapCache> weak = cache;
+  cache.reset();
+  EXPECT_TRUE(weak.expired());
+  EXPECT_EQ(reused.as_vector(), expected);
+  EXPECT_EQ(simultaneous.as_vector().back(), 6);
+}
+
+TEST(ZenohHeapCache, ConcurrentReturnsAndCapacityBound) {
+  using namespace lwrcl::zenoh_compat;
+  EXPECT_FALSE(HeapCache::eligible(64 * 1024 - 1));
+  EXPECT_TRUE(HeapCache::eligible(1024 * 1024));
+  EXPECT_FALSE(HeapCache::eligible(1024 * 1024 + 1));
+  auto cache = std::make_shared<HeapCache>();
+  std::vector<std::thread> senders;
+  for (uint8_t id = 1; id <= 4; ++id) {
+    senders.emplace_back([cache, id] {
+      for (size_t i = 0; i < 16; ++i) {
+        const size_t size = 64 * 1024 + (i % 2);
+        auto payload = encode_heap_payload(SparseSample{id, true}, size, cache);
+        auto clone = payload.clone();
+        payload = zenoh::Bytes();
+        EXPECT_EQ(clone.as_vector(), std::vector<uint8_t>(size, id));
+      }
+    });
+  }
+  for (auto &sender : senders) sender.join();
 }

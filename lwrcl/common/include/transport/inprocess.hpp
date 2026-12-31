@@ -514,7 +514,13 @@ namespace lwrcl::inprocess
     void publish(std::shared_ptr<const T> msg) const { deliver(std::move(msg), nullptr); }
 #ifdef __linux__
     bool can_loan_messages() const { return native::mapped_idl<T>; }
-    native::Loan<T> borrow_loaned_message() const { return native::Loan<T>(); }
+    native::Loan<T> borrow_loaned_message() const
+    {
+      if constexpr (native::mapped_idl<T>)
+        if (route_ == native::Route::Auto || route_ == native::Route::SharedMemory)
+          return native::Loan<T>(&context_->domain()->loans);
+      return native::Loan<T>();
+    }
     void publish(native::Loan<T> &&loan) const
     {
       if constexpr (native::mapped_idl<T>)
@@ -585,13 +591,18 @@ namespace lwrcl::inprocess
             native::Packet packet;
             native::MetadataCache::Lease lease(metadata_, packet.metadata);
             packet.route = route_;
+            packet.reserve = &context_->domain()->loans;
             packet.metadata.reserve(sizeof(uint32_t) + key_.size() + sizeof(int64_t) + sizeof(uint64_t) + 1);
             packet.put(key_);
             packet.put<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                 info.source_timestamp.time_since_epoch()).count());
             packet.put(info.sequence_number);
             bool direct = loan && route_ != native::Route::Datagram;
-            if (direct) packet.payload = *loan;
+            if (direct)
+            {
+              packet.payload = *loan;
+              packet.refill_size = loan->size();
+            }
 #ifdef LWRCL_NATIVE_RUNTIME
             // Only the top-level message may use the existing mapped loan format.
             if constexpr (native::can_encode_mapped<T> && sizeof(T) > native::inline_payload_limit)
@@ -605,8 +616,12 @@ namespace lwrcl::inprocess
 #endif
             packet.put<uint8_t>(direct);
             if (!direct) native::Codec<T>::encode(packet, *msg);
-            if (const auto dropped = context_->domain()->send(packet, *paths, route_))
-              dropped_.fetch_add(dropped, std::memory_order_relaxed);
+            const auto dropped = context_->domain()->send(packet, *paths, route_);
+            if (dropped) dropped_.fetch_add(dropped, std::memory_order_relaxed);
+            // Keep page allocation off the path to sealing. A loan that is
+            // abandoned, stays local or reaches no peer needs no replacement.
+            if (packet.refill_size && dropped < paths->size())
+              context_->domain()->loans.refill(packet.refill_size);
           }
         }
       }
@@ -880,10 +895,10 @@ namespace lwrcl::inprocess
     // One sample per subscription per pass. Call from a single executor thread.
     size_t spin_some() { return dispatch(false); }
 
-    size_t dispatch(bool wake_only)
+    size_t dispatch(bool wake_only, [[maybe_unused]] bool drain = true)
     {
 #ifdef __linux__
-      wait_->drain();
+      if (drain) wait_->drain();
 #endif
       std::unique_lock<std::mutex> lock(entity_list_mutex_);
       if (subscription_list_.empty()) return 0;

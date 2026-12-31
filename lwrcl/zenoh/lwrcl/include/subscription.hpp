@@ -387,10 +387,23 @@ namespace lwrcl
       auto slices = payload.slice_iter();
       const auto first = slices.next();
       if (!first) return {};
-      if (!slices.next() && reinterpret_cast<std::uintptr_t>(first->data) % alignof(uint32_t) == 0)
+      const bool contiguous = !slices.next();
+      if (contiguous && reinterpret_cast<std::uintptr_t>(first->data) % alignof(uint32_t) == 0)
         return decode(first->data, first->len);
-      const auto buffer = payload.as_vector();
-      return decode(buffer.data(), buffer.size());
+
+      // Keep short CDR frames on the stack. For larger fragmented or
+      // misaligned samples let Zenoh collect the bytes into aligned storage.
+      alignas(uint32_t) uint8_t local[128];
+      const size_t size = contiguous ? first->len : payload.size();
+      if (size < 4) return {};
+      if (size > sizeof(local))
+      {
+        const auto buffer = payload.as_vector();
+        return decode(buffer.data(), buffer.size());
+      }
+      if (contiguous) std::memcpy(local, first->data, size);
+      else if (payload.reader().read(local, size) != size) return {};
+      return decode(local, size);
     }
   } // namespace zenoh_compat
 

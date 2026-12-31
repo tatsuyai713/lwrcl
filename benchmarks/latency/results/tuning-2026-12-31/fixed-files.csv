@@ -1,0 +1,44 @@
+mode,kind,file,bytes,stripped_bytes,needed
+fixed-c,exe,delivery_cyclonedds_fixed,468328,313752,libbuiltin_interfaces.so libc.so.6 libddsc.so.11 libddscxx.so.11 libfixedsized_msgs.so libgcc_s.so.1 liblwrcl.so librcl_interfaces.so libstd_msgs.so libstdc++.so.6
+fixed-c,so,ld-linux-x86-64.so.2,236616,236616,
+fixed-c,so,libbuiltin_interfaces.so,27904,22824,libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+fixed-c,so,libc.so.6,2125328,2125328,ld-linux-x86-64.so.2
+fixed-c,so,libcrypto.so.3,5309400,5309400,libc.so.6
+fixed-c,so,libddsc.so.11.1.0,1973960,1754152,ld-linux-x86-64.so.2 libc.so.6 libcrypto.so.3 libssl.so.3
+fixed-c,so,libddscxx.so.11.1.0,1636328,1226056,libc.so.6 libddsc.so.11 libgcc_s.so.1 libstdc++.so.6
+fixed-c,so,libfixedsized_msgs.so,279872,227992,libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+fixed-c,so,libgcc_s.so.1,183024,183024,ld-linux-x86-64.so.2 libc.so.6
+fixed-c,so,liblwrcl.so,2177552,1325208,ld-linux-x86-64.so.2 libbuiltin_interfaces.so libc.so.6 libddsc.so.11 libddscxx.so.11 libgcc_s.so.1 libm.so.6 librcl_interfaces.so librosgraph_msgs.so libstdc++.so.6 libyaml-cpp.so.0.9
+fixed-c,so,libm.so.6,952616,952616,ld-linux-x86-64.so.2 libc.so.6
+fixed-c,so,librcl_interfaces.so,121992,92712,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+fixed-c,so,librosgraph_msgs.so,22848,18728,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+fixed-c,so,libssl.so.3,696512,696512,libc.so.6 libcrypto.so.3
+fixed-c,so,libstd_msgs.so,206608,162440,libbuiltin_interfaces.so libc.so.6 libddscxx.so.11 libgcc_s.so.1 libstdc++.so.6
+fixed-c,so,libstdc++.so.6.0.33,2592224,2592224,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+fixed-c,so,libyaml-cpp.so.0.9.0,618464,546160,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native-fixed,exe,delivery_native_fixed,292304,211352,libbuiltin_interfaces.so libc.so.6 libfixedsized_msgs.so libgcc_s.so.1 liblwrcl_native.so librcl_interfaces.so libstd_msgs.so libstdc++.so.6
+native-fixed,so,ld-linux-x86-64.so.2,236616,236616,
+native-fixed,so,libbuiltin_interfaces.so,43760,35232,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native-fixed,so,libc.so.6,2125328,2125328,ld-linux-x86-64.so.2
+native-fixed,so,libfixedsized_msgs.so,295544,240392,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native-fixed,so,libgcc_s.so.1,183024,183024,ld-linux-x86-64.so.2 libc.so.6
+native-fixed,so,liblwrcl_native.so,717464,488560,ld-linux-x86-64.so.2 libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libm.so.6 librcl_interfaces.so librosgraph_msgs.so libstdc++.so.6 libyaml-cpp.so.0.9
+native-fixed,so,libm.so.6,952616,952616,ld-linux-x86-64.so.2 libc.so.6
+native-fixed,so,librcl_interfaces.so,145864,113304,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native-fixed,so,librosgraph_msgs.so,42744,35240,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native-fixed,so,libstd_msgs.so,230472,183032,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native-fixed,so,libstdc++.so.6.0.33,2592224,2592224,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+native-fixed,so,libyaml-cpp.so.0.9.0,618464,546160,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native-loan,exe,delivery_native_fixed_loan,290456,211352,libbuiltin_interfaces.so libc.so.6 libfixedsized_msgs.so libgcc_s.so.1 liblwrcl_native.so librcl_interfaces.so libstd_msgs.so libstdc++.so.6
+native-loan,so,ld-linux-x86-64.so.2,236616,236616,
+native-loan,so,libbuiltin_interfaces.so,43760,35232,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native-loan,so,libc.so.6,2125328,2125328,ld-linux-x86-64.so.2
+native-loan,so,libfixedsized_msgs.so,295544,240392,libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native-loan,so,libgcc_s.so.1,183024,183024,ld-linux-x86-64.so.2 libc.so.6
+native-loan,so,liblwrcl_native.so,717464,488560,ld-linux-x86-64.so.2 libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libm.so.6 librcl_interfaces.so librosgraph_msgs.so libstdc++.so.6 libyaml-cpp.so.0.9
+native-loan,so,libm.so.6,952616,952616,ld-linux-x86-64.so.2 libc.so.6
+native-loan,so,librcl_interfaces.so,145864,113304,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native-loan,so,librosgraph_msgs.so,42744,35240,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native-loan,so,libstd_msgs.so,230472,183032,libbuiltin_interfaces.so libc.so.6 libgcc_s.so.1 libstdc++.so.6
+native-loan,so,libstdc++.so.6.0.33,2592224,2592224,ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6
+native-loan,so,libyaml-cpp.so.0.9.0,618464,546160,libc.so.6 libgcc_s.so.1 libstdc++.so.6

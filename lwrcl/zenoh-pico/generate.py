@@ -96,6 +96,8 @@ public:
 
 for msg in types:
     generate(msg + ".idl")
+# rclcpp.hpp exposes Time even when the selected topic does not use it.
+generate("builtin_interfaces/msg/Time.idl")
 (out / "message.hpp").write_text(
     f'#include "{types[0]}.hpp"\nusing Message = {types[0].replace("/", "::")};\n')
 (out / "sources.cmake").write_text(

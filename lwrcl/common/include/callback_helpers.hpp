@@ -47,7 +47,12 @@ namespace lwrcl
     // call; elsewhere callbacks taking a MessageInfo get a default one.
     inline const MessageInfo *&current_message_info()
     {
+#if defined(LWRCL_ZENOH_PICO) && defined(__ZEPHYR__)
+      // Pico dispatches callbacks only on its single application thread.
+      static const MessageInfo *info = nullptr;
+#else
       thread_local const MessageInfo *info = nullptr;
+#endif
       return info;
     }
 
@@ -85,7 +90,11 @@ namespace lwrcl
   };
   inline CurrentSample *&current_sample()
   {
+#if defined(LWRCL_ZENOH_PICO) && defined(__ZEPHYR__)
+    static CurrentSample *sample = nullptr;
+#else
     static thread_local CurrentSample *sample = nullptr;
+#endif
     return sample;
   }
   class CurrentSampleScope

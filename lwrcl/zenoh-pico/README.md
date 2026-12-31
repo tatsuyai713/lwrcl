@@ -90,11 +90,45 @@ OpenOCD に USB アクセス権がない場合は `flash` を `build` に変え�
 `nmcli con delete lwrcl-f746zg-direct` を実行します。
 通常の DHCP 接続に戻すには `LWRCL_DIRECT` を指定せずに再ビルド・書き込みします。
 
-### F746ZG 実機で確認した結果
+### このPCでのビルド結果（2026-12-31）
 
-Zephyr 4.2.0、Zenoh-Pico 1.9.0、Cyclone DDS C++ 11.1.0 の CDR を使用し、
-`executor` を ST-Link V2.1 の `NODE_F746ZG` ドライブ経由で書き込みました。
-直結用ビルドは Flash 433,952 バイト、RAM 153,488 バイトでした。
+Ubuntu 24.04.5 LTS（x86-64、Core i7-14700K）で Zephyr 4.2.0、Zephyr SDK 0.17.2、
+Zenoh-Pico 1.9.0、Cyclone DDS C++ 11.1.0 を使用しました。
+表はリンク時の各領域の使用量（バイト）です。RAM 列に DTCM は含めていません。
+実行時の最大使用量は未測定です。N6 はコードも RAM に配置します。
+
+| ボード | アプリ | Flash | RAM | DTCM |
+|---|---|---:|---:|---:|
+| `f746zg` | `executor` | 449,356 | 154,128 | 12,544 |
+| `f746zg` | `pub` | 445,852 | 154,128 | 12,544 |
+| `f746zg` | `sub` | 442,160 | 152,080 | 12,544 |
+| `f746zg` | `namespace` | 451,036 | 154,128 | 12,544 |
+| `f746zg` | `timer_control` | 448,532 | 154,128 | 12,544 |
+| `f746zg` | `spin` | 453,948 | 154,128 | 12,544 |
+| `f746zg` | `timer` | 453,436 | 154,128 | 12,544 |
+| `f746zg` | `echo` | 444,340 | 154,128 | 12,544 |
+| `f767zi` | `executor` | 453,232 | 154,320 | 12,544 |
+| `h743zi` | `executor` | 456,936 | 154,320 | 0 |
+| `n6570_dk` | `executor` | — | 512,264 | — |
+
+F746ZG は直結、ほかの3機種は DHCP でビルドしました。リポジトリ直下から次の手順で再計測できます。
+各ビルドの末尾にある `Memory region` の `Used Size` を確認してください。
+
+```bash
+set -e
+cli=./lwrcl/zenoh-pico/lwrcl-zephyr
+for app in pub sub namespace timer_control spin timer echo executor; do
+  LWRCL_DIRECT=1 "$cli" build f746zg "$app" 192.168.76.1
+done
+for board in f767zi h743zi n6570_dk; do
+  "$cli" build "$board" executor 192.168.1.10
+done
+```
+
+### F746ZG 実機での過去の通信結果
+
+今回の再計測時には ST-Link を検出できず、書き込みと実機通信は未確認です。
+以下は以前に `executor` を ST-Link V2.1 の `NODE_F746ZG` ドライブ経由で書き込んだ際の結果です。
 
 - PC から `ping -c 2 192.168.76.2` で 2 件に応答し、`ss -tn` で TCP 7447 の接続を確認しました。
 - ROS 2 のノード一覧に `/my_publisher` と `/my_subscriber` が現れ、PC で `Hello, world!` の連番を 2 回の試験でそれぞれ 7 件、6 件受信しました。
@@ -103,9 +137,6 @@ Zephyr 4.2.0、Zenoh-Pico 1.9.0、Cyclone DDS C++ 11.1.0 の CDR を使用し、
 `executor` はボード内でも送受信します。PC からボードへの確認では、PC だけが送る固有の文字列を使ってください。
 書き込み後に `NODE_F746ZG` が読み取り専用になった場合は、書き込み完了を待ち、ドライブをアンマウントして再マウントしてください。
 `Zenoh open failed` が続く場合は、PC の IPv4、ルーターの待受先、TCP 7447 の受信許可を確認してボードをリセットします。
-
-F746ZG は組み込みアプリ全 8 種類のビルドを確認し、実機での試験には `executor` を使いました。
-F767ZI、H743ZI、N6570-DK は `executor` のビルドまで確認しています。
 
 ## DHCP を使う LAN での実行と通信確認
 
@@ -164,6 +195,11 @@ F746ZG には `f746zg` を指定する。
 ./lwrcl/zenoh-pico/lwrcl-zephyr flash f746zg executor 192.168.1.10
 ```
 
+N6 のシリアルブート用ビルドでは RAM に収めるため、IPv4 の TCP クライアントを使い、
+Zenoh の UDP、探索、ピアモード、Query と Queryable を無効にし、送受信バッファを各20個に設定しています。
+今回の `executor` は RAM 領域の 97.90% を使用し、残りは 11,000 バイトです。
+この領域を newlib のヒープにも使うため、アプリ変更時には空き容量を確認してください。
+
 N6 は [Zephyr のボード手順](https://docs.zephyrproject.org/4.2.0/boards/st/stm32n6570_dk/doc/index.html)
 に従い、STM32CubeProgrammer 2.18.0 以降の `STM32_SigningTool_CLI` をビルド前に
 PATH に追加する。BOOT0=1、BOOT1=0 で USB と ST-Link を接続する。
@@ -216,13 +252,22 @@ JSON を使う。IDL を変更した場合は対応する JSON も更新する�
 
 ## Linux での往復テスト
 
-`setup` 後に、別の端末でローカルの `rmw_zenohd` を起動する。
-リポジトリのルートから以下を実行する。ROS 2 Jazzy と `rmw_zenoh_cpp` が必要。
+2026-12-31 にこのPCで ROS 2 Jazzy と `rmw_zenoh_cpp` を使い、4件すべてに合格しました。
+String（「テスト」）、Twist、UInt8MultiArray（0〜255 の256バイト）は送受信内容が一致しました。
+既存の Executor アプリではタイマー配信、ローカル配送、ROS 2 との双方向通信を確認しました。
+
+`setup` 後に、端末1でローカル専用ルーターを起動します。
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-./lwrcl/zenoh-pico/test_host.sh
+export ROS_DOMAIN_ID=42
+ZENOH_CONFIG_OVERRIDE='listen/endpoints=["tcp/127.0.0.1:7447"];scouting/multicast/enabled=false' \
+  ros2 run rmw_zenoh_cpp rmw_zenohd
 ```
 
-String、Twist、UInt8MultiArray の往復通信と、既存の Executor アプリのタイマー、
-ローカル配送、ROS 2 との双方向通信を検証する。
+端末2でリポジトリ直下から実行します。`Passed:` が4件表示されたら、端末1で Ctrl+C を押して終了します。
+
+```bash
+source /opt/ros/jazzy/setup.bash
+ROS_DOMAIN_ID=42 ./lwrcl/zenoh-pico/test_host.sh
+```

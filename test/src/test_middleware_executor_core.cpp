@@ -7,11 +7,30 @@
 #include <future>
 #include <mutex>
 #include <thread>
+#include "core/dds_callback_scope.hpp"
 #include "core/executor.hpp"
 #include "core/entity_snapshot.hpp"
 #include "core/message_queue.hpp"
 
 using namespace std::chrono_literals;
+TEST(DdsCallbackScope, StopDoesNotWaitForCallbackHoldingGroupMutex)
+{
+  std::mutex group;
+  std::unique_lock<std::mutex> owner(group);
+  auto waiter = std::async(std::launch::async, [&] {
+    std::unique_lock<std::mutex> lock(group, std::defer_lock);
+    int checks = 0;
+    const bool acquired = lwrcl::detail::lock_dds_callback(lock, [&] { return ++checks == 3; });
+    return acquired || lock.owns_lock();
+  });
+  const auto status = waiter.wait_for(2s);
+  owner.unlock();
+  ASSERT_EQ(status, std::future_status::ready);
+  EXPECT_FALSE(waiter.get());
+  EXPECT_TRUE(lwrcl::detail::lock_dds_callback(owner, [] { return false; }));
+  EXPECT_TRUE(owner.owns_lock());
+}
+
 TEST(EntitySnapshotCore, IterationSurvivesRegistrationChangesAndNullSlots)
 {
   for (int count : {0, 1, 2, 8, 9, 64})

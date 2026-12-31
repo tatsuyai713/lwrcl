@@ -5,6 +5,7 @@
  * Covers: Large message (Image) publish+subscribe, data integrity check
  */
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -80,4 +81,46 @@ TEST_F(PubSubImageTest, ImagePublishAndReceive) {
   EXPECT_EQ(rx_data_size, 640u * 480u * 3u);
   EXPECT_EQ(rx_first_byte, 0x11u);
   EXPECT_EQ(rx_last_byte, 0xEEu);
+}
+
+TEST_F(PubSubImageTest, RetainedBestEffortImageSurvivesNextFrameAndNode) {
+  using Image = sensor_msgs::msg::Image;
+  std::mutex mutex;
+  std::shared_ptr<const Image> first;
+  bool second_received = false;
+  {
+    auto node = rclcpp::Node::make_shared("test_retained_image");
+    auto qos = rclcpp::QoS(10).best_effort();
+    auto sub = node->create_subscription<Image>(
+        "retained_image", qos, [&](std::shared_ptr<const Image> frame) {
+          std::lock_guard<std::mutex> lock(mutex);
+          if (!first) first = frame;
+          if (frame->header.stamp.sec == 2) second_received = true;
+        });
+    auto pub = node->create_publisher<Image>("retained_image", qos);
+    for (int sequence = 1; sequence <= 2; ++sequence) {
+      auto frame = std::make_shared<Image>();
+      frame->header.stamp.sec = sequence;
+      frame->width = frame->step = 640;
+      frame->height = 480;
+      frame->encoding = "mono8";
+      frame->data.resize(frame->step * frame->height, sequence);
+      const auto deadline = std::chrono::steady_clock::now() + 8s;
+      bool delivered = false;
+      while (!delivered && std::chrono::steady_clock::now() < deadline) {
+        pub->publish(frame);
+        rclcpp::spin_some(node);
+        std::this_thread::sleep_for(20ms);
+        std::lock_guard<std::mutex> lock(mutex);
+        delivered = sequence == 1 ? first != nullptr : second_received;
+      }
+      ASSERT_TRUE(delivered);
+    }
+  }
+  std::lock_guard<std::mutex> lock(mutex);
+  ASSERT_TRUE(first);
+  EXPECT_EQ(first->header.stamp.sec, 1);
+  ASSERT_EQ(first->data.size(), 640u * 480u);
+  EXPECT_TRUE(std::all_of(first->data.begin(), first->data.end(),
+                          [](auto byte) { return byte == 1; }));
 }

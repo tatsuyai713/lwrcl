@@ -358,7 +358,9 @@ namespace lwrcl
              !stop_flag_.load(std::memory_order_acquire))
       {
         // Reset the wakeup first so an entity added after the generation check still wakes the wait below.
-        wakeup_guard.trigger_value(false);
+        // Ordinary data notifications leave the guard clear. A wake that
+        // races a false read remains set for the following wait.
+        if (wakeup_guard.trigger_value()) wakeup_guard.trigger_value(false);
         if (closed_.load() || global_stop_flag.load() || stop_flag_.load()) break;
         const uint64_t gen = entity_generation_.load(std::memory_order_acquire);
         if (gen != synced_gen)

@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -20,6 +23,12 @@
 
 #include <dds/core/cond/WaitSet.hpp>
 #include <dds/dds.hpp>
+#if __has_include(<dds/version.h>)
+#include <dds/version.h>
+#endif
+#if defined(DDS_VERSION_MAJOR) && DDS_VERSION_MAJOR == 11 && DDS_VERSION_MINOR == 1
+#include <org/eclipse/cyclonedds/core/ScopedLock.hpp>
+#endif
 #include <dds/sub/cond/ReadCondition.hpp>
 #include "qos.hpp"
 
@@ -149,6 +158,82 @@ namespace lwrcl
     }
     return qos.get_depth();
   }
+
+#if defined(DDS_VERSION_MAJOR) && DDS_VERSION_MAJOR == 11 && DDS_VERSION_MINOR == 1
+  namespace detail
+  {
+    // Binary payloads can be arbitrarily large even when sizeof(T) is
+    // small. Keep the standard DDS batch for contiguous byte sequences.
+    // This covers both fixed arrays and dynamic buffers, but not text.
+    template<class T, class = void>
+    struct HasBytePayload : std::false_type {};
+
+    template<class T>
+    struct HasBytePayload<T, std::void_t<decltype(std::data(std::declval<const T &>().data))>>
+    {
+      using Element = std::remove_cv_t<std::remove_pointer_t<
+          decltype(std::data(std::declval<const T &>().data))>>;
+      static constexpr bool value = std::is_same_v<Element, uint8_t> ||
+                                    std::is_same_v<Element, int8_t> ||
+                                    std::is_same_v<Element, std::byte>;
+    };
+
+    // Cyclone 11.1's LoanedSamplesHolder allocates a container, appends
+    // copies of SampleRef and converts every SampleInfo. Our callback needs
+    // only the payload and source timestamp. Keep one entry on the stack.
+    class CycloneBatch
+    {
+      struct Release
+      {
+        void operator()(ddsi_serdata *p) const noexcept { ddsi_serdata_unref(p); }
+      };
+
+      struct Entry
+      {
+        std::unique_ptr<ddsi_serdata, Release> sample;
+        dds_time_t timestamp{};
+      };
+
+      Entry first_;
+      std::vector<Entry> rest_;
+
+      // Called with the reader history cache locked. Retain, but do not
+      // deserialize or invoke user code. Never unwind through Cyclone C.
+      static dds_return_t collect(void *arg, const dds_sample_info_t *info,
+                                  const ddsi_sertype *, ddsi_serdata *data) noexcept
+      {
+        if (!info->valid_data) return DDS_RETCODE_OK;  // disposed or unregistered
+        auto &batch = *static_cast<CycloneBatch *>(arg);
+        Entry *entry = &batch.first_;
+        if (entry->sample)
+        {
+          try { entry = &batch.rest_.emplace_back(); }
+          catch (...) { return DDS_RETCODE_OUT_OF_RESOURCES; }
+        }
+        entry->timestamp = info->source_timestamp;
+        entry->sample.reset(ddsi_serdata_ref(data));
+        return DDS_RETCODE_OK;
+      }
+
+    public:
+      bool take(org::eclipse::cyclonedds::sub::AnyDataReaderDelegate &reader,
+                const dds::sub::status::DataState &filter)
+      {
+        const auto mask = reader.get_ddsc_state_mask(filter);
+        const auto handle = reader.get_ddsc_entity();
+        org::eclipse::cyclonedds::core::ScopedObjectLock lock(reader);
+        // Match AnyDataReaderDelegate::loaned_take(LENGTH_UNLIMITED).
+        const auto rc = dds_take_with_collector(
+            handle, INT32_MAX, DDS_HANDLE_NIL, mask, collect, this);
+        if (rc < 0) throw dds::core::Error(dds_strretcode(rc));
+        return rc > 0;
+      }
+
+      size_t size() const noexcept { return first_.sample ? rest_.size() + 1 : 0; }
+      const Entry &operator[](size_t i) const { return i ? rest_[i - 1] : first_; }
+    };
+  }
+#endif
 
   template <typename T>
   class SubscriberWaitSet : public std::enable_shared_from_this<SubscriberWaitSet<T>>
@@ -347,6 +432,51 @@ namespace lwrcl
     dds::sub::DataReader<T> *get_reader() const { return reader_.get(); }
 
   private:
+    bool dispatch_sample(const T &data, std::chrono::nanoseconds timestamp, bool buffer_for_poll)
+    {
+      // No middleware loan or reference escapes the batch.
+      auto message_copy = std::make_shared<T>(data);
+      if (buffer_for_poll)
+      {
+        lwrcl::MessageInfo new_info;
+        new_info.source_timestamp = std::chrono::system_clock::time_point(
+            std::chrono::duration_cast<std::chrono::system_clock::duration>(timestamp));
+        new_info.from_intra_process = false;
+        // A mutable callback can run concurrently with take().
+        auto queued = callback_function_ ? std::make_shared<T>(*message_copy) : std::move(message_copy);
+        std::shared_ptr<T> evicted;
+        {
+          std::lock_guard<std::mutex> lock(buffer_mutex_);
+          evicted = pollable_buffer_.push(std::move(queued), new_info, buffer_bound_);
+          buffered_size_.store(pollable_buffer_.size(), std::memory_order_relaxed);
+        }
+      }
+      if (callback_function_)
+      {
+        std::unique_lock<std::mutex> lock;
+        if (node_mutex_)
+        {
+          lock = std::unique_lock<std::mutex>(*node_mutex_, std::defer_lock);
+          if (!detail::lock_dds_callback(lock, [this] { return is_stopped(); })) return false;
+        }
+        if (cancelled_.load()) return false;
+        try
+        {
+          detail::DdsCallbackScope scope(node_mutex_.get());
+          callback_function_(std::move(message_copy));
+        }
+        catch (const std::exception &e)
+        {
+          std::cerr << "Exception in subscription callback: " << e.what() << std::endl;
+        }
+        catch (...)
+        {
+          std::cerr << "Unknown exception in subscription callback." << std::endl;
+        }
+      }
+      return true;
+    }
+
     bool take_available()
     {
       // spin_some and the background reader must dispatch batches in take order.
@@ -362,66 +492,42 @@ namespace lwrcl
       if (!reader_ || cancelled_.load()) return false;
       try
       {
-        dds::sub::LoanedSamples<T> samples = reader_->take();
-        take_lock.unlock();  // A callback may itself request a DDS loan.
-        if (samples.length() > 0)
+#if defined(DDS_VERSION_MAJOR) && DDS_VERSION_MAJOR == 11 && DDS_VERSION_MINOR == 1
+        if constexpr (!detail::HasBytePayload<T>::value)
         {
+          detail::CycloneBatch samples;
+          if (!samples.take(*reader_->delegate(), reader_->default_filter_state())) return false;
+          take_lock.unlock();  // A callback may itself request a DDS loan.
           const bool buffer_for_poll = use_poll_buffer_.load(std::memory_order_relaxed);
-          for (auto &sample : samples)
+          for (size_t i = 0; i < samples.size(); ++i)
           {
-            if (sample.info().valid())
-            {
-              // Own a safe copy in shared_ptr<T> so user code retaining it past Subscription/Node
-              // destruction cannot return DDS/SHM loans to a destroyed DataReader.
-              auto message_copy = std::make_shared<T>(sample.data());
-              if (buffer_for_poll)
-              {
-                lwrcl::MessageInfo new_info;
-                const auto &ts = sample.info().timestamp();
-                new_info.source_timestamp = std::chrono::system_clock::time_point(
-                    std::chrono::duration_cast<std::chrono::system_clock::duration>(
-                        std::chrono::seconds(ts.sec()) + std::chrono::nanoseconds(ts.nanosec())));
-                new_info.from_intra_process = false;
-                // A mutable callback can run concurrently with take().
-                auto queued = callback_function_ ? std::make_shared<T>(*message_copy) : std::move(message_copy);
-                std::shared_ptr<T> evicted;
-                {
-                  std::lock_guard<std::mutex> lock(buffer_mutex_);
-                  evicted = pollable_buffer_.push(std::move(queued), new_info, buffer_bound_);
-                  buffered_size_.store(pollable_buffer_.size(), std::memory_order_relaxed);
-                }
-              }
-              if (callback_function_)
-              {
-                std::unique_lock<std::mutex> lock;
-                if (node_mutex_)
-                {
-                  lock = std::unique_lock<std::mutex>(*node_mutex_, std::defer_lock);
-                  // A callback holding this mutex may be stopping our worker.
-                  while (!lock.try_lock())
-                  {
-                    if (cancelled_.load()) return false;
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                  }
-                }
-                if (cancelled_.load()) return false;
-                try
-                {
-                  detail::DdsCallbackScope scope(node_mutex_.get());
-                  callback_function_(message_copy);
-                }
-                catch (const std::exception &e)
-                {
-                  std::cerr << "Exception in subscription callback: " << e.what() << std::endl;
-                }
-                catch (...)
-                {
-                  std::cerr << "Unknown exception in subscription callback." << std::endl;
-                }
-              }
-            }
+            const auto &sample = samples[i];
+            // Same typed representation as Cyclone's SampleRef<T>.
+            auto *value = static_cast<ddscxx_serdata<T> *>(sample.sample.get())->getT();
+            if (!value) throw dds::core::Error("Invalid Cyclone DDS sample");
+            if (!dispatch_sample(*value, std::chrono::nanoseconds(sample.timestamp), buffer_for_poll))
+              return false;
           }
           return true;
+        }
+        else
+#endif
+        {
+          auto samples = reader_->take();
+          take_lock.unlock();
+          const bool buffer_for_poll = use_poll_buffer_.load(std::memory_order_relaxed);
+          for (const auto &sample : samples)
+          {
+            if (!sample.info().valid()) continue;
+            std::chrono::nanoseconds timestamp{};
+            if (buffer_for_poll)
+            {
+              const auto &ts = sample.info().timestamp();
+              timestamp = std::chrono::seconds(ts.sec()) + std::chrono::nanoseconds(ts.nanosec());
+            }
+            if (!dispatch_sample(sample.data(), timestamp, buffer_for_poll)) return false;
+          }
+          return samples.length() != 0;
         }
       }
       catch (const dds::core::Exception &e)

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <mutex>
+#include "core/platform_mutex.hpp"
 #include <string>
 #include <type_traits>
 #include "callback_helpers.hpp"
@@ -20,7 +21,7 @@ namespace lwrcl::core
     };
     template <class Entity>
     struct takes_callback_group<Entity, std::void_t<decltype(std::declval<Entity &>().lwrcl_set_callback_group(
-                                            std::shared_ptr<CallbackGroup>(), std::shared_ptr<std::mutex>()))>>
+                                            std::shared_ptr<CallbackGroup>(), std::shared_ptr<PlatformMutex>()))>>
         : std::true_type
     {
     };
@@ -79,7 +80,7 @@ namespace lwrcl::core
     template <typename T, typename Callback>
     std::shared_ptr<Subscription<T>> register_subscription(
         const std::string &topic, const QoS &qos, Callback &&callback,
-        const std::shared_ptr<CallbackGroup> &group = nullptr, const std::shared_ptr<std::mutex> &mutex = nullptr,
+        const std::shared_ptr<CallbackGroup> &group = nullptr, const std::shared_ptr<PlatformMutex> &mutex = nullptr,
         bool set_group = false)
     {
       auto &self = static_cast<Node &>(*this);

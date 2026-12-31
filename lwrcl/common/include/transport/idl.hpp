@@ -34,7 +34,15 @@ namespace lwrcl::native
                          packet.metadata.size() + 1, false) != Route::SharedMemory)
           return false;
         __builtin_clear_padding(&value);
-        packet.payload = sealed_copy(reinterpret_cast<const uint8_t *>(&value), sizeof(T));
+        if (packet.reserve) packet.refill_size = sizeof(T);
+        auto loan = packet.reserve ? packet.reserve->borrow(sizeof(T)) : nullptr;
+        if (loan)
+        {
+          std::memcpy(loan->data(), &value, sizeof(T));
+          packet.sealed = loan->seal();
+          packet.sealed_size = sizeof(T);
+        }
+        else packet.payload = sealed_copy(reinterpret_cast<const uint8_t *>(&value), sizeof(T));
         return true;
       }
       return false;
@@ -69,9 +77,16 @@ namespace lwrcl::native
       const auto size = Serialization<T>::serialized_size(value);
       if (select_route(packet.route, size, packet.metadata.size(), false) == Route::SharedMemory)
       {
-        SharedLoan loan(size);
-        Serialization<T>::serialize_into(value, reinterpret_cast<char *>(loan.data()), size);
-        packet.payload = loan.commit();
+        if (packet.reserve) packet.refill_size = size;
+        auto loan = packet.reserve ? packet.reserve->borrow(size) : nullptr;
+        if (!loan) loan = std::make_unique<SharedLoan>(size);
+        Serialization<T>::serialize_into(value, reinterpret_cast<char *>(loan->data()), size);
+        if (packet.reserve)
+        {
+          packet.sealed = loan->seal();
+          packet.sealed_size = size;
+        }
+        else packet.payload = loan->commit();
         return;
       }
       // Keep short CDR data and its shared ownership in one allocation.

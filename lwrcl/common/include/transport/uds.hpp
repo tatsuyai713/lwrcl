@@ -1,6 +1,7 @@
 #pragma once
 
 #include "transport/native_codec.hpp"
+#include "memory/loan_reserve.hpp"
 #include "transport/routing.hpp"
 #include "transport/native_wait_set.hpp"
 #include <atomic>
@@ -39,9 +40,18 @@ namespace lwrcl::native
   template <class T>
   class Loan<T, true>
   {
-    SharedLoan storage_{sizeof(T)};
-    T *value_ = ::new (storage_.data()) T{};
+    std::unique_ptr<SharedLoan> storage_;
+    T *value_;
   public:
+    Loan() : Loan(nullptr) {}
+    explicit Loan(LoanReserve *reserve)
+        : storage_(reserve ? reserve->borrow(sizeof(T)) : nullptr)
+    {
+      if (!storage_) storage_ = std::make_unique<SharedLoan>(sizeof(T));
+      value_ = ::new (storage_->data()) T{};
+    }
+    Loan(const Loan &) = delete;
+    Loan &operator=(const Loan &) = delete;
     bool is_valid() const { return value_ != nullptr; }
     bool is_loaned() const { return is_valid(); }
     T &operator*() { return get(); }
@@ -54,7 +64,7 @@ namespace lwrcl::native
     BufferHandle commit()
     {
       value_ = nullptr;
-      return storage_.commit();
+      return storage_->commit();
     }
   };
 
@@ -293,6 +303,7 @@ namespace lwrcl::native
     }
 
   public:
+    mutable LoanReserve loans;
     const std::string &directory() const { return directory_; }
 
     explicit Domain(std::string directory) : directory_(std::move(directory))
@@ -413,14 +424,17 @@ namespace lwrcl::native
     size_t send(Packet &packet, const std::vector<std::string> &paths, Route route) const
     {
       auto &payload = packet.payload;
-      auto size = payload.size();
+      auto size = packet.sealed ? packet.sealed_size : payload.size();
+      int fd = packet.sealed ? packet.sealed->get() : payload.descriptor();
       if (size > INT32_MAX) throw std::length_error("IPC payload too large");
-      auto selected = select_route(route, size, packet.metadata.size(), payload.descriptor() >= 0);
+      auto selected = select_route(route, size, packet.metadata.size(), fd >= 0);
       if (selected == Route::Local) return 0;
       const bool shared = selected == Route::SharedMemory;
-      if (shared && payload.descriptor() < 0)
+      if (packet.sealed && !shared) throw std::logic_error("Sealed packet requires SHM");
+      if (shared && fd < 0)
       {
         payload = sealed_copy(payload.data(), size);
+        fd = payload.descriptor();
       }
       uint8_t header[header_size];
       header[0] = shared ? (payload.kind() == BufferKind::DmaBuf ? 2 : 1) : 0;
@@ -441,7 +455,6 @@ namespace lwrcl::native
         c->cmsg_level = SOL_SOCKET;
         c->cmsg_type = SCM_RIGHTS;
         c->cmsg_len = CMSG_LEN(sizeof(int));
-        int fd = payload.descriptor();
         std::memcpy(CMSG_DATA(c), &fd, sizeof(fd));
       }
       size_t dropped = 0;

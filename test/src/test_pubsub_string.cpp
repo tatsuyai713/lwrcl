@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <memory>
 #include <future>
+#include <stdexcept>
 #include <vector>
 #include <thread>
 
@@ -235,5 +236,45 @@ TEST_F(PubSubStringTest, RecursiveSpinDefersOtherReadersOnTheSameNode) {
   rclcpp::shutdown();
   spinner.join();
   EXPECT_TRUE(result.get());
+}
+#endif
+
+#if defined(LWRCL_BACKEND_CYCLONEDDS)
+TEST_F(PubSubStringTest, BatchKeepsOrderAcrossExceptionAndDispose) {
+  using Message = std_msgs::msg::String;
+  auto node = rclcpp::Node::make_shared("test_batch_order");
+  auto pub = node->create_publisher<Message>("batch_order", 64);
+  std::vector<std::string> seen;
+  auto sub = node->create_subscription<Message>("batch_order", 64, [&](Message::SharedPtr msg) {
+    seen.push_back(msg->data);
+    if (msg->data == "1") throw std::runtime_error("intentional callback failure");
+  });
+  // Hand dispatch to this thread so that messages queue before the first take.
+  dds::core::cond::WaitSet ws;
+  sub->add_to_waitset(ws);
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (!pub->get_subscriber_count() && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(10ms);
+  ASSERT_GT(pub->get_subscriber_count(), 0);
+  auto drain = [&](size_t count) {
+    const auto end = std::chrono::steady_clock::now() + 3s;
+    while (seen.size() < count && std::chrono::steady_clock::now() < end) {
+      if (!sub->invoke_if_data()) std::this_thread::sleep_for(1ms);
+    }
+  };
+  Message msg;
+  for (int i = 0; i < 32; ++i) {
+    msg.data = std::to_string(i);
+    pub->publish(msg);
+  }
+  drain(32);
+  pub->get_writer()->dispose_instance(msg);
+  msg.data = "resumed";
+  pub->publish(msg);
+  drain(33);
+  sub->detach_from_waitset(ws);
+  ASSERT_EQ(seen.size(), 33u);
+  for (int i = 0; i < 32; ++i) EXPECT_EQ(seen[i], std::to_string(i));
+  EXPECT_EQ(seen.back(), "resumed");
 }
 #endif

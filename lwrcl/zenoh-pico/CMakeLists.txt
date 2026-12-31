@@ -14,6 +14,21 @@ if(HOST_ONCE)
   target_link_libraries(lwrcl PRIVATE ${PICO_LIB})
 else()
   zephyr_library_named(lwrcl)
+  if(CONFIG_BOARD_STM32N6570_DK)
+    # Pico 1.9.0's bundled config.h overrides the Zephyr feature flags.
+    # Keep the source checkout shared with the other boards unchanged.
+    set(config_header "${ZEPHYR_ZENOH_PICO_MODULE_DIR}/include/zenoh-pico/config.h")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${config_header}")
+    file(READ "${config_header}" pico_config)
+    string(REGEX REPLACE "#define Z_FEATURE_(SCOUTING|LINK_UDP_UNICAST|LINK_UDP_MULTICAST|QUERY|QUERYABLE) [01]" ""
+      pico_config "${pico_config}")
+    # The static TCP client needs no peer-mode transport.
+    string(REPLACE "#define Z_FEATURE_UNICAST_PEER 1"
+      "#define Z_FEATURE_UNICAST_PEER 0" pico_config "${pico_config}")
+    set(config_dir "${CMAKE_CURRENT_BINARY_DIR}/pico-config")
+    file(WRITE "${config_dir}/zenoh-pico/config.h" "${pico_config}")
+    target_include_directories(zephyr_interface BEFORE INTERFACE "${config_dir}")
+  endif()
   # The 1.9.0 Zephyr module omits the runtime sources and expects <version.h>.
   zephyr_include_directories(${ZEPHYR_BINARY_DIR}/include/generated/zephyr)
   target_sources(lwrcl PRIVATE ${ZEPHYR_ZENOH_PICO_MODULE_DIR}/src/runtime/executor.c

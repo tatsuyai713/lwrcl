@@ -24,6 +24,8 @@ def main():
     parser.add_argument("--backends", choices=BACKENDS, nargs="+", default=list(BACKENDS))
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--compact", action="store_true",
+                        help="Time the LWRCL_COMPACT_RELEASE build including link-time optimization")
     parser.add_argument("--output", default="build.csv")
     args = parser.parse_args()
     if min(args.jobs, args.runs) <= 0:
@@ -42,6 +44,7 @@ def main():
                          "-Dtinyxml2_DIR=/opt/fast-dds/lib/cmake/tinyxml2"]
             subprocess.run(["cmake", "-S", SOURCE, *extra, "-B", Path(tmp) / backend,
                             "-DCMAKE_BUILD_TYPE=Release", "-DDDS_BACKEND=" + backend,
+                            "-DLWRCL_COMPACT_RELEASE=" + ("ON" if args.compact else "OFF"),
                             "-DLWRCL_INSTALL_PREFIX=" + prefix, "-DCMAKE_PREFIX_PATH=" + search],
                            check=True)
         rng = random.Random(42)

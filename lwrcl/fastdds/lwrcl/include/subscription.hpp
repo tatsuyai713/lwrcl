@@ -408,6 +408,7 @@ namespace lwrcl
       {
         {
           std::lock_guard<std::mutex> take_lock(take_mutex_);
+          if (!message_ptr_) message_ptr_ = std::make_shared<T>();
           if (reader_->take_next_sample(message_ptr_.get(), &info_) != dds::RETCODE_OK) break;
         }
         taken = true;
@@ -416,10 +417,9 @@ namespace lwrcl
           continue;
         }
 
-        // Allocate next buffer before moving out message_ptr_ so bad_alloc cannot leave it null.
-        auto next_msg = std::make_shared<T>();
+        // Allocate the next sample on the next take. For large fixed types
+        // this keeps zero-initialization out of the current callback's path.
         auto message_ready = std::move(message_ptr_);
-        message_ptr_ = std::move(next_msg);
 
         if (use_poll_buffer_.load(std::memory_order_relaxed))
         {
@@ -443,18 +443,13 @@ namespace lwrcl
           if (node_mutex_)
           {
             lock = std::unique_lock<std::mutex>(*node_mutex_, std::defer_lock);
-            // The callback holding the group mutex can itself be stopping us.
-            while (!lock.try_lock())
-            {
-              if (is_stopped()) return taken;
-              std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
+            if (!detail::lock_dds_callback(lock, [this] { return is_stopped(); })) return taken;
           }
           if (is_stopped()) return taken;
           try
           {
             detail::DdsCallbackScope scope(node_mutex_.get());
-            callback_function_(message_ready, info_);
+            callback_function_(std::move(message_ready), info_);
           }
           catch (const std::exception &e)
           {

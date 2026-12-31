@@ -1,6 +1,55 @@
 # Same-host delivery and runtime footprint
 
-[Measured results](results/same-host/summary.md) · [Trial CSV](results/same-host/delivery.csv) · [ELF manifest](results/same-host/footprint.csv)
+[Final five-run results](results/final-2026-12-31/README.md) · [Same-backend ROS 2 comparisons](results/final-2026-12-31/ratios.csv) · [Prior Cyclone DDS and Zenoh results](results/matched-2026-12-31/README.md) · [Earlier optimized matrix](results/tuning-2026-12-31/summary.md) · [ROS 2 ratios and change history](results/tuning-2026-12-31/README.md) · [Before tuning](results/same-host/summary.md) · [Trial CSV](results/same-host/delivery.csv) · [ELF manifest](results/same-host/footprint.csv)
+
+## Optimized matrix
+
+Use the prerequisites below. The optimized run uses the ALL profile with GCC 12+ on Linux. The optional `LWRCL_COMPACT_RELEASE=ON` flag applies `-Oz -fvisibility-inlines-hidden -flto=4` to the Release runtime. It defaults to OFF. Rebuild consumers after changing the public headers. For the default install locations, run the following in Bash from the repository root with a fresh output directory.
+
+```bash
+set -e
+bench=./benchmarks/latency
+for backend in native cyclonedds fastdds zenoh adaptive-autosar; do
+  LWRCL_COMPACT_RELEASE=ON ./build_lwrcl.sh "$backend" install --profile all
+  "$bench/build_delivery.sh" "${backend/adaptive-autosar/autosar}"
+done
+"$bench/build_delivery.sh" native --fixed-ipc
+"$bench/build_delivery.sh" cyclonedds --fixed-ipc
+"$bench/build_ros2.sh"
+source /opt/ros/jazzy/setup.bash
+export BENCH_CPUS=0-15 ROS_DOMAIN_ID=42
+export ZENOH_CONFIG_OVERRIDE='listen/endpoints=["tcp/127.0.0.1:7447"];scouting/multicast/enabled=false'
+bin=${BIN_DIR:-$bench/bin}
+args=(--runs 5 --output run-optimized
+      --prefix native="$bin:/opt/native-libs/lib"
+      --prefix cyclone="$bin:/opt/cyclonedds-libs/lib"
+      --prefix fast="$bin:/opt/fast-dds-libs/lib"
+      --prefix zenoh="$bin:/opt/zenoh-libs/lib"
+      --prefix autosar="$bin:/opt/autosar-ap-libs/lib"
+      --prefix ros-c="$bin" --prefix ros-f="$bin" --prefix ros-z="$bin")
+python3 "$bench/evaluate_matrix.py" "${args[@]}"
+python3 "$bench/evaluate_matrix.py" "${args[@]}" --fixed
+```
+
+The matrix rotates the order within matched pairs and checks the mapped wrapper. Ratios use unrounded medians and count a full pass only when all five metrics are at most half the reference with no skipped transmissions or lost messages. Ratios pair Cyclone DDS, Fast DDS and Zenoh with their corresponding ROS 2 RMWs. Native and AUTOSAR have no matching RMW in this matrix and are reported separately without ROS 2 ratios. The fixed-size path has no matching ROS 2 trial. For paired comparisons between two installations see `python3 benchmarks/latency/compare_variants.py --help`.
+
+## Matched runs
+
+[Three-way results for Cyclone DDS and Zenoh](results/matched-2026-12-31/README.md)
+
+Build each revision and its delivery binaries separately using the optimized matrix settings above. Keep each executable with the headers and runtime it was built against. Set `OLD` and `NEW` to the respective staging directories, each containing `bin`, `cyclonedds/lib` and `zenoh/lib`. Put the Jazzy `delivery_ros2` executable in `$OLD/bin`. Use the same CPU list, domain and Zenoh router settings as above.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+python3 benchmarks/latency/evaluate_matched.py --modes cyclone zenoh --runs 3 \
+  --before "cyclone=$OLD/bin:$OLD/cyclonedds/lib" --before "zenoh=$OLD/bin:$OLD/zenoh/lib" \
+  --after "cyclone=$NEW/bin:$NEW/cyclonedds/lib" --after "zenoh=$NEW/bin:$NEW/zenoh/lib" \
+  --ros "ros-c=$OLD/bin" --ros "ros-z=$OLD/bin" --output run-matched
+```
+
+To repeat only the in-process image check, include `--cases local-image` and select a fresh output directory. This produces `trials.csv` and `ratios.csv` for the selected workload.
+
+Each workload rotates through three positions for the baseline, candidate and matching ROS 2 RMW. The trial log records the order. See `ratios.csv` for candidate/baseline and candidate/ROS 2 comparisons. Router-inclusive CPU and PSS are computed by summing each trial before taking the median.
 
 ## Reproduce on Linux
 
@@ -96,7 +145,7 @@ Each daemon inherits the driver’s CPU affinity. Only the endpoints are pinned 
 
 ### Clean build timing
 
-Run `benchmarks/latency/build_time.py --runs 3 --jobs 2 --output run-delivery/build.csv` outside the latency test. This uses temporary build trees, builds just the wrapper target in Release and cleans it before every trial. Elapsed time includes compiler and linker execution. Filesystem caches are left warm. Set `NATIVE_LWRCL_PREFIX` for a non-default Native installation. Other backend prefixes follow the same convention, with hyphens replaced by underscores.
+For the final measurements run `python3 benchmarks/latency/build_time.py --compact --runs 3 --jobs 2 --output run-optimized/build.csv` outside the latency test. Omit `--compact` for the standard Release baseline. This uses temporary build trees, builds just the wrapper target in Release and cleans it before every trial. Elapsed time includes compiler and linker execution. Filesystem caches are left warm. Set `NATIVE_LWRCL_PREFIX` for a non-default Native installation. Other backend prefixes follow the same convention, with hyphens replaced by underscores.
 
 ## What the numbers mean
 
@@ -111,9 +160,13 @@ The [same source](src/delivery.cpp) drives every mode. The `native` executable u
 - **Resources** — Count process CPU time over the timed window across all threads and both endpoints, with 100% equal to one logical CPU. Take the median of three snapshots at 25%, 50% and 75% of the window, summing processes first. PSS apportions shared pages, summed RSS can count them twice and VmSize includes reservations. Endpoint tables exclude the driver and external services.
 - **Footprint** — Direct dependencies come from ELF DT_NEEDED. At the end of each timed window collect the union of mapped shared objects from both endpoints, including runtime plugins, the loader and system libraries. Count each resolved path once per mode across all trials. Report file bytes before and after GNU strip --strip-unneeded on temporary copies. Totals include the executable once. They describe observed files, excluding headers, tools, unused plugins and other installation files.
 
-The 2026-12-20 run used LWRCL [4802e6f](https://github.com/tatsuyai713/lwrcl/commit/4802e6fec59d086d4036f0cb78f024da39283c57) with the `all` profile. All eight configurations and four workloads ran in the same session, shuffled in each of five blocks. The fixed-image and profile comparisons ran separately. The desktop already had a Zenoh router on port 7447, so the test used a private loopback listener. Both client stacks used a copy of `zenoh-client.json5` with port 27447 alongside the driver. The test router used `ZENOH_ROUTER_CONFIG_URI` with its listen endpoint changed to `tcp/127.0.0.1:27447`.
+### Measurement environment, 2026-12-31
 
-The host used an Intel Core i7-14700K, CPUs 0–15, powersave governor, Ubuntu 24.04.5, kernel 7.0.0-44-generic and GCC 13.3 with C++17 and -O2 for all delivery applications. The host was running a desktop session. DDS libraries differ across installations. Check the ELF manifest before attributing differences to the API layer.
+The run used [6857c47](https://github.com/tatsuyai713/lwrcl/commit/6857c472f0def72ee37044227b452e70d8af9ab1) with local changes to the shared headers and runtimes. The final matrix used `LWRCL_COMPACT_RELEASE=ON`; the earlier standard builds used the default OFF. On Linux these headers use `std::mutex`, thread-local callback state and 64-bit logger counters. The five LWRCL backends used the ALL profile. The test used freshly built wrappers in separate staging directories with the generated message types from the baseline. Native and Zenoh shared standalone CDR message types. Cyclone DDS and AUTOSAR shared Cyclone DDS message types. ROS 2 used the Jazzy packages with rclcpp 28.1.24.
+
+The host ran Ubuntu 24.04.5 with kernel 7.0.0-56-generic on an Intel Core i7-14700K, powersave governor, with a desktop session active. Delivery applications used GCC 13.3, C++17 and `-O2`. The endpoints used CPUs 0–15 and ROS domain 42. Both Zenoh clients used the checked-in configuration. The router listened on loopback with `ZENOH_CONFIG_OVERRIDE='listen/endpoints=["tcp/127.0.0.1:7447"];scouting/multicast/enabled=false'`.
+
+The final session ran 160 trials in five shuffled blocks. Each workload kept the LWRCL and ROS 2 programs for the same transport adjacent and alternated their order. The fixed images (15 trials) and clean wrapper builds (15 trials) ran separately. The five Fast DDS profiles (25 trials) belong to the earlier standard build session. Check the ELF manifest before attributing differences to the API layer. For source line counts, count physical lines including blanks and comments in C/C++ source files, headers and `.inc` files under `lwrcl/common` and each backend directory. Exclude build trees and templates.
 
 ## Fixed VGA IPC
 

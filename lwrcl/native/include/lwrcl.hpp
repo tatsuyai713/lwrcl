@@ -156,17 +156,21 @@ namespace lwrcl
     }
 
     std::atomic<bool> wake_only_{false};
+    std::atomic<bool> wake_ready_{true};
     bool dispatch_pending() override
     {
-      return transport_->dispatch(wake_only_.exchange(false, std::memory_order_relaxed)) != 0;
+      const auto wake_only = wake_only_.exchange(false, std::memory_order_relaxed);
+      return transport_->dispatch(wake_only, wake_ready_.exchange(true, std::memory_order_relaxed)) != 0;
     }
     void interrupt_wait() override { transport_->wait_set().notify(); }
     void wait_for_events(std::chrono::nanoseconds timeout) override
     {
       auto ms = std::chrono::ceil<std::chrono::milliseconds>(timeout);
       bool wake_only = false;
-      if (transport_->wait_set().wait(ms, &wake_only).kind() == lwrcl::WaitResultKind::Error)
+      bool ready = false;
+      if (transport_->wait_set().wait(ms, &wake_only, &ready).kind() == lwrcl::WaitResultKind::Error)
         lwrcl::native::checked(-1, "epoll_wait");
+      wake_ready_.store(ready, std::memory_order_relaxed);
       wake_only_.store(wake_only, std::memory_order_relaxed);
     }
 

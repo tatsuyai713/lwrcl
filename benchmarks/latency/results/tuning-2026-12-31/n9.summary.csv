@@ -1,0 +1,3 @@
+mode,topology,payload,reference,p50_us,p99_us,cpu_pct,pss_kib,wrapper_bytes,received,missed,lost,late,ref_p50_us,ref_p99_us,ref_cpu_pct,ref_pss_kib,ref_wrapper_bytes,ref_received,ref_missed,ref_lost,ref_late,p50_us_ratio,p99_us_ratio,cpu_pct_ratio,pss_kib_ratio,wrapper_bytes_ratio,all_half
+native,local,string,before,17.758,97.459,2.806,2276.0,488560.0,12000,0,0,0,17.842,84.095,2.868,2275.0,488560.0,12000,0,0,0,0.9952920076224638,1.1589155122183246,0.9783821478382149,1.0004395604395604,1.0,False
+native,ipc,string,before,31.187,132.153,4.254,2842.0,488560.0,12000,0,0,0,30.837,80.03,4.292,2831.0,488560.0,11999,1,0,0,1.0113500016214287,1.6512932650256154,0.9911463187325256,1.003885552808195,1.0,False

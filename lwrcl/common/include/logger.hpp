@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include "core/platform_mutex.hpp"
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -84,10 +85,17 @@ namespace lwrcl
     // process (as rclcpp's do while the node lives), and the effective level is cached until any
     // level changes. The cache is one word, (generation << 8) | severity, so a reader never pairs
     // one generation with the severity computed for another.
+    // Cortex-M has no 64-bit atomic runtime. A truncated cache key simply
+    // stops matching after 2^24 level changes and falls back to lookup.
+#if defined(__ZEPHYR__)
+    using LogWord = uint32_t;
+#else
+    using LogWord = uint64_t;
+#endif
     struct LoggerEntry
     {
       std::string name;
-      mutable std::atomic<uint64_t> cached{0}; // generation 0: never valid
+      mutable std::atomic<LogWord> cached{0}; // generation 0: never valid
     };
 
     // Severity levels, like rcutils: a default level (INFO unless LWRCL_LOG_LEVEL says otherwise)
@@ -105,7 +113,7 @@ namespace lwrcl
 
       const LoggerEntry *intern(const std::string &name)
       {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<PlatformMutex> lock(mutex_);
         auto &slot = entries_[name];
         if (!slot)
         {
@@ -128,7 +136,7 @@ namespace lwrcl
         int severity = default_severity_.load(std::memory_order_acquire);
         if (has_levels_.load(std::memory_order_acquire))
         {
-          std::lock_guard<std::mutex> lock(mutex_);
+          std::lock_guard<PlatformMutex> lock(mutex_);
           severity = lookup_locked(entry.name);
         }
         entry.cached.store((generation << 8) | (static_cast<uint64_t>(severity) & 0xffu),
@@ -139,7 +147,7 @@ namespace lwrcl
       void set_level(const std::string &name, int severity)
       {
         {
-          std::lock_guard<std::mutex> lock(mutex_);
+          std::lock_guard<PlatformMutex> lock(mutex_);
           if (severity == kSeverityUnset) levels_.erase(name);
           else levels_[name] = severity;
           has_levels_.store(!levels_.empty(), std::memory_order_release);
@@ -179,12 +187,12 @@ namespace lwrcl
         return default_severity_.load(std::memory_order_acquire);
       }
 
-      std::mutex mutex_;
+      PlatformMutex mutex_;
       std::unordered_map<std::string, std::unique_ptr<LoggerEntry>> entries_;
       std::map<std::string, int> levels_;
       std::atomic<bool> has_levels_{false};
       std::atomic<int> default_severity_{kSeverityInfo};
-      std::atomic<uint64_t> generation_{1};
+      std::atomic<LogWord> generation_{1};
     };
   } // namespace detail
 

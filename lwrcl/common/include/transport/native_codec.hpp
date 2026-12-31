@@ -14,11 +14,19 @@ namespace lwrcl::native
   // pointers or container implementations.
   using Bytes = std::vector<uint8_t>;
 
+  class Fd;
+  class LoanReserve;
   struct Packet
   {
     Bytes metadata;
     BufferHandle payload;
     Route route = Route::Auto; // Encoder hint, never transmitted.
+    LoanReserve *reserve = nullptr; // Non-owning, only during synchronous encoding.
+
+    // Optional send-only backing. The receiver still validates seals and length.
+    std::shared_ptr<Fd> sealed;
+    size_t sealed_size = 0;
+    size_t refill_size = 0;
 
     template <class T>
     void put(T value)

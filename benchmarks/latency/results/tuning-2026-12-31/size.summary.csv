@@ -1,0 +1,7 @@
+candidate,flags,bytes,stripped_bytes,vs_original,vs_ros,half,runs,scheduled,received,missed,lost,duplicates
+original,-O3 -DNDEBUG,3367216,2539176,1.0,0.9552985863012379,False,4,1030,1030,0,0,0
+s1,-Os,3370320,2350080,0.9255285966786075,0.8841561599884424,False,4,1030,1030,0,0,0
+s2,-Oz,3353936,2333696,0.9190761097300857,0.8779921083283923,False,4,1030,1030,0,0,0
+s3,-Oz -fvisibility-inlines-hidden,2917104,1896864,0.7470391969678353,0.713645488774985,False,4,1030,1030,0,0,0
+s4,"-Oz -fvisibility-inlines-hidden -ffunction-sections -fdata-sections -fno-semantic-interposition -Wl,--gc-sections",2923416,1896320,0.7468249542371226,0.7134408229972099,False,4,1030,1030,0,0,0
+s5,-Oz -fvisibility-inlines-hidden -flto=4 -flto=4,2177552,1325208,0.5219047439011711,0.49857486403269835,True,4,1030,1030,0,0,0

@@ -24,14 +24,14 @@ struct pico_frame {
 // One reusable small frame across all endpoints. Exchanging ownership
 // keeps outstanding messages private even with asynchronous receivers.
 enum { reusable_frame_limit = 512 };
-static _Atomic(pico_frame *) spare_frame;
+static atomic_uintptr_t spare_frame;
 
 // The 4-byte CDR header precedes an 8-byte aligned body. Reserve at
 // most seven extra bytes so this holds even for 32-bit MCU allocators.
 static pico_frame *allocate_frame(size_t size)
 {
     if (size <= reusable_frame_limit) {
-        pico_frame *spare = atomic_exchange_explicit(&spare_frame, NULL, memory_order_acq_rel);
+        pico_frame *spare = (pico_frame *)atomic_exchange_explicit(&spare_frame, 0, memory_order_acq_rel);
         if (spare && spare->capacity >= size) {
             spare->size = size;
             return spare;
@@ -141,7 +141,7 @@ pico_frame *pico_take_frame(pico_endpoint *ep, uint8_t **data, size_t *size, int
 void pico_release_frame(pico_frame *frame)
 {
     if (frame && frame->capacity <= reusable_frame_limit)
-        frame = atomic_exchange_explicit(&spare_frame, frame, memory_order_acq_rel);
+        frame = (pico_frame *)atomic_exchange_explicit(&spare_frame, (uintptr_t)frame, memory_order_acq_rel);
     if (frame) free(frame);
 }
 
@@ -178,7 +178,7 @@ fail:
 void pico_close(void)
 {
     z_drop(z_move(session));
-    free(atomic_exchange_explicit(&spare_frame, NULL, memory_order_acq_rel));
+    free((pico_frame *)atomic_exchange_explicit(&spare_frame, 0, memory_order_acq_rel));
 }
 
 static void mangle(char *str)

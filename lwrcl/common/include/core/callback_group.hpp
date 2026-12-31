@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include "core/platform_mutex.hpp"
 #include <string>
 #include <utility>
 #include <vector>
@@ -117,7 +118,7 @@ namespace lwrcl
 
     explicit CallbackGroup(CallbackGroupType group_type, bool automatically_add_to_executor_with_node = true)
         : type_(group_type), automatically_add_to_executor_with_node_(automatically_add_to_executor_with_node),
-          mutex_(group_type == CallbackGroupType::MutuallyExclusive ? std::make_shared<std::mutex>() : nullptr)
+          mutex_(group_type == CallbackGroupType::MutuallyExclusive ? std::make_shared<PlatformMutex>() : nullptr)
     {
     }
     // rclcpp's (type, context, automatically_add) form: the context is not used.
@@ -148,7 +149,7 @@ namespace lwrcl
     size_t size() const { return size_.load(std::memory_order_relaxed); }
 
     // LWRCL internals (used by executors and entities).
-    const std::shared_ptr<std::mutex> &lwrcl_callback_mutex() const { return mutex_; }
+    const std::shared_ptr<PlatformMutex> &lwrcl_callback_mutex() const { return mutex_; }
     void lwrcl_set_owner(const void *executor) { owner_.store(executor, std::memory_order_release); }
     const void *lwrcl_owner() const { return owner_.load(std::memory_order_acquire); }
     void lwrcl_count_entity() { size_.fetch_add(1, std::memory_order_relaxed); }
@@ -164,7 +165,7 @@ namespace lwrcl
   private:
     CallbackGroupType type_;
     bool automatically_add_to_executor_with_node_;
-    std::shared_ptr<std::mutex> mutex_;
+    std::shared_ptr<PlatformMutex> mutex_;
     std::atomic_bool associated_with_executor_{false};
     std::atomic<const void *> owner_{nullptr};
     std::atomic<size_t> size_{0};
@@ -223,7 +224,7 @@ namespace lwrcl
                                               const std::shared_ptr<Mutex> &node_mutex)
     {
       if (!group) return node_mutex;
-      if constexpr (std::is_same<Mutex, std::mutex>::value) return group->lwrcl_callback_mutex();
+      if constexpr (std::is_same<Mutex, PlatformMutex>::value) return group->lwrcl_callback_mutex();
       else return node_mutex;
     }
 

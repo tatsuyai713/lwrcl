@@ -1,4 +1,10 @@
 set(LWRCL_PROFILE "all" CACHE STRING "LWRCL feature profile")
+option(LWRCL_COMPACT_RELEASE "Optimize the Release runtime for size with LTO (Linux, GCC 12+)" OFF)
+if(LWRCL_COMPACT_RELEASE AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux"
+    AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+    AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 12))
+  message(FATAL_ERROR "LWRCL_COMPACT_RELEASE requires Linux and GCC 12 or newer")
+endif()
 set(profiles light basic standard extended all)
 set_property(CACHE LWRCL_PROFILE PROPERTY STRINGS ${profiles})
 list(FIND profiles "${LWRCL_PROFILE}" level)
@@ -68,8 +74,12 @@ function(lwrcl_configure_runtime target)
   endif()
 
   set(exclusions)
-  if(LWRCL_PROFILE STREQUAL "light")
-    # Optimize just the runtime. Applications keep their own optimization flags.
+  # Optimize just the runtime. Applications keep their own optimization flags.
+  if(LWRCL_COMPACT_RELEASE)
+    target_compile_options(${target} PRIVATE
+      "$<$<CONFIG:Release>:-Oz;-fvisibility-inlines-hidden;-flto=4>")
+    target_link_options(${target} PRIVATE "$<$<CONFIG:Release>:-Oz;-flto=4>")
+  elseif(LWRCL_PROFILE STREQUAL "light")
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
       target_compile_options(${target} PRIVATE "$<$<CONFIG:Release>:-Os>")
     endif()

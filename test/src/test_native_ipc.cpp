@@ -21,6 +21,52 @@ struct Echo
   using Response = std::string;
 };
 
+TEST(NativeIpc, ReservedLoansAreFreshSealedAndIndependent)
+{
+  constexpr size_t size = 128 * 1024;
+  lwrcl::BufferHandle retained;
+  {
+    LoanReserve reserve;
+    EXPECT_FALSE(reserve.borrow(4096));
+    EXPECT_FALSE(reserve.borrow(9 * 1024 * 1024));
+    reserve.refill(size);
+    EXPECT_FALSE(reserve.borrow(size));
+    for (int i = 1; i <= 3; ++i)
+    {
+      reserve.refill(size);
+      const auto deadline = std::chrono::steady_clock::now() + 2s;
+      std::unique_ptr<SharedLoan> loan;
+      while (!(loan = reserve.borrow(size)) && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(1ms);
+      ASSERT_TRUE(loan);
+      EXPECT_EQ(loan->data()[size - 1], 0);
+      loan->data()[size - 1] = i;
+      auto sample = loan->commit();
+      EXPECT_EQ(fcntl(sample.descriptor(), F_GET_SEALS) & seals, seals);
+      if (i == 1) retained = sample;
+      EXPECT_EQ(retained.data()[size - 1], 1);
+    }
+    reserve.refill(2 * size);
+    EXPECT_FALSE(reserve.borrow(2 * size));
+    reserve.refill(2 * size);
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    std::unique_ptr<SharedLoan> next;
+    while (!(next = reserve.borrow(2 * size)) && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(1ms);
+    ASSERT_TRUE(next);
+    EXPECT_FALSE(reserve.borrow(size));
+    auto fd = next->seal();
+    const int flags = fcntl(fd->get(), F_GET_SEALS);
+    ASSERT_GE(flags, 0);
+    EXPECT_EQ(flags & seals, seals);
+    EXPECT_THROW(next->commit(), std::logic_error);
+    auto sample = map_readonly(std::move(fd), 2 * size);
+    EXPECT_EQ(sample.data()[2 * size - 1], 0);
+    reserve.refill(2 * size); // Shutdown must join a pending or preparing worker.
+  }
+  EXPECT_EQ(retained.data()[size - 1], 1);
+}
+
 TEST(NativeIpc, FirstWaitTransfersOnlyPendingLocalNotifications)
 {
   WaitSet wake;
@@ -41,6 +87,24 @@ TEST(NativeIpc, FirstWaitTransfersOnlyPendingLocalNotifications)
   EXPECT_EQ(parent.wait(0ms).kind(), lwrcl::WaitResultKind::Timeout);
   child.notify();
   EXPECT_EQ(parent.wait(0ms).kind(), lwrcl::WaitResultKind::Ready);
+}
+
+TEST(NativeIpc, SocketOnlyWaitLeavesLaterShutdownNotificationPending)
+{
+  WaitSet parent, child;
+  parent.add(child.descriptor());
+  child.notify();
+  bool only = true, ready = true;
+  ASSERT_EQ(parent.wait(1s, &only, &ready).kind(), lwrcl::WaitResultKind::Ready);
+  EXPECT_FALSE(only);
+  EXPECT_FALSE(ready);
+  parent.notify();
+  child.drain();
+  ASSERT_EQ(parent.wait(1s, &only, &ready).kind(), lwrcl::WaitResultKind::Ready);
+  EXPECT_TRUE(only);
+  EXPECT_TRUE(ready);
+  parent.drain();
+  EXPECT_EQ(parent.wait(0ms).kind(), lwrcl::WaitResultKind::Timeout);
 }
 
 TEST(NativeIpc, FirstWaitAndConcurrentNotificationCannotLoseWake)

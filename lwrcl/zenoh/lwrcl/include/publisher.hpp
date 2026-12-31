@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
+#include <new>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -29,6 +31,73 @@ namespace lwrcl
 
   template <typename T>
   class LoanedMessage;
+
+  namespace zenoh_compat
+  {
+    using HeapBuffer = std::unique_ptr<uint8_t, decltype(&std::free)>;
+
+    // One spare per publisher. A contended slot is treated as a cache miss;
+    // neither the publisher nor Zenoh's release thread waits for the other.
+    class HeapCache
+    {
+      std::mutex mutex_;
+      HeapBuffer spare_{nullptr, &std::free};
+      size_t size_ = 0;
+
+    public:
+      static bool eligible(size_t size) { return size >= 64 * 1024 && size <= 1024 * 1024; }
+
+      HeapBuffer take(size_t size) noexcept
+      {
+        HeapBuffer buffer(nullptr, &std::free);
+        if (mutex_.try_lock())
+        {
+          std::lock_guard<std::mutex> lock(mutex_, std::adopt_lock);
+          if (size == size_) buffer.swap(spare_);
+        }
+        return buffer;
+      }
+
+      void recycle(HeapBuffer buffer, size_t size) noexcept
+      {
+        if (eligible(size) && mutex_.try_lock())
+        {
+          std::lock_guard<std::mutex> lock(mutex_, std::adopt_lock);
+          spare_.swap(buffer);
+          size_ = size;
+        }
+      }
+    };
+
+    template<class T>
+    zenoh::Bytes encode_heap_payload(const T &message, size_t size,
+                                     const std::shared_ptr<HeapCache> &cache = {})
+    {
+      if (!size) return zenoh::Bytes();
+      HeapBuffer owner(nullptr, &std::free);
+      if (cache) owner = cache->take(size);
+      // Always clear all bytes before serialization, including CDR padding.
+      if (owner) std::memset(owner.get(), 0, size);
+      else owner.reset(static_cast<uint8_t *>(std::calloc(size, 1)));
+      if (!owner) throw std::bad_alloc();
+      auto *data = owner.get();
+      Serialization<T>::serialize_into(message, reinterpret_cast<char *>(data), size);
+      if (cache)
+      {
+        // Only the last Zenoh clone may return a buffer. Never retain a
+        // publisher or dereference it from a delayed transport callback.
+        return zenoh::Bytes(data, size, [owner = std::move(owner), size,
+            weak = std::weak_ptr<HeapCache>(cache)](uint8_t *) mutable noexcept {
+          if (auto slot = weak.lock()) slot->recycle(std::move(owner), size);
+        });
+      }
+      // The owner also cleans up if constructing the Zenoh drop context
+      // throws. Only the last clone releases the storage after a successful put.
+      return zenoh::Bytes(data, size, [owner = std::move(owner)](uint8_t *) mutable noexcept {
+        owner.reset();
+      });
+    }
+  } // namespace zenoh_compat
 
   namespace zenoh_shm
   {
@@ -54,6 +123,52 @@ namespace lwrcl
 #if defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API)
     inline constexpr bool available = true;
     using Buffer = zenoh::ZShmMut;
+
+    // A session can have a local provider even when all remote transports
+    // require inline payloads. Older Zenoh versions lack the capability API
+    // and continue to use the configured provider directly.
+    template<class Session, class = void>
+    struct TransportSupport
+    {
+      static bool may_use_shm(const Session &) { return true; }
+    };
+
+    template<class Session>
+    struct TransportSupport<Session, std::void_t<decltype(std::declval<const Session &>()
+        .get_transports(std::declval<zenoh::ZResult *>()).front().is_shm())>>
+    {
+      // Only one sender probes per interval. All others use the previous
+      // hint without taking the session lock or constructing a peer list.
+      // A reconnect during this interval remains safe: Zenoh accepts both
+      // ordinary CDR bytes and SHM, and handles transport conversion itself.
+      using Clock = std::chrono::steady_clock;
+      bool may_use_shm(const Session &session, Clock::time_point now = Clock::now())
+      {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        auto deadline = next_check_.load(std::memory_order_relaxed);
+        if (ms >= deadline && next_check_.compare_exchange_strong(deadline, ms + 250, std::memory_order_relaxed))
+          allowed_.store(probe(session), std::memory_order_relaxed);
+        return allowed_.load(std::memory_order_relaxed);
+      }
+
+    private:
+      std::atomic<int64_t> next_check_{INT64_MIN};
+      std::atomic<bool> allowed_{true};
+
+      static bool probe(const Session &session)
+      {
+        try
+        {
+          zenoh::ZResult status = Z_OK;
+          const auto peers = session.get_transports(&status);
+          if (status != Z_OK || peers.empty()) return true;
+          for (const auto &peer : peers)
+            if (peer.is_shm()) return true;
+          return false;
+        }
+        catch (const std::exception &) { return true; }
+      }
+    };
 
     // Never blocks: without free shared memory (disabled in the session
     // config, still starting or pool full) the caller falls back to the heap.
@@ -339,17 +454,23 @@ namespace lwrcl
       return std::nullopt;
     }
 
-    // Every sample whose size is known up front is serialized straight into
-    // the session's shared memory, so peers on the same host map it instead of
-    // receiving a copy. Remote peers still get it over the network as CDR.
+    // For small ordinary samples, avoid activating the session's SHM pool
+    // and watchdogs. Always honor an explicitly reserved loan.
     void publish_impl(const T &message, [[maybe_unused]] std::optional<zenoh_shm::Buffer> shm = std::nullopt) const
     {
-      if constexpr (zenoh_shm::sized<T> && (zenoh_shm::available || zenoh_shm::fixed_size<T>))
+      if constexpr (zenoh_shm::sized<T>)
       {
         const size_t size = wire_size(message);
 #if defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API)
         if (shm && shm->len() != size) shm.reset();
-        if (!shm) shm = zenoh_shm::allocate(participant_->session(), size);
+        constexpr size_t shm_threshold = 4096;
+        if (!shm && size >= shm_threshold)
+        {
+          const auto &session = participant_->session();
+          // Keep fixed-size loans and their ordinary publish path unchanged.
+          if (zenoh_shm::fixed_size<T> || transport_support_.may_use_shm(session))
+            shm = zenoh_shm::allocate(session, size);
+        }
         if (shm)
         {
           Serialization<T>::serialize_into(message, reinterpret_cast<char *>(shm->data()), size);
@@ -358,9 +479,12 @@ namespace lwrcl
         }
 #endif
         // Reuse the sizing pass when a pool is disabled, unavailable or full.
-        std::vector<uint8_t> bytes(size);
-        if (size) Serialization<T>::serialize_into(message, reinterpret_cast<char *>(bytes.data()), size);
-        put(zenoh::Bytes(std::move(bytes)));
+        if (zenoh_compat::HeapCache::eligible(size))
+        {
+          std::call_once(heap_init_, [this] { heap_cache_ = std::make_shared<zenoh_compat::HeapCache>(); });
+          put(zenoh_compat::encode_heap_payload(message, size, heap_cache_));
+        }
+        else put(zenoh_compat::encode_heap_payload(message, size));
       }
       else put(zenoh::Bytes(Serialization<T>::serialize_to_vector(message)));
     }
@@ -495,6 +619,11 @@ namespace lwrcl
     uint32_t entity_id_;
     std::array<uint8_t, zenoh_compat::RMW_GID_SIZE> gid_{};
     mutable std::atomic<int64_t> seq_{0};
+    mutable std::once_flag heap_init_;
+    mutable std::shared_ptr<zenoh_compat::HeapCache> heap_cache_;
+#if defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API)
+    mutable zenoh_shm::TransportSupport<zenoh::Session> transport_support_;
+#endif
     std::shared_ptr<std::atomic<bool>> alive_;
     std::optional<zenoh::Publisher> pub_;
 #if defined(Z_FEATURE_UNSTABLE_API)

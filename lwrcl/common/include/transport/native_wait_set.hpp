@@ -85,7 +85,7 @@ namespace lwrcl::native
       while (read(wake_.get(), &count, sizeof(count)) < 0 && errno == EINTR) {}
     }
     WaitResult wait(std::chrono::milliseconds timeout = std::chrono::milliseconds(-1),
-                    bool *wake_only = nullptr) const
+                    bool *wake_only = nullptr, bool *wake_ready = nullptr) const
     {
       activate();
       // A second slot distinguishes a local wake from a simultaneous IPC
@@ -98,6 +98,9 @@ namespace lwrcl::native
                        std::min<int64_t>(timeout.count(), INT32_MAX));
       } while (n < 0 && errno == EINTR);
       if (wake_only) *wake_only = n == 1 && events[0].data.fd == wake_.get();
+      if (wake_ready)
+        *wake_ready = (n > 0 && events[0].data.fd == wake_.get()) ||
+                      (n > 1 && events[1].data.fd == wake_.get());
       return WaitResult(n < 0 ? WaitResultKind::Error :
                         n ? WaitResultKind::Ready : WaitResultKind::Timeout);
     }
